@@ -17,7 +17,7 @@
 
 ![Design mode showing the Monster Market example with the component hierarchy, mobile canvas, and RectTransform inspector](docs/images/design-editor.png)
 
-[Download](#get-started) · [Features](#features) · [Workflow](#workflow) · [Unity integration](#unity-integration) · [Development](#development)
+[Download](#get-started) · [Features](#features) · [Tutorial](#workflow) · [Export](#export-options) · [Unity integration](#unity-integration) · [Development](#development)
 
 ## Get started
 
@@ -43,11 +43,52 @@ The desktop app starts the local companion bridge. Install the [Unity package](#
 
 ## Workflow
 
-1. **Design** — select a screen or popup under **Features**. Add elements from the toolbar, organize them in **Hierarchy**, and edit their layout and components in the inspector.
-2. **Connect** — switch to **Flow** and drag from a button's output to the destination screen or popup. Use **Test Flow** to open **Play** and click through the prototype.
-3. **Export** — choose **Export** and select the full project or specific features. Download a `.uistudio.zip` to include referenced local sprites and fonts, or a `.uistudio.json` for the manifest. Assets synced from Unity retain their GUIDs for reuse in the target project.
+### 1. Edit a screen
+
+1. In **Design**, open **Features → Monster Market → ShopMainScreen**. Switch to **Hierarchy** and select **FeaturedOfferCard** to see its `RectTransform` and `Image` in the inspector.
+2. Select **OfferTitle** under that card and edit its TextMesh Pro text. Use the toolbar to create new elements or **Add Component** to attach a component to the selected GameObject.
+3. Try another resolution from the device picker. For example, compare the offer card on **Mobile Tall** and **iPhone SE**. Use **Fit** to bring the canvas back into view.
+
+Anchors control how an element follows its parent when the available space changes. Matching anchors place an element relative to a point. Split anchors stretch it between two bounds, with offsets controlling the margins. The pivot controls the point around which the element rotates and scales. Enable **Advanced** to set the Canvas reference resolution and scaling mode, or to use nested canvases, layout groups, and fitters.
+
+| Item | How it behaves |
+| --- | --- |
+| **Feature** | Groups the screens and popups for a user journey. Play uses the feature's entry screen as its starting point. |
+| **Screen** | Fills the canvas. Screen navigation replaces the active full-screen UI. |
+| **Popup** | Appears over the active screen. Select a backdrop screen in Design to review the composition, then adjust dimming and whether a backdrop tap closes the popup. |
+| **Alternative / State** | Stores a variation of a screen or popup alongside its default layout. Use it for another visual direction or a named state such as **Loading** or **Empty**. |
+
+### 2. Connect screens and play the prototype
+
+In **Flow**, each card previews a screen or popup. Drag an output dot beside a button to the destination card's input dot. Dropping on a screen creates screen navigation. Dropping on a popup opens an overlay. Double-click a card to return to its layout in **Design**.
 
 ![Flow mode showing the two Monster Market screens, the confirmation popup, and their button transitions](docs/images/flow-map.png)
+
+Choose **Test Flow** to try the starter journey.
+
+1. Click **Inspect Bundle** on the shop screen to open the details screen.
+2. Click **Purchase Bundle** to open the confirmation popup, then **Cancel** to close it.
+3. Click **Reset** and choose **Buy Now — 500 Tokens** to open the same popup from the shop. Use **Active UI Stack** to see the current screen and overlays, and **Interaction Log** to see which transition fired.
+
+![Play mode showing the purchase confirmation popup over the shop screen, with the active UI stack and interaction log](docs/images/prototype-player.png)
+
+### 3. Reuse templates and assets
+
+- In **Hierarchy**, select a GameObject with its children and use **Group as Reusable Template**. In **Assets → Templates**, use **Insert into Canvas** to place an instance. Use **Edit Source** to edit the shared template in isolation.
+- When an instance has changes, **Apply** sends the overrides to the template source, **Revert** restores the source values, and **Unpack** turns the instance into an independent GameObject hierarchy.
+- Upload PNG, JPG, or WebP files from **Assets → Images**, or TTF and OTF files from **Assets → Fonts**. Assign a sprite to an `Image` or a font to a text component. For a resizable panel, use **Edit 9-Slice Borders** on the sprite and set the Image type to **Sliced** so its corners keep their shape as the panel grows.
+
+## Export options
+
+Open **Export** and choose **Entire Project** or **Selected Features**. A feature export includes its referenced templates, sprites, and fonts. Include the destination feature when a button links to a screen in another feature.
+
+| Option | Contents and use |
+| --- | --- |
+| **Download Portable Bundle** (`.uistudio.zip`) | Includes `manifest.uistudio.json` and referenced sprites and fonts uploaded to Studio. Use it for handoff when the receiver also needs those local files. |
+| **Download Manifest JSON** (`.uistudio.json`) | Contains the project data and asset references. Use it to review or diff layout and flow changes, or when the target project already has the files referenced by the manifest. |
+| **Send Directly to Local Unity Project** | With the bridge running and a Unity project selected, writes the manifest and local assets under `Assets/UIStudioExports/<export-name>/`. Open that manifest in the Unity importer to generate the prefabs. |
+
+Unity-synced assets carry their original GUIDs. The ZIP bundles local uploads, so keep the referenced Unity assets and their `.meta` files available in the target project.
 
 ## Unity integration
 
@@ -59,16 +100,51 @@ The desktop app starts the local companion bridge. Install the [Unity package](#
 
 ### Bring assets into Studio
 
-| Method | When to use it |
-| --- | --- |
-| **Sync → Scan Unity Project** in Studio | Select the Unity project root and list asset folders such as `Assets/UI`. The disk scan reads sprites and their `.meta` data, fonts, and standalone UI prefabs, even with Unity closed. |
-| **Tools → Unity UI Studio → Sync to Web Studio** in Unity | Use the Editor to resolve nested prefabs and prefab variants. Keep Studio or its bridge running at `http://localhost:4173`, enter your asset folders, and start the sync. |
+**Disk scan.** In Studio, open **Sync**, enter the project root that contains `Assets/`, and list asset folders such as `Assets/UI` and `Assets/Fonts`, one per line. Choose **Scan Unity Project**. The bridge can read the catalog with Unity closed, including standalone UI prefabs and sprite metadata such as GUIDs, pixels per unit, and 9-slice borders.
+
+**Unity Editor sync.** Keep Studio or the bridge running at `http://localhost:4173`. In Unity, open **Tools → Unity UI Studio → Sync to Web Studio**, specify the asset folders, and click **Sync Resolved Prefabs, Sprites (9-Slice) & Fonts to Web Studio**. Use this path for nested prefabs and prefab variants, which Unity resolves before sending the catalog. In Studio, browse the synced items under **Assets** or refresh the catalog with **Sync → Pull Live Editor Catalog**.
+
+To reuse a synced prefab in Design, insert it from **Templates**. To use it as the basis of a full screen or popup, use **Import as Screen / Popup into active Feature** on the template.
 
 ### Import the prototype into Unity
 
 1. In Unity, open **Tools → Unity UI Studio → Import from Web Studio**.
-2. Browse to the exported `.uistudio.json` or `.uistudio.zip`. Choose a target under `Assets/` such as `Assets/UIStudioGenerated`.
-3. Select **Import UI Package Deterministically**. To try the navigation in Unity, leave **Generate Playable Preview Scene** enabled, open the generated scene, and enter Play mode.
+2. Browse to the exported `.uistudio.json` or `.uistudio.zip`. For a direct export, select the manifest inside `Assets/UIStudioExports/`. Set **Target Assets Folder** to a path under `Assets/` such as `Assets/UIStudioGenerated`.
+3. Select **Import UI Package Deterministically**. Review **Progress & Diagnostics** for missing references or other import warnings.
+4. With **Generate Playable Preview Scene** enabled, choose **Open Preview Scene** and enter Play mode. Repeat the shop, details, and confirmation journey from the browser prototype.
+
+| Output | What Unity generates |
+| --- | --- |
+| **Prefabs** | GameObject hierarchies for screens, popups, and alternatives, with uGUI and TextMesh Pro components. Templates are generated in dependency order or reused when their source prefab resolves by GUID. |
+| **Flow manifest** | A `*_FlowManifest.asset` ScriptableObject containing the feature entry screens, prefab references, and button transitions. |
+| **Preview scene** | An optional `*_Preview.unity` scene that runs the imported flow with the package's preview runner. |
+
+### What carries through a round trip
+
+The Editor sync records Unity-specific data alongside the editable layout. The importer can restore serialized custom components, persistent UnityEvents, material references, navigation, tags, layers, and non-UI child transforms when their dependencies are available in the target project. Test gameplay scripts and UnityEvent behavior in Unity Play mode.
+
+If a synced template resolves to an existing Unity prefab by GUID, Unity uses that source prefab and applies supported overrides to its instances. Use **Unpack** in Studio when you want to export an edited instance as its own hierarchy. For a cross-project handoff, bring over the referenced scripts and assets with their `.meta` files and review the import diagnostics in the destination project.
+
+## Workspace and shortcuts
+
+The **Features Root Folder** holds Studio's editable project data. Each project has a `project.uistudio.json` index, an `assets.json` catalog, separate screen documents under `features/`, reusable template documents under `templates/`, and uploaded files under `assets/`. Keep the full project directory together when moving or backing up work. The [export formats](#export-options) are for handoff to Unity.
+
+| Action | Shortcut |
+| --- | --- |
+| Select or pan | `V` / `H` |
+| Create an empty GameObject, image, text, or button | `F` / `R` / `T` / `B` |
+| Duplicate or delete the selection | `Ctrl/Cmd+D` / `Delete` |
+| Undo or redo | `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` |
+| Save now | `Ctrl/Cmd+S` |
+
+### Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Edits show **Local IDB** | Check that the desktop app or the companion bridge is running. Open the [bridge health endpoint](http://localhost:4173/api/health), reopen the editor, and save again. **Saved** confirms the bridge write. |
+| A nested prefab or variant is missing from **Assets** | Sync it from the Unity Editor and include the folder that contains the prefab in the sync list. |
+| An imported sprite or font is missing | Use the ZIP for Studio uploads. For assets synced from Unity, check that the target project has the referenced assets and GUIDs, then review **Progress & Diagnostics**. |
+| A button leads to a missing screen after a feature export | Include both the source and destination features in **Selected Features**, or export the entire project. |
 
 ## Development
 
@@ -93,6 +169,8 @@ Open the [web editor](http://localhost:5173). The companion bridge runs at `http
 | `npm run dist:mac` | Build arm64 and x64 macOS disk images and ZIPs on macOS. |
 
 Desktop artifacts are written to `release/`. The [desktop release workflow](.github/workflows/release.yml) builds both platforms and publishes the artifacts to GitHub Releases on `v*` tags.
+
+The [Vitest suite](vitest.config.ts) covers schema validation, layout calculations, bridge APIs, and editor behavior such as selection and undo. The Unity package has separate [Edit Mode tests](packages/unity-package/Editor/Tests) for prefab generation and Unity round trips.
 
 ### Repository layout
 
