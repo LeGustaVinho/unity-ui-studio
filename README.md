@@ -17,7 +17,7 @@
 
 ![Design mode showing the Monster Market example with the component hierarchy, mobile canvas, and RectTransform inspector](docs/images/design-editor.png)
 
-[Download](#get-started) · [Features](#features) · [Tutorial](#workflow) · [Export](#export-options) · [Unity integration](#unity-integration) · [Development](#development)
+[Download](#get-started) · [Tutorial](#workflow) · [Editor reference](#editor-reference) · [Export](#export-options) · [Unity integration](#unity-integration) · [Development](#development)
 
 ## Get started
 
@@ -76,7 +76,57 @@ Choose **Test Flow** to try the starter journey.
 
 - In **Hierarchy**, select a GameObject with its children and use **Group as Reusable Template**. In **Assets → Templates**, use **Insert into Canvas** to place an instance. Use **Edit Source** to edit the shared template in isolation.
 - When an instance has changes, **Apply** sends the overrides to the template source, **Revert** restores the source values, and **Unpack** turns the instance into an independent GameObject hierarchy.
-- Upload PNG, JPG, or WebP files from **Assets → Images**, or TTF and OTF files from **Assets → Fonts**. Assign a sprite to an `Image` or a font to a text component. For a resizable panel, use **Edit 9-Slice Borders** on the sprite and set the Image type to **Sliced** so its corners keep their shape as the panel grows.
+- Upload PNG, JPG, or WebP files from **Assets → Images**, or TTF and OTF files from **Assets → Fonts**. Assign a sprite to an `Image` or a font to a text component. For a resizable panel, use the [9-slice workflow](#prepare-a-resizable-sprite).
+
+### Build a new inventory popup
+
+Use a separate project to try authoring a transition and exporting just the new feature.
+
+1. In the project menu, choose **New** and name it **Inventory Practice**. In **Design → Features**, click **Feature** and name the feature **Inventory**. Studio creates `InventoryScreen` as its entry screen.
+2. On the **Inventory** feature row, choose **Add Overlay Popup** and name it `ItemDetails`. The popup starts with the feature's first screen as its backdrop preview. Enable **Close on Backdrop Tap** in the inspector.
+3. Select `InventoryScreen`, press `B`, and click in the upper part of the canvas to place a button. In **Hierarchy**, select the button's **Text (TMP)** child and change its text to **View Item**. The Flow card lists the GameObject name **Button**.
+4. In **Flow**, choose **Feature: Inventory** in the filter. Use **Fit View** if you need to bring both cards into view. Drag from the dot next to **Button** on `InventoryScreen` to the input dot on the left side of `ItemDetails`. An amber connection represents the popup transition.
+5. Choose **Test Flow** and select **Feature: Inventory** in Play. Click **View Item** and check for `Open Popup (Overlay): ItemDetails` in the log. Click the dimmed area outside the popup to close it.
+6. Return to **Design → Features**, choose **Export only “Inventory”** from the feature row, and download the portable bundle. The export should contain the entry screen, popup, and transition for **Inventory**.
+
+## Editor reference
+
+### Layout and device scaling
+
+The device picker sets the simulated device size. The **Advanced** Canvas settings control how those pixels map to logical uGUI units. **Fit** and the editor's zoom buttons change the view of the canvas while leaving its logical dimensions and export settings as configured.
+
+| Canvas Scaler mode | Effect in the preview |
+| --- | --- |
+| **Constant Pixel Size** | Uses the configured scale factor directly. At a factor of 1, one canvas unit maps to one simulated pixel. |
+| **Scale With Screen Size** | Compares device dimensions with the reference resolution. **Match Width Or Height** blends the two ratios with a slider. **Expand** chooses the smaller ratio to fit the full reference area. **Shrink** chooses the larger ratio to fill the viewport. |
+| **Constant Physical Size** | Uses the device preset's DPI or the configured fallback DPI to convert physical units such as points or inches to pixels. |
+
+With the starter's **1080 × 2160** reference resolution and **Expand**, the matching Mobile Tall preset uses a scale factor of **1**. The **1920 × 1080** landscape preset uses **0.5**, giving a logical canvas of **3840 × 2160**. This makes a useful check for a panel that should stretch horizontally while keeping its top margin. Read the resulting dimensions and scale under **CanvasScaler Runtime** in Play.
+
+Use the **Anchor Presets** grid on a selected GameObject to switch anchor configurations. A click preserves the element's current visual rectangle, `Shift` also sets the pivot, and `Alt` snaps the element to the preset or stretches it to fit the anchored bounds. If a resize handle is unavailable on one axis, inspect the parent layout group or the element's fitter. Size driven by a parent layout can be adjusted through the group's settings or the child's `LayoutElement`.
+
+### Component catalog
+
+The toolbar creates common widgets with their child hierarchy. **Add Component** attaches a component to an existing GameObject.
+
+| Group | Components available in the inspector |
+| --- | --- |
+| **Graphics and text** | `Image` (Simple, Sliced, Tiled, Filled), `RawImage` with a UV rectangle, `TMP_Text`, `CanvasRenderer` |
+| **Interaction** | `Button`, `Toggle`, `ToggleGroup`, `Slider`, `TMP_InputField`, `TMP_Dropdown`, `ScrollRect` |
+| **Clipping, groups, and sizing** | `RectMask2D`, `Mask`, `CanvasGroup`, `ContentSizeFitter` |
+| **Advanced canvas and layout** | `Canvas` with override sorting, `GraphicRaycaster`, `HorizontalLayoutGroup`, `VerticalLayoutGroup`, `GridLayoutGroup`, `LayoutElement`, `AspectRatioFitter` |
+
+For example, use the **Button** tool when you want a background image and text label already in place. Use **Add Component → Button** on an existing visual when that object should serve as the clickable control. In Flow, transitions attach to the button's GameObject in the default screen hierarchy. Use Play to review variants alongside that navigation.
+
+### Prepare a resizable sprite
+
+1. Import a panel or button image in **Assets → Images**. Use a sprite with visible corners and edges so the effect of slicing is easy to see.
+2. On the sprite, choose **Edit 9-Slice Borders**. Set the four border widths in source pixels, either by dragging the guides or entering values. Check **Sprite Pixels Per Unit** and use the live wide-button preview to verify the corners and edges.
+3. Click **Save 9-Slice Borders**. On the target GameObject, assign the sprite as the **Source Image**, choose **Sliced**, and try both a wide and a narrow size.
+
+![9-Slice Sprite Editor showing 16-pixel borders on a source sprite and the live preview stretched into a wide button](docs/images/nine-slice-editor.png)
+
+For a Unity sprite that already has slicing metadata, a sync reads the existing borders and pixels-per-unit values. Use the Studio preview and inspect the imported sprite in the destination project when the panel depends on precise border thickness.
 
 ## Export options
 
@@ -98,6 +148,14 @@ Unity-synced assets carry their original GUIDs. The ZIP bundles local uploads, s
 2. In your **Unity 6** project, open **Window → Package Manager** and choose **+ → Install package from disk**. [Unity Package Manager guide](https://docs.unity3d.com/6000.0/Documentation/Manual/upm-ui-local.html)
 3. Select [`packages/unity-package/package.json`](packages/unity-package/package.json) from the downloaded source. After Unity loads the package, open **Tools → Unity UI Studio**.
 
+To install directly from a tagged release, choose **+ → Install package from git URL** in Package Manager and paste the URL below. The path selects the Unity package inside the monorepo and the tag pins the source version. [Unity guide to Git package dependencies](https://docs.unity3d.com/6000.0/Documentation/Manual/upm-git.html)
+
+```text
+https://github.com/LeGustaVinho/unity-ui-studio.git?path=/packages/unity-package#v1.0.0
+```
+
+The package ID is `com.cozyorchards.unity-ui-studio`. Its manifest declares uGUI 2.0 and Unity's Newtonsoft JSON package as dependencies.
+
 ### Bring assets into Studio
 
 **Disk scan.** In Studio, open **Sync**, enter the project root that contains `Assets/`, and list asset folders such as `Assets/UI` and `Assets/Fonts`, one per line. Choose **Scan Unity Project**. The bridge can read the catalog with Unity closed, including standalone UI prefabs and sprite metadata such as GUIDs, pixels per unit, and 9-slice borders.
@@ -118,6 +176,8 @@ To reuse a synced prefab in Design, insert it from **Templates**. To use it as t
 | **Prefabs** | GameObject hierarchies for screens, popups, and alternatives, with uGUI and TextMesh Pro components. Templates are generated in dependency order or reused when their source prefab resolves by GUID. |
 | **Flow manifest** | A `*_FlowManifest.asset` ScriptableObject containing the feature entry screens, prefab references, and button transitions. |
 | **Preview scene** | An optional `*_Preview.unity` scene that runs the imported flow with the package's preview runner. |
+
+The importer creates a subfolder named for the Studio project under **Target Assets Folder**. Reimporting the same project to the same folder writes the generated prefabs and flow manifest at their existing paths. Keep game-specific changes in your own scene or in prefabs that reference the generated output, and use a separate target folder when comparing two exports side by side.
 
 ### What carries through a round trip
 
@@ -145,6 +205,8 @@ The **Features Root Folder** holds Studio's editable project data. Each project 
 | A nested prefab or variant is missing from **Assets** | Sync it from the Unity Editor and include the folder that contains the prefab in the sync list. |
 | An imported sprite or font is missing | Use the ZIP for Studio uploads. For assets synced from Unity, check that the target project has the referenced assets and GUIDs, then review **Progress & Diagnostics**. |
 | A button leads to a missing screen after a feature export | Include both the source and destination features in **Selected Features**, or export the entire project. |
+| A connection disappears when filtering Flow | Select **All Features** to see connections across features. The filtered view shows edges whose source and destination are both visible. |
+| A button responds visually but leaves the current screen unchanged | Check the **Interaction Log** in Play and verify that the button GameObject has a connection in Flow. |
 
 ## Development
 
@@ -165,12 +227,24 @@ Open the [web editor](http://localhost:5173). The companion bridge runs at `http
 | `npm run build` | Build the TypeScript workspaces and desktop app. |
 | `npm run typecheck` | Check TypeScript types after building the workspace packages. |
 | `npm test` | Run the Vitest suite. |
+| `npm run test:watch` | Keep Vitest running while working on the editor, layout engine, schema, or bridge. |
+| `npm run dev:bridge` / `npm run dev:web` | Start the bridge or the web editor independently for debugging. |
 | `npm run dist:win` | Build the x64 Windows installer and portable executable on Windows. |
 | `npm run dist:mac` | Build arm64 and x64 macOS disk images and ZIPs on macOS. |
 
 Desktop artifacts are written to `release/`. The [desktop release workflow](.github/workflows/release.yml) builds both platforms and publishes the artifacts to GitHub Releases on `v*` tags.
 
 The [Vitest suite](vitest.config.ts) covers schema validation, layout calculations, bridge APIs, and editor behavior such as selection and undo. The Unity package has separate [Edit Mode tests](packages/unity-package/Editor/Tests) for prefab generation and Unity round trips.
+
+### Local configuration
+
+| Environment variable | Effect |
+| --- | --- |
+| `UISTUDIO_PROJECTS_ROOT` | An absolute workspace path for the bridge. Takes precedence over the saved workspace folder when the bridge starts. Point it to a separate directory for development or demos. |
+| `UNITY_PROJECT_PATH` | An absolute Unity project root containing `Assets/`. Supplies the default project path for sync and direct export. |
+| `PORT` | Overrides the bridge's default port of `4173`. The development editor's [Vite proxy](packages/web-editor/vite.config.ts) and the Unity Editor package's **Bridge URL** default to `4173` and need to match a custom bridge port. |
+
+The browser and Electron app use the same React editor. The editor stores project data through the bridge's local HTTP API and listens for workspace and Unity catalog updates over WebSocket. The [shared schema](packages/schema/src/types.ts) defines how screens, templates, transitions, and asset references travel between the editor and bridge. The Unity package reads the exported manifest and builds Unity assets through the Editor's asset database.
 
 ### Repository layout
 
