@@ -1,66 +1,106 @@
-# Unity UI Studio
+<p align="center">
+  <img src="packages/desktop/assets/icon.png" alt="Unity UI Studio icon" width="80">
+</p>
 
-A project-agnostic, Figma-like WYSIWYG web UI design tool built directly on **Unity 6 uGUI + TextMeshPro** math so UX Designers can design screens, popups, reusable Templates, and macro navigation flows that any Unity 6 project reproduces **100% deterministically** — with **lossless round-trip** preservation for existing Unity prefabs.
+<h1 align="center">Unity UI Studio</h1>
+
+<p align="center">Design, prototype, and export game interfaces for Unity 6.</p>
+
+<p align="center">
+  <a href="https://github.com/LeGustaVinho/unity-ui-studio/releases/latest"><img src="https://img.shields.io/github/v/release/LeGustaVinho/unity-ui-studio?label=release" alt="Latest release"></a>
+  <a href="https://github.com/LeGustaVinho/unity-ui-studio/actions/workflows/release.yml"><img src="https://github.com/LeGustaVinho/unity-ui-studio/actions/workflows/release.yml/badge.svg?event=push" alt="Desktop release workflow"></a>
+  <a href="#install-the-unity-package"><img src="https://img.shields.io/badge/Unity-6-171717?logo=unity" alt="Unity 6"></a>
+  <a href="#get-started"><img src="https://img.shields.io/badge/desktop-Windows%20%7C%20macOS-2563eb" alt="Desktop builds for Windows and macOS"></a>
+</p>
+
+**Unity UI Studio** gives game UI designers a visual workspace for building screens, popups, and interactive flows with Unity's uGUI layout model and TextMesh Pro. Prototype with your game's sprites, fonts, and prefabs, then hand the result to developers as Unity prefabs and a playable preview scene.
+
+![Design mode showing the Monster Market example with the component hierarchy, mobile canvas, and RectTransform inspector](docs/images/design-editor.png)
+
+[Download](#get-started) · [Features](#features) · [Workflow](#workflow) · [Unity integration](#unity-integration) · [Development](#development)
+
+## Get started
+
+1. Download Unity UI Studio from the [latest GitHub release](https://github.com/LeGustaVinho/unity-ui-studio/releases/latest).
+   - **Windows x64** — choose the setup or portable `.exe`.
+   - **macOS** — choose the `.dmg` or `.zip` for Apple silicon (`arm64`) or Intel (`x64`).
+2. Open the app and choose a local **Features Root Folder** for your projects. On the desktop you can browse for a folder. In the browser, enter its absolute path.
+3. In the project menu, select **New**. The new project comes with the **Monster Market** example, including two screens, a purchase popup, and wired buttons.
+
+The desktop app starts the local companion bridge. Install the [Unity package](#install-the-unity-package) when you want to sync assets through the Unity Editor or import a Studio export.
 
 ## Features
 
-- **Deterministic Unity uGUI Engine**: Exact `Canvas`, `CanvasScaler` (`ScaleWithScreenSize`, `ConstantPixelSize`, `ConstantPhysicalSize`), `RectTransform` (anchors, stretch offsets, pivot, rotation, scale), and **9-Sliced Image** border clamping & PPU multiplier math.
-- **Figma-like WYSIWYG Editor**: Infinite pan/zoom canvas, drag-and-drop creation, smart alignment snap guides, 8 resize handles, rotation handle, visual Unity Anchor pins & 4×4 Anchor Preset matrix, resizable panels, Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z`), and keyboard shortcuts (`V`, `H`, `F`, `R`, `T`, `B`, `Ctrl+D`, `Del`).
-- **Collapsible Features → Screens, Popups & Alternatives**:
-  - **Screen**: locked to 100% of the Canvas; only one active at a time.
-  - **Popup**: floats above the active Screen without occupying 100% of the Canvas, with configurable backdrop dim and live preview over any chosen Screen.
-  - **Alternatives / States**: create visual options or UI states (Empty, Loading, Error) per Screen or Popup.
-- **Unity Component Selector (`+ Add Component`)**:
-  - **Standard Mode**: `Image` (Simple / 9-Sliced / Tiled / Filled), `RawImage` (with UV Rect), `TMP_Text`, `Button`, `Toggle`, `ToggleGroup`, `Slider`, `TMP_InputField`, `TMP_Dropdown`, `ScrollRect`, `RectMask2D`, `Mask`, `CanvasGroup`.
-  - **Advanced Mode**: unlocks editable `Canvas` & `CanvasScaler` settings (including Reference Resolution), nested `Canvas` (`overrideSorting`, `sortingOrder`, `sortingLayerName`), `GraphicRaycaster`, and Unity Layout components (`HorizontalLayoutGroup`, `VerticalLayoutGroup`, `GridLayoutGroup`, `LayoutElement`, `ContentSizeFitter`, `AspectRatioFitter`).
-- **Reusable Templates with Overrides**: Group any UI hierarchy into a reusable Template, edit the source in Template Isolation Mode, drag instances onto any screen, and override properties per instance (Apply / Revert / Unpack).
-- **Images, 9-Slice Editor & Custom Fonts**: Upload PNG/JPG/WebP and `.ttf`/`.otf` fonts locally, or sync directly from any local Unity project. Edit 9-slice borders interactively with live stretched preview.
-- **Macro Flow Map & Prototype Play Mode**: Visualize all Screens and Popups grouped by Feature with live miniature previews, drag arrows from individual Buttons to wire transitions, and click through the live interactive prototype across device resolutions.
-- **Hybrid Local Unity Sync & Lossless Unity 6 Importer (`packages/unity-package`)**:
-  - **Tier 1 (Disk Scan)**: Reads local Unity Sprites + `.meta` 9-slice borders/PPU/GUIDs, Fonts, and standalone Prefabs even while Unity is closed.
-  - **Tier 2 (Unity Editor Plugin)**: `Tools > Unity UI Studio` resolves Nested Prefabs & Prefab Variants directly inside Unity, preserves custom `MonoBehaviour` scripts, UI subclasses, `Animator`, `Shadow`/`Outline`, persistent `UnityEvent`s, custom `Material`s, `Navigation`, `Tag`, `Layer`, 3D transforms, and non-RectTransform children during round-trip (`unityPreservedData`), and imports `.uistudio.json` / `.uistudio.zip` bundles deterministically into Prefabs, `UIStudioFlowManifest`, and a 1-click Playable Preview Scene.
+| Feature | What you can do |
+| --- | --- |
+| **Visual uGUI editor** | Arrange UI with alignment guides, undo/redo, and an inspector for `RectTransform` anchors, offsets, pivots, rotation, and scale. Preview across device presets. |
+| **Screens, popups, and states** | Group screens by feature, preview popups over a screen, and create alternatives for states such as loading, empty, or error. |
+| **Unity components** | Add images, TextMesh Pro text and inputs, buttons, toggles, sliders, dropdowns, scroll views, and masks. **Advanced** mode exposes `CanvasScaler`, nested canvases, and layout groups. |
+| **Reusable templates** | Turn a hierarchy into a template, edit it in isolation, and apply, revert, or unpack instance overrides. |
+| **Assets and 9-slicing** | Upload images and fonts, fine-tune 9-slice borders with a live preview, and sync Unity sprites, fonts, and prefabs. |
+| **Flow map and interactive preview** | Wire buttons to screens or popups in **Flow** and test the navigation in **Play**. |
+| **Unity handoff** | Export a JSON manifest or a portable ZIP. The Unity package generates uGUI prefabs, a flow manifest, and an optional preview scene. |
 
-## Quick Start
+## Workflow
+
+1. **Design** — select a screen or popup under **Features**. Add elements from the toolbar, organize them in **Hierarchy**, and edit their layout and components in the inspector.
+2. **Connect** — switch to **Flow** and drag from a button's output to the destination screen or popup. Use **Test Flow** to open **Play** and click through the prototype.
+3. **Export** — choose **Export** and select the full project or specific features. Download a `.uistudio.zip` to include referenced local sprites and fonts, or a `.uistudio.json` for the manifest. Assets synced from Unity retain their GUIDs for reuse in the target project.
+
+![Flow mode showing the two Monster Market screens, the confirmation popup, and their button transitions](docs/images/flow-map.png)
+
+## Unity integration
+
+### Install the Unity package
+
+1. Clone this repository or download its source from the [release page](https://github.com/LeGustaVinho/unity-ui-studio/releases/latest).
+2. In your **Unity 6** project, open **Window → Package Manager** and choose **+ → Install package from disk**. [Unity Package Manager guide](https://docs.unity3d.com/6000.0/Documentation/Manual/upm-ui-local.html)
+3. Select [`packages/unity-package/package.json`](packages/unity-package/package.json) from the downloaded source. After Unity loads the package, open **Tools → Unity UI Studio**.
+
+### Bring assets into Studio
+
+| Method | When to use it |
+| --- | --- |
+| **Sync → Scan Unity Project** in Studio | Select the Unity project root and list asset folders such as `Assets/UI`. The disk scan reads sprites and their `.meta` data, fonts, and standalone UI prefabs, even with Unity closed. |
+| **Tools → Unity UI Studio → Sync to Web Studio** in Unity | Use the Editor to resolve nested prefabs and prefab variants. Keep Studio or its bridge running at `http://localhost:4173`, enter your asset folders, and start the sync. |
+
+### Import the prototype into Unity
+
+1. In Unity, open **Tools → Unity UI Studio → Import from Web Studio**.
+2. Browse to the exported `.uistudio.json` or `.uistudio.zip`. Choose a target under `Assets/` such as `Assets/UIStudioGenerated`.
+3. Select **Import UI Package Deterministically**. To try the navigation in Unity, leave **Generate Playable Preview Scene** enabled, open the generated scene, and enter Play mode.
+
+## Development
+
+The release workflow uses **Node.js 22** and npm workspaces. Build once before starting the development servers so the bridge can resolve the compiled schema package.
 
 ```bash
-npm install
+git clone https://github.com/LeGustaVinho/unity-ui-studio.git
+cd unity-ui-studio
+npm ci
+npm run build
 npm run dev
 ```
 
-- **Web Editor**: http://localhost:5173
-- **Companion Bridge Server**: http://localhost:4173
+Open the [web editor](http://localhost:5173). The companion bridge runs at `http://localhost:4173`. Use `npm run desktop` to build and launch the Electron app locally.
 
-## Standalone Desktop App (Windows & macOS)
+| Command | Purpose |
+| --- | --- |
+| `npm run build` | Build the TypeScript workspaces and desktop app. |
+| `npm run typecheck` | Check TypeScript types after building the workspace packages. |
+| `npm test` | Run the Vitest suite. |
+| `npm run dist:win` | Build the x64 Windows installer and portable executable on Windows. |
+| `npm run dist:mac` | Build arm64 and x64 macOS disk images and ZIPs on macOS. |
 
-Build standalone installers locally (output in `release/`):
+Desktop artifacts are written to `release/`. The [desktop release workflow](.github/workflows/release.yml) builds both platforms and publishes the artifacts to GitHub Releases on `v*` tags.
 
-```bash
-npm install
-npm run dist:win   # Windows NSIS installer + portable .exe (run on Windows)
-npm run dist:mac   # macOS .dmg + .zip for arm64 & x64 (run on macOS)
-```
+### Repository layout
 
-You can also trigger the **Build & Release Desktop App** GitHub Actions workflow manually (or push a `v*` tag like `v1.0.0`) to build Windows and macOS binaries automatically.
-
-> **macOS Gatekeeper note (unsigned builds):** If macOS blocks opening an unsigned build, run `xattr -cr "/Applications/Unity UI Studio.app"` in Terminal before opening.
-
-## Installing the Unity 6 Editor Package
-
-In any Unity 6 project's `Packages/manifest.json`, add a local file reference to `packages/unity-package`:
-
-```json
-"com.cozyorchards.unity-ui-studio": "file:<relative-path-to>/packages/unity-package"
-```
-
-Then open **Tools → Unity UI Studio** in Unity Editor to:
-1. **Sync to Web Studio**: Push 100%-resolved Unity Prefabs, Sprites (with 9-slice borders), Textures, and Fonts to the web editor.
-2. **Import from Web Studio**: Import any `.uistudio.json` or `.uistudio.zip` export into Unity Prefabs + Flow Manifest + Playable Preview Scene.
-
-## Scripts
-
-```bash
-npm run dev        # Run Bridge Server + Web Editor together
-npm test           # Run all Vitest unit tests (schema, layout engine, bridge)
-npm run typecheck  # Strict TypeScript check across all packages
-npm run build      # Build all packages for production
-```
+| Package | Responsibility |
+| --- | --- |
+| [`web-editor`](packages/web-editor) | React editor, flow map, and prototype player. |
+| [`layout-engine`](packages/layout-engine) | uGUI layout calculations, prefab overrides, and 9-slice geometry. |
+| [`schema`](packages/schema) | Shared project format, validation, and starter data. |
+| [`bridge-server`](packages/bridge-server) | Local project storage, Unity asset catalog, and export bundles. |
+| [`desktop`](packages/desktop) | Electron shell and Windows/macOS packaging. |
+| [`unity-package`](packages/unity-package) | Unity 6 editor integration, prefab importer, and runtime flow preview. |
