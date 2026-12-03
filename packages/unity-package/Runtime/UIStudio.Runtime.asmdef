@@ -1,0 +1,12 @@
+{
+  "name": "UIStudio.Runtime",
+  "rootNamespace": "UnityUIStudio.Runtime",
+  "references": [
+    "Unity.TextMeshPro"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "autoReferenced": true
+}

@@ -1,0 +1,142 @@
+import React, { useEffect } from 'react';
+import { useStudioStore } from './store/useStudioStore';
+import { TopBar } from './components/layout/TopBar';
+import { LeftSidebar } from './components/layout/LeftSidebar';
+import { ViewportStage } from './components/canvas/ViewportStage';
+import { RightInspector } from './components/inspector/RightInspector';
+import { ResizeHandleBar } from './components/layout/ResizeHandleBar';
+import { FlowMapView } from './features/flow/FlowMapView';
+import { PrototypePlayer } from './features/play/PrototypePlayer';
+import { NineSliceEditorModal } from './components/modals/NineSliceEditorModal';
+import { UnitySyncModal } from './components/modals/UnitySyncModal';
+import { ExportModal } from './components/modals/ExportModal';
+import { WorkspaceRootModal } from './components/modals/WorkspaceRootModal';
+
+export const App: React.FC = () => {
+  const mode = useStudioStore((s) => s.mode);
+  const leftPanelWidth = useStudioStore((s) => s.leftPanelWidth);
+  const rightPanelWidth = useStudioStore((s) => s.rightPanelWidth);
+  const setLeftPanelWidth = useStudioStore((s) => s.setLeftPanelWidth);
+  const setRightPanelWidth = useStudioStore((s) => s.setRightPanelWidth);
+  const toastMessage = useStudioStore((s) => s.toastMessage);
+  const bootstrap = useStudioStore((s) => s.bootstrap);
+
+  useEffect(() => {
+    void bootstrap();
+  }, [bootstrap]);
+
+  // Figma-familiar global keyboard shortcuts + Electron Edit menu bridge
+  useEffect(() => {
+    const win = window as unknown as {
+      __uistudioHistory?: { undo: () => void; redo: () => void };
+    };
+    win.__uistudioHistory = {
+      undo: () => useStudioStore.getState().undo(),
+      redo: () => useStudioStore.getState().redo(),
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable;
+
+      const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+      const state = useStudioStore.getState();
+      const keyLower = e.key.toLowerCase();
+
+      if (mod && (keyLower === 'z' || e.code === 'KeyZ')) {
+        e.preventDefault();
+        if (e.shiftKey) state.redo();
+        else state.undo();
+        return;
+      }
+      if (mod && (keyLower === 'y' || e.code === 'KeyY')) {
+        e.preventDefault();
+        state.redo();
+        return;
+      }
+      if (mod && (keyLower === 's' || e.code === 'KeyS')) {
+        e.preventDefault();
+        void state.saveNow();
+        state.showToast('Project saved');
+        return;
+      }
+      if (inInput || state.mode !== 'design') return;
+
+      if (mod && (keyLower === 'd' || e.code === 'KeyD')) {
+        e.preventDefault();
+        state.duplicateSelectedNode();
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        state.deleteNodes(state.selectedNodeIds);
+        return;
+      }
+
+      const k = keyLower;
+      if (k === 'v') state.setActiveTool('select');
+      else if (k === 'h') state.setActiveTool('hand');
+      else if (k === 'f') state.setActiveTool('Empty');
+      else if (k === 'r') state.setActiveTool('Image');
+      else if (k === 't') state.setActiveTool('TMP_Text');
+      else if (k === 'b') state.setActiveTool('Button');
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      delete win.__uistudioHistory;
+    };
+  }, []);
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#16171b] text-zinc-100">
+      <TopBar />
+
+      <main className="flex-1 flex overflow-hidden min-h-0">
+        {mode === 'design' && (
+          <>
+            <LeftSidebar />
+            <ResizeHandleBar
+              side="left"
+              width={leftPanelWidth}
+              minWidth={220}
+              maxWidth={580}
+              onResize={setLeftPanelWidth}
+            />
+            <ViewportStage />
+            <ResizeHandleBar
+              side="right"
+              width={rightPanelWidth}
+              minWidth={250}
+              maxWidth={520}
+              onResize={setRightPanelWidth}
+            />
+            <RightInspector />
+          </>
+        )}
+
+        {mode === 'flow' && <FlowMapView />}
+
+        {mode === 'play' && <PrototypePlayer />}
+      </main>
+
+      {/* Modals */}
+      <WorkspaceRootModal />
+      <NineSliceEditorModal />
+      <UnitySyncModal />
+      <ExportModal />
+
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-zinc-900 border border-blue-500/50 text-xs font-medium text-zinc-100 shadow-2xl">
+          {toastMessage}
+        </div>
+      )}
+    </div>
+  );
+};

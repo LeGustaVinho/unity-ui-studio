@@ -1,0 +1,2717 @@
+import { create } from 'zustand';
+import { produce } from 'immer';
+import {
+  AlternativeKind,
+  AssetFavoriteKind,
+  CanvasScalerConfig,
+  createDefaultComponent,
+  createId,
+  createNode,
+  createScreenDocument,
+  createStarterProject,
+  createStretchFullRectTransform,
+  createWidgetSubtree,
+  FeatureGroup,
+  FontAsset,
+  ImageComponent,
+  isLayoutGroupComponent,
+  makeAssetFavoriteKey,
+  NineSliceBorder,
+  PopupOptions,
+  PrefabAsset,
+  PropertyOverride,
+  RectTransformData,
+  ScreenAlternative,
+  ScreenDocument,
+  ScreenKind,
+  ScreenTransition,
+  SpriteAsset,
+  TransitionAction,
+  UIComponent,
+  UIComponentType,
+  UINode,
+  UIStudioProject,
+  UnitySyncCatalog,
+  validateProject,
+  Vec2,
+} from '@unity-ui-studio/schema';
+import {
+  applyAnchorPreset,
+  applyOverrideToNode,
+  applyStretchOffsets,
+  AnchorPreset,
+  computeCanvasMetrics,
+  expandNodeTreeWithPrefabs,
+  reanchorPreservingVisualRect,
+  reparentPreservingVisualRect,
+  repivotPreservingVisualRect,
+  resizeRectFromHandle,
+  ResizeHandle,
+  resolveTreeLayout,
+  StretchOffsets,
+} from '@unity-ui-studio/layout-engine';
+import {
+  bridgeApi,
+  BridgeProjectSummary,
+  UnityPrefabSummary,
+  UnitySyncCatalogSummary,
+} from '../services/bridgeApi';
+import { idbLoadLatestProject, idbSaveProject } from '../utils/indexedDb';
+import { ensureAllFontsLoaded, ensureFontLoaded } from '../utils/fontLoader';
+import { measureBrowserText } from '../utils/textMeasure';
+
+export type WorkspaceMode = 'design' | 'flow' | 'play';
+export type LeftTab = 'features' | 'hierarchy' | 'assets';
+export type CanvasTool =
+  | 'select'
+  | 'hand'
+  | 'Empty'
+  | 'Image'
+  | 'RawImage'
+  | 'TMP_Text'
+  | 'Button'
+  | 'Toggle'
+  | 'ToggleGroup'
+  | 'Slider'
+  | 'TMP_InputField'
+  | 'TMP_Dropdown'
+  | 'ScrollRect'
+  | 'Mask'
+  | 'Canvas'
+  | 'HorizontalLayout'
+  | 'VerticalLayout'
+  | 'GridLayout';
+
+const MAX_HISTORY = 80;
+
+function clone<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v)) as T;
+}
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function readStoredWidth(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = window.localStorage.getItem(key);
+    const num = raw ? Number(raw) : fallback;
+    if (Number.isFinite(num)) return Math.min(max, Math.max(min, num));
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+export function getScreenVariantView(
+  screen: ScreenDocument | null | undefined,
+  alternativeId: string | null | undefined
+): {
+  rootNodeId: string;
+  nodes: Record<string, UINode>;
+  popupOptions?: PopupOptions;
+  alternative: ScreenAlternative | null;
+} | null {
+  if (!screen) return null;
+  if (alternativeId && screen.alternatives?.[alternativeId]) {
+    const alt = screen.alternatives[alternativeId];
+    return {
+      rootNodeId: alt.rootNodeId,
+      nodes: alt.nodes,
+      popupOptions: alt.popupOptions ?? screen.popupOptions,
+      alternative: alt,
+    };
+  }
+  return {
+    rootNodeId: screen.rootNodeId,
+    nodes: screen.nodes,
+    popupOptions: screen.popupOptions,
+    alternative: null,
+  };
+}
+
+function getActiveEditableContainer(
+  project: UIStudioProject,
+  activeScreenId: string | null,
+  activeAlternativeId: string | null,
+  editingPrefabId: string | null
+): {
+  kind: 'screen' | 'prefab';
+  rootNodeId: string;
+  nodes: Record<string, UINode>;
+  isFullScreenLocked: boolean;
+} | null {
+  if (editingPrefabId && project.prefabs[editingPrefabId]) {
+    const p = project.prefabs[editingPrefabId];
+    return {
+      kind: 'prefab',
+      rootNodeId: p.rootNodeId,
+      nodes: p.nodes,
+      isFullScreenLocked: false,
+    };
+  }
+  if (activeScreenId && project.screens[activeScreenId]) {
+    const s = project.screens[activeScreenId];
+    const alt =
+      activeAlternativeId && s.alternatives?.[activeAlternativeId]
+        ? s.alternatives[activeAlternativeId]
+        : null;
+    return {
+      kind: 'screen',
+      rootNodeId: alt ? alt.rootNodeId : s.rootNodeId,
+      nodes: alt ? alt.nodes : s.nodes,
+      isFullScreenLocked: s.kind === 'screen',
+    };
+  }
+  return null;
+}
+
+/**
+ * Helper: parses a possibly-expanded prefab child ID ("instanceId::sourceId")
+ * back into its owning prefab instance root node and source node ID.
+ */
+export function parsePrefabNodeId(
+  nodeId: string,
+  sourceNodes: Record<string, UINode>
+): { instanceRootId: string; sourceNodeId: string } | null {
+  const sep = nodeId.indexOf('::');
+  if (sep !== -1) {
+    const instanceRootId = nodeId.slice(0, sep);
+    const sourceNodeId = nodeId.slice(sep + 2);
+    if (sourceNodes[instanceRootId]?.prefabInstance) {
+      return { instanceRootId, sourceNodeId };
+    }
+  }
+  return null;
+}
+
+function upsertOverride(
+  overrides: PropertyOverride[],
+  targetSourceNodeId: string,
+  propertyPath: string,
+  value: unknown
+): void {
+  const idx = overrides.findIndex(
+    (o) =>
+      o.targetSourceNodeId === targetSourceNodeId &&
+      o.propertyPath === propertyPath
+  );
+  if (idx >= 0) {
+    overrides[idx].value = clone(value);
+  } else {
+    overrides.push({
+      targetSourceNodeId,
+      propertyPath,
+      value: clone(value),
+    });
+  }
+}
+
+export interface StudioState {
+  project: UIStudioProject;
+  past: UIStudioProject[];
+  future: UIStudioProject[];
+
+  // Workspace UI State
+  mode: WorkspaceMode;
+  leftTab: LeftTab;
+  advancedMode: boolean;
+  leftPanelWidth: number;
+  rightPanelWidth: number;
+  playPanelWidth: number;
+  activeFeatureId: string | null;
+  activeScreenId: string | null;
+  activeAlternativeId: string | null;
+  editingPrefabId: string | null;
+  selectedNodeIds: string[];
+  activeTool: CanvasTool;
+  showAnchors: boolean;
+  showGrid: boolean;
+  zoom: number;
+  pan: Vec2;
+  flowFilterFeatureId: string | null;
+
+  // Modals & Bridge Status
+  bridgeOnline: boolean;
+  workspaceConfigured: boolean;
+  workspaceRootPath: string | null;
+  workspaceModalOpen: boolean;
+  unityEditorConnected: boolean;
+  defaultUnityProjectPath: string | null;
+  saveStatus: 'saved' | 'saving' | 'offline-saved' | 'error';
+  projectList: BridgeProjectSummary[];
+  unityCatalogPrefabs: UnityPrefabSummary[];
+  unitySyncModalOpen: boolean;
+  exportModalOpen: boolean;
+  exportPreselectedFeatureIds: string[] | null;
+  nineSliceSpriteId: string | null;
+  toastMessage: string | null;
+
+  // Lifecycle & Persistence
+  bootstrap: () => Promise<void>;
+  setWorkspaceModalOpen: (open: boolean) => void;
+  setWorkspaceRoot: (
+    projectsRoot: string
+  ) => Promise<{ ok: true; projectsRoot: string } | { ok: false; error: string }>;
+  createNewProject: (name: string) => Promise<void>;
+  openProjectById: (id: string) => Promise<void>;
+  deleteProjectById: (id: string) => Promise<void>;
+  importProjectJson: (jsonText: string) =>
+    | { ok: true; projectName: string; screenCount: number; prefabCount: number }
+    | { ok: false; error: string; details?: string[] };
+  saveNow: () => Promise<void>;
+
+  // History
+  pushHistorySnapshot: (snapshot?: UIStudioProject) => void;
+  undo: () => void;
+  redo: () => void;
+  commitProject: (
+    updater: (draft: UIStudioProject) => void,
+    options?: { skipHistory?: boolean }
+  ) => void;
+
+  // UI Navigation
+  setMode: (mode: WorkspaceMode) => void;
+  setLeftTab: (tab: LeftTab) => void;
+  setAdvancedMode: (enabled: boolean) => void;
+  setLeftPanelWidth: (width: number) => void;
+  setRightPanelWidth: (width: number) => void;
+  setPlayPanelWidth: (width: number) => void;
+  setActiveTool: (tool: CanvasTool) => void;
+  setZoom: (zoom: number) => void;
+  setPan: (pan: Vec2) => void;
+  setShowAnchors: (show: boolean) => void;
+  setShowGrid: (show: boolean) => void;
+  setFlowFilterFeatureId: (id: string | null) => void;
+  setActiveDevicePreset: (presetId: string) => void;
+  updateCanvasConfig: (partial: Partial<CanvasScalerConfig>) => void;
+  selectNodes: (ids: string[]) => void;
+  selectScreen: (screenId: string, alternativeId?: string | null) => void;
+  selectScreenAlternative: (alternativeId: string | null) => void;
+  openPrefabForEditing: (prefabId: string) => void;
+  exitPrefabEditing: () => void;
+  setUnitySyncModalOpen: (open: boolean) => void;
+  setExportModalOpen: (open: boolean) => void;
+  openExportModalForFeatures: (featureIds: string[] | null) => void;
+  setNineSliceSpriteId: (spriteId: string | null) => void;
+  showToast: (msg: string) => void;
+
+  // Features & Screens/Popups & Alternatives
+  addFeature: (name: string, color?: string) => void;
+  renameFeature: (featureId: string, name: string) => void;
+  deleteFeature: (featureId: string) => void;
+  addScreenOrPopup: (featureId: string, name: string, kind: ScreenKind) => void;
+  importPrefabAsScreen: (
+    prefabId: string,
+    featureId?: string | null,
+    kind?: ScreenKind
+  ) => Promise<string | null>;
+  renameScreen: (screenId: string, name: string) => void;
+  moveScreenToFeature: (screenId: string, targetFeatureId: string) => void;
+  deleteScreen: (screenId: string) => void;
+  addScreenAlternative: (
+    screenId: string,
+    name: string,
+    kind: AlternativeKind,
+    sourceMode?: 'current' | 'default' | 'blank'
+  ) => string | null;
+  renameScreenAlternative: (
+    screenId: string,
+    alternativeId: string,
+    name: string
+  ) => void;
+  updateScreenAlternativeKind: (
+    screenId: string,
+    alternativeId: string,
+    kind: AlternativeKind
+  ) => void;
+  duplicateScreenAlternative: (screenId: string, alternativeId: string) => void;
+  promoteAlternativeToDefault: (screenId: string, alternativeId: string) => void;
+  deleteScreenAlternative: (screenId: string, alternativeId: string) => void;
+  updatePopupOptions: (screenId: string, partial: Partial<PopupOptions>) => void;
+  updateScreenFlowPosition: (screenId: string, pos: Vec2) => void;
+
+  // Hierarchy & Nodes
+  addWidgetNode: (
+    widget: Exclude<CanvasTool, 'select' | 'hand'>,
+    parentId?: string | null,
+    position?: Vec2
+  ) => string | null;
+  dropSpriteAsNode: (
+    spriteId: string,
+    position?: Vec2,
+    parentId?: string | null,
+    spriteAtlasId?: string | null
+  ) => string | null;
+  applySpriteToSelectedOrCreate: (
+    spriteId: string,
+    spriteAtlasId?: string | null
+  ) => string | null;
+  instantiatePrefab: (
+    prefabId: string,
+    position?: Vec2,
+    parentId?: string | null
+  ) => string | null;
+  updateNodeMeta: (
+    nodeId: string,
+    partial: Partial<Pick<UINode, 'name' | 'active' | 'locked'>>
+  ) => void;
+  updateNodeRectTransform: (
+    nodeId: string,
+    updater: (rt: RectTransformData, parentW: number, parentH: number) => RectTransformData,
+    options?: { skipHistory?: boolean }
+  ) => void;
+  applyNodeAnchorPreset: (
+    nodeId: string,
+    preset: AnchorPreset,
+    opts?: { alsoSetPivot?: boolean; alsoSetPosition?: boolean }
+  ) => void;
+  applyNodeStretchOffsets: (nodeId: string, partial: Partial<StretchOffsets>) => void;
+  reanchorNode: (nodeId: string, anchorMin: Vec2, anchorMax: Vec2) => void;
+  repivotNode: (nodeId: string, pivot: Vec2) => void;
+  resizeNodeFromHandle: (
+    nodeId: string,
+    handle: ResizeHandle,
+    deltaX: number,
+    deltaY: number,
+    skipHistory?: boolean
+  ) => void;
+  reparentNode: (
+    nodeId: string,
+    newParentId: string,
+    insertIndex?: number
+  ) => void;
+  duplicateSelectedNode: () => void;
+  deleteNodes: (nodeIds: string[]) => void;
+
+  // Components
+  addComponentToNode: (nodeId: string, type: UIComponentType) => void;
+  removeComponentFromNode: (nodeId: string, type: UIComponentType) => void;
+  updateNodeComponent: (
+    nodeId: string,
+    compType: UIComponentType,
+    fieldPath: string,
+    value: unknown
+  ) => void;
+
+  // Reusable Prefabs
+  groupNodeAsPrefab: (nodeId: string, prefabName?: string) => void;
+  unpackPrefabInstance: (instanceNodeId: string) => void;
+  revertPrefabOverride: (
+    instanceNodeId: string,
+    targetSourceNodeId: string,
+    propertyPath: string
+  ) => void;
+  revertAllPrefabOverrides: (instanceNodeId: string) => void;
+  applyPrefabOverridesToSource: (instanceNodeId: string) => void;
+  deletePrefab: (prefabId: string) => void;
+
+  // Assets & Unity Sync
+  uploadLocalSprite: (file: File) => Promise<SpriteAsset | null>;
+  uploadLocalFont: (file: File) => Promise<FontAsset | null>;
+  updateSpriteMeta: (
+    spriteId: string,
+    partial: Partial<{ border: NineSliceBorder; pixelsPerUnit: number; name: string }>
+  ) => void;
+  createLocalSpriteAtlas: (name: string, spriteIds?: string[]) => string | null;
+  updateSpriteAtlasSprites: (atlasId: string, spriteIds: string[]) => void;
+  deleteSpriteAtlas: (atlasId: string) => void;
+  toggleFavoriteAsset: (kind: AssetFavoriteKind, id: string) => void;
+  mergeUnitySyncCatalog: (catalog: UnitySyncCatalog) => void;
+  mergeUnityCatalogSummary: (summary: UnitySyncCatalogSummary) => void;
+  ensureUnityPrefabLoaded: (prefabId: string) => Promise<PrefabAsset | null>;
+
+  // Transitions
+  upsertButtonTransition: (
+    sourceScreenId: string,
+    sourceButtonNodeId: string,
+    action: TransitionAction,
+    targetScreenId: string | null,
+    label?: string
+  ) => void;
+  deleteTransition: (transitionId: string) => void;
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let lastSavedProjectRef: UIStudioProject | null = null;
+
+/**
+ * Leverages Immer's structural sharing to detect if only a single Screen/Popup
+ * or a single Template changed since the last Bridge save, allowing fast
+ * incremental saves instead of re-uploading the entire project JSON.
+ */
+function detectIncrementalSaveTarget(
+  prev: UIStudioProject | null,
+  next: UIStudioProject
+):
+  | { kind: 'screen'; screen: ScreenDocument }
+  | { kind: 'template'; prefab: PrefabAsset }
+  | null {
+  if (!prev || prev.id !== next.id) return null;
+  if (
+    prev.name !== next.name ||
+    prev.canvasConfig !== next.canvasConfig ||
+    prev.devicePresets !== next.devicePresets ||
+    prev.activeDevicePresetId !== next.activeDevicePresetId ||
+    prev.unityLink !== next.unityLink ||
+    prev.assets !== next.assets ||
+    prev.features !== next.features ||
+    prev.featureOrder !== next.featureOrder ||
+    prev.transitions !== next.transitions
+  ) {
+    return null;
+  }
+
+  // Case 1: Only 1 existing Screen/Popup changed (prefabs untouched)
+  if (prev.prefabs === next.prefabs && prev.screens !== next.screens) {
+    const prevKeys = Object.keys(prev.screens);
+    const nextKeys = Object.keys(next.screens);
+    if (prevKeys.length === nextKeys.length) {
+      let changed: ScreenDocument | null = null;
+      for (const sid of nextKeys) {
+        if (!Object.prototype.hasOwnProperty.call(prev.screens, sid)) return null;
+        if (prev.screens[sid] !== next.screens[sid]) {
+          if (changed) return null; // multiple screens changed -> full save
+          changed = next.screens[sid];
+        }
+      }
+      if (changed) return { kind: 'screen', screen: changed };
+    }
+  }
+
+  // Case 2: Only 1 existing Template changed (screens untouched)
+  if (prev.screens === next.screens && prev.prefabs !== next.prefabs) {
+    const prevKeys = Object.keys(prev.prefabs);
+    const nextKeys = Object.keys(next.prefabs);
+    if (prevKeys.length === nextKeys.length) {
+      let changed: PrefabAsset | null = null;
+      for (const pid of nextKeys) {
+        if (!Object.prototype.hasOwnProperty.call(prev.prefabs, pid)) return null;
+        if (prev.prefabs[pid] !== next.prefabs[pid]) {
+          if (changed) return null;
+          changed = next.prefabs[pid];
+        }
+      }
+      if (changed) return { kind: 'template', prefab: changed };
+    }
+  }
+
+  return null;
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+function readImageDimsFromDataUrl(
+  dataUrl: string
+): Promise<{ width: number; height: number }> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    img.onerror = () => resolve({ width: 256, height: 256 });
+    img.src = dataUrl;
+  });
+}
+
+const initialProject = createStarterProject('UI Prototype');
+const initialFeatureId = initialProject.featureOrder[0] ?? null;
+const initialScreenId = initialFeatureId
+  ? initialProject.features[initialFeatureId]?.screenIds[0] ?? null
+  : null;
+
+export const useStudioStore = create<StudioState>((set, get) => {
+  const scheduleAutoSave = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    set({ saveStatus: 'saving' });
+    saveTimer = setTimeout(() => {
+      void get().saveNow();
+    }, 600);
+  };
+
+  const resolveContainer = (proj: UIStudioProject) => {
+    const { activeScreenId, activeAlternativeId, editingPrefabId } = get();
+    return getActiveEditableContainer(
+      proj,
+      activeScreenId,
+      activeAlternativeId,
+      editingPrefabId
+    );
+  };
+
+  const computeCurrentLayout = (
+    project: UIStudioProject,
+    activeScreenId: string | null,
+    activeAlternativeId: string | null,
+    editingPrefabId: string | null
+  ) => {
+    const preset =
+      project.devicePresets.find((d) => d.id === project.activeDevicePresetId) ??
+      project.devicePresets[0];
+    const metrics = computeCanvasMetrics(
+      project.canvasConfig,
+      { x: preset.width, y: preset.height },
+      preset.dpi
+    );
+    const editable = getActiveEditableContainer(
+      project,
+      activeScreenId,
+      activeAlternativeId,
+      editingPrefabId
+    );
+    if (!editable) return null;
+    const expanded = expandNodeTreeWithPrefabs(
+      editable.rootNodeId,
+      editable.nodes,
+      project.prefabs
+    );
+    const layout = resolveTreeLayout(
+      editable.rootNodeId,
+      expanded.nodes,
+      {
+        x: metrics.canvasWidth,
+        y: metrics.canvasHeight,
+      },
+      {
+        sprites: project.assets.sprites,
+        fonts: project.assets.fonts,
+        referencePixelsPerUnit: metrics.referencePixelsPerUnit,
+        measureText: measureBrowserText,
+      }
+    );
+    return { metrics, editable, expanded, layout };
+  };
+
+  return {
+    project: initialProject,
+    past: [],
+    future: [],
+
+    mode: 'design',
+    leftTab: 'features',
+    advancedMode: readStoredBool('uistudio_advanced_mode', false),
+    leftPanelWidth: readStoredWidth('uistudio_left_w', 292, 220, 580),
+    rightPanelWidth: readStoredWidth('uistudio_right_w', 312, 250, 520),
+    playPanelWidth: readStoredWidth('uistudio_play_w', 312, 240, 480),
+    activeFeatureId: initialFeatureId,
+    activeScreenId: initialScreenId,
+    activeAlternativeId: null,
+    editingPrefabId: null,
+    selectedNodeIds: initialScreenId
+      ? [initialProject.screens[initialScreenId].rootNodeId]
+      : [],
+    activeTool: 'select',
+    showAnchors: true,
+    showGrid: true,
+    zoom: 0.36,
+    pan: { x: 0, y: 0 },
+    flowFilterFeatureId: null,
+
+    bridgeOnline: false,
+    workspaceConfigured: false,
+    workspaceRootPath: null,
+    workspaceModalOpen: false,
+    unityEditorConnected: false,
+    defaultUnityProjectPath: null,
+    saveStatus: 'saved',
+    projectList: [],
+    unityCatalogPrefabs: [],
+    unitySyncModalOpen: false,
+    exportModalOpen: false,
+    exportPreselectedFeatureIds: null,
+    nineSliceSpriteId: null,
+    toastMessage: null,
+
+    showToast: (msg) => {
+      set({ toastMessage: msg });
+      setTimeout(() => {
+        if (get().toastMessage === msg) set({ toastMessage: null });
+      }, 3200);
+    },
+
+    setWorkspaceModalOpen: (open) => {
+      const { bridgeOnline, workspaceConfigured } = get();
+      if (!open && bridgeOnline && !workspaceConfigured) {
+        return; // Mandatory until user declares a root folder
+      }
+      set({ workspaceModalOpen: open });
+    },
+
+    setWorkspaceRoot: async (projectsRoot) => {
+      try {
+        const res = await bridgeApi.setWorkspaceRoot(projectsRoot, true);
+        const list = res.projects ?? (await bridgeApi.listProjects());
+        set({
+          workspaceConfigured: true,
+          workspaceRootPath: res.projectsRoot,
+          workspaceModalOpen: false,
+          projectList: list,
+        });
+
+        if (list.length > 0) {
+          const loaded = await bridgeApi.loadProject(list[0].id);
+          const featId =
+            loaded.featureOrder[0] ?? Object.keys(loaded.features)[0] ?? null;
+          const scrId = featId
+            ? loaded.features[featId]?.screenIds[0] ??
+              Object.keys(loaded.screens)[0] ??
+              null
+            : Object.keys(loaded.screens)[0] ?? null;
+          set({
+            project: loaded,
+            past: [],
+            future: [],
+            activeFeatureId: featId,
+            activeScreenId: scrId,
+            activeAlternativeId: null,
+            editingPrefabId: null,
+            selectedNodeIds: scrId ? [loaded.screens[scrId].rootNodeId] : [],
+            saveStatus: 'saved',
+          });
+          ensureAllFontsLoaded(loaded.assets.fonts);
+        }
+
+        // Hydrate any cached Unity catalog inside the newly selected root folder
+        try {
+          const catRes = await bridgeApi.getUnityCatalogSummary();
+          if (catRes.catalog) {
+            get().mergeUnityCatalogSummary(catRes.catalog);
+            set({ unityEditorConnected: catRes.unityEditorConnected });
+          }
+        } catch {
+          // optional
+        }
+
+        get().showToast(`Features root set to ${res.projectsRoot}`);
+        return { ok: true, projectsRoot: res.projectsRoot ?? projectsRoot };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+
+    bootstrap: async () => {
+      const health = await bridgeApi.checkHealth();
+      if (health?.ok) {
+        set({
+          bridgeOnline: true,
+          workspaceConfigured: Boolean(health.workspaceConfigured),
+          workspaceRootPath: health.projectsRoot ?? null,
+          workspaceModalOpen: !health.workspaceConfigured,
+          unityEditorConnected: health.unityEditorConnected,
+          defaultUnityProjectPath: health.defaultUnityProjectPath,
+        });
+
+        // Connect WebSocket for live Unity Editor & workspace notifications
+        try {
+          const wsProtocol =
+            window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+          const ws = new WebSocket(`${wsProtocol}//${window.location.host}/ws`);
+          ws.onmessage = async (ev) => {
+            try {
+              const msg = JSON.parse(String(ev.data)) as {
+                event: string;
+                payload?: Record<string, unknown>;
+              };
+              if (msg.event === 'unity:editor-status') {
+                set({
+                  unityEditorConnected: Boolean(msg.payload?.connected),
+                });
+              } else if (msg.event === 'unity:catalog-updated') {
+                const res = await bridgeApi.getUnityCatalogSummary();
+                if (res.catalog) {
+                  get().mergeUnityCatalogSummary(res.catalog);
+                  set({ unityEditorConnected: res.unityEditorConnected });
+                  get().showToast(
+                    `Synced ${res.catalog.sprites.length} sprites, ${res.catalog.fonts.length} fonts & ${res.catalog.prefabs.length} templates from Unity`
+                  );
+                }
+              } else if (msg.event === 'workspace:changed') {
+                const nextRoot =
+                  typeof msg.payload?.projectsRoot === 'string'
+                    ? msg.payload.projectsRoot
+                    : null;
+                set({
+                  workspaceConfigured: Boolean(nextRoot),
+                  workspaceRootPath: nextRoot,
+                  workspaceModalOpen: !nextRoot,
+                });
+              }
+            } catch {
+              // ignore malformed WS frames
+            }
+          };
+        } catch {
+          // WS optional
+        }
+
+        // Block loading/saving until the user explicitly declares a root folder
+        if (!health.workspaceConfigured) {
+          return;
+        }
+
+        try {
+          const list = await bridgeApi.listProjects();
+          set({ projectList: list });
+          if (list.length > 0) {
+            const loaded = await bridgeApi.loadProject(list[0].id);
+            const featId = loaded.featureOrder[0] ?? Object.keys(loaded.features)[0] ?? null;
+            const scrId = featId
+              ? loaded.features[featId]?.screenIds[0] ?? Object.keys(loaded.screens)[0] ?? null
+              : Object.keys(loaded.screens)[0] ?? null;
+            set({
+              project: loaded,
+              past: [],
+              future: [],
+              activeFeatureId: featId,
+              activeScreenId: scrId,
+              activeAlternativeId: null,
+              editingPrefabId: null,
+              selectedNodeIds: scrId ? [loaded.screens[scrId].rootNodeId] : [],
+              saveStatus: 'saved',
+            });
+            lastSavedProjectRef = loaded;
+            ensureAllFontsLoaded(loaded.assets.fonts);
+          }
+
+          // Auto-hydrate any already-synced Unity Editor / Disk catalog summary from Bridge
+          try {
+            const catRes = await bridgeApi.getUnityCatalogSummary();
+            if (catRes.catalog) {
+              get().mergeUnityCatalogSummary(catRes.catalog);
+              set({ unityEditorConnected: catRes.unityEditorConnected });
+            }
+          } catch {
+            // optional
+          }
+
+          return;
+        } catch {
+          // fall through to IndexedDB
+        }
+      }
+
+      // Offline fallback: IndexedDB
+      const cached = await idbLoadLatestProject();
+      if (cached) {
+        const featId = cached.featureOrder[0] ?? Object.keys(cached.features)[0] ?? null;
+        const scrId = featId
+          ? cached.features[featId]?.screenIds[0] ?? Object.keys(cached.screens)[0] ?? null
+          : Object.keys(cached.screens)[0] ?? null;
+        set({
+          project: cached,
+          activeFeatureId: featId,
+          activeScreenId: scrId,
+          selectedNodeIds: scrId ? [cached.screens[scrId].rootNodeId] : [],
+          saveStatus: 'offline-saved',
+        });
+        ensureAllFontsLoaded(cached.assets.fonts);
+      }
+    },
+
+    createNewProject: async (name) => {
+      const fresh = createStarterProject(name.trim() || 'New Unity UI Project');
+      const featId = fresh.featureOrder[0] ?? null;
+      const scrId = featId ? fresh.features[featId]?.screenIds[0] ?? null : null;
+      set({
+        project: fresh,
+        past: [],
+        future: [],
+        activeFeatureId: featId,
+        activeScreenId: scrId,
+        activeAlternativeId: null,
+        editingPrefabId: null,
+        selectedNodeIds: scrId ? [fresh.screens[scrId].rootNodeId] : [],
+      });
+      await idbSaveProject(fresh);
+      if (get().bridgeOnline) {
+        try {
+          await bridgeApi.createProject(fresh.name, fresh);
+          lastSavedProjectRef = fresh;
+          const list = await bridgeApi.listProjects();
+          set({ projectList: list, saveStatus: 'saved' });
+        } catch {
+          set({ saveStatus: 'offline-saved' });
+        }
+      }
+      get().showToast(`Created project "${fresh.name}"`);
+    },
+
+    openProjectById: async (id) => {
+      if (!get().bridgeOnline) return;
+      const loaded = await bridgeApi.loadProject(id);
+      const featId = loaded.featureOrder[0] ?? Object.keys(loaded.features)[0] ?? null;
+      const scrId = featId
+        ? loaded.features[featId]?.screenIds[0] ?? Object.keys(loaded.screens)[0] ?? null
+        : null;
+      set({
+        project: loaded,
+        past: [],
+        future: [],
+        activeFeatureId: featId,
+        activeScreenId: scrId,
+        activeAlternativeId: null,
+        editingPrefabId: null,
+        selectedNodeIds: scrId ? [loaded.screens[scrId].rootNodeId] : [],
+      });
+      lastSavedProjectRef = loaded;
+      ensureAllFontsLoaded(loaded.assets.fonts);
+      get().showToast(`Opened "${loaded.name}"`);
+    },
+
+    deleteProjectById: async (id) => {
+      const { bridgeOnline, projectList, project } = get();
+      if (!bridgeOnline) return;
+      const targetName =
+        projectList.find((p) => p.id === id)?.name ??
+        (project.id === id ? project.name : id);
+      try {
+        await bridgeApi.deleteProject(id);
+        const list = await bridgeApi.listProjects();
+        set({ projectList: list });
+
+        if (project.id === id && list.length > 0) {
+          const next = await bridgeApi.loadProject(list[0].id);
+          const featId =
+            next.featureOrder[0] ?? Object.keys(next.features)[0] ?? null;
+          const scrId = featId
+            ? next.features[featId]?.screenIds[0] ??
+              Object.keys(next.screens)[0] ??
+              null
+            : Object.keys(next.screens)[0] ?? null;
+          set({
+            project: next,
+            past: [],
+            future: [],
+            activeFeatureId: featId,
+            activeScreenId: scrId,
+            activeAlternativeId: null,
+            editingPrefabId: null,
+            selectedNodeIds: scrId ? [next.screens[scrId].rootNodeId] : [],
+            saveStatus: 'saved',
+          });
+          lastSavedProjectRef = next;
+          ensureAllFontsLoaded(next.assets.fonts);
+        }
+        get().showToast(`Deleted project "${targetName}"`);
+      } catch (err) {
+        get().showToast(
+          `Failed to delete project: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    },
+
+    importProjectJson: (jsonText) => {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(jsonText);
+      } catch (err) {
+        return {
+          ok: false,
+          error: 'Invalid JSON file syntax.',
+          details: [err instanceof Error ? err.message : String(err)],
+        };
+      }
+
+      const validation = validateProject(raw);
+      if (!validation.success) {
+        return {
+          ok: false,
+          error: `Project manifest failed schema validation (${validation.error.issues.length} issue(s)).`,
+          details: validation.error.issues
+            .slice(0, 10)
+            .map((i) => `${i.path.join('.') || 'root'}: ${i.message}`),
+        };
+      }
+
+      const parsed = validation.data as UIStudioProject;
+      const featId =
+        parsed.featureOrder?.[0] ?? Object.keys(parsed.features)[0] ?? null;
+      const scrId = featId
+        ? parsed.features[featId]?.screenIds[0] ??
+          Object.keys(parsed.screens)[0] ??
+          null
+        : Object.keys(parsed.screens)[0] ?? null;
+      set((s) => ({
+        past: [...s.past.slice(-MAX_HISTORY + 1), s.project],
+        future: [],
+        project: parsed,
+        activeFeatureId: featId,
+        activeScreenId: scrId,
+        activeAlternativeId: null,
+        editingPrefabId: null,
+        selectedNodeIds: scrId ? [parsed.screens[scrId].rootNodeId] : [],
+      }));
+      ensureAllFontsLoaded(parsed.assets.fonts);
+      scheduleAutoSave();
+      get().showToast(`Imported "${parsed.name}"`);
+      return {
+        ok: true,
+        projectName: parsed.name,
+        screenCount: Object.keys(parsed.screens).length,
+        prefabCount: Object.keys(parsed.prefabs).length,
+      };
+    },
+
+    saveNow: async () => {
+      const { project, bridgeOnline, workspaceConfigured } = get();
+      if (bridgeOnline && !workspaceConfigured) {
+        set({ workspaceModalOpen: true, saveStatus: 'error' });
+        return;
+      }
+      if (!bridgeOnline) {
+        await idbSaveProject(project);
+        set({ saveStatus: 'offline-saved' });
+        return;
+      }
+      try {
+        const incremental = detectIncrementalSaveTarget(lastSavedProjectRef, project);
+        if (incremental?.kind === 'screen') {
+          await bridgeApi.saveScreen(
+            project.id,
+            incremental.screen,
+            project.updatedAt
+          );
+        } else if (incremental?.kind === 'template') {
+          await bridgeApi.saveTemplate(
+            project.id,
+            incremental.prefab,
+            project.updatedAt
+          );
+        } else {
+          await bridgeApi.saveProject(project);
+        }
+        lastSavedProjectRef = project;
+        set({ saveStatus: 'saved' });
+        // Update IndexedDB backup asynchronously without blocking UI save status
+        void idbSaveProject(project).catch(() => undefined);
+      } catch {
+        await idbSaveProject(project).catch(() => undefined);
+        set({ saveStatus: 'offline-saved' });
+      }
+    },
+
+    commitProject: (updater, options) => {
+      const current = get().project;
+      const next = produce(current, (draft) => {
+        updater(draft);
+        draft.updatedAt = new Date().toISOString();
+      });
+      if (next === current) return;
+      set((s) => ({
+        project: next,
+        past: options?.skipHistory
+          ? s.past
+          : [...s.past.slice(-MAX_HISTORY + 1), current],
+        future: options?.skipHistory ? s.future : [],
+      }));
+      scheduleAutoSave();
+    },
+
+    pushHistorySnapshot: (snapshot) => {
+      const snap = snapshot ?? get().project;
+      set((s) => ({
+        past: [...s.past.slice(-MAX_HISTORY + 1), snap],
+        future: [],
+      }));
+    },
+
+    undo: () => {
+      const { past, project, future, selectedNodeIds } = get();
+      if (past.length === 0) return;
+      const prev = past[past.length - 1];
+      const container = resolveContainer(prev);
+      const validSelection = container
+        ? selectedNodeIds.filter((id) => Boolean(container.nodes[id]))
+        : [];
+      set({
+        project: prev,
+        past: past.slice(0, -1),
+        future: [project, ...future.slice(0, MAX_HISTORY - 1)],
+        selectedNodeIds:
+          validSelection.length > 0
+            ? validSelection
+            : container
+              ? [container.rootNodeId]
+              : [],
+      });
+      scheduleAutoSave();
+    },
+
+    redo: () => {
+      const { past, project, future, selectedNodeIds } = get();
+      if (future.length === 0) return;
+      const next = future[0];
+      const container = resolveContainer(next);
+      const validSelection = container
+        ? selectedNodeIds.filter((id) => Boolean(container.nodes[id]))
+        : [];
+      set({
+        project: next,
+        past: [...past.slice(-MAX_HISTORY + 1), project],
+        future: future.slice(1),
+        selectedNodeIds:
+          validSelection.length > 0
+            ? validSelection
+            : container
+              ? [container.rootNodeId]
+              : [],
+      });
+      scheduleAutoSave();
+    },
+
+    setMode: (mode) => set({ mode }),
+    setLeftTab: (leftTab) => set({ leftTab }),
+    setAdvancedMode: (enabled) => {
+      try {
+        window.localStorage.setItem('uistudio_advanced_mode', String(enabled));
+      } catch {
+        // ignore storage errors
+      }
+      set((s) => ({
+        advancedMode: enabled,
+        activeTool:
+          !enabled &&
+          (s.activeTool === 'Canvas' ||
+            s.activeTool === 'HorizontalLayout' ||
+            s.activeTool === 'VerticalLayout' ||
+            s.activeTool === 'GridLayout')
+            ? 'select'
+            : s.activeTool,
+      }));
+      get().showToast(
+        enabled
+          ? 'Advanced Mode ON — Canvas, Layout & sorting controls unlocked'
+          : 'Advanced Mode OFF — Simple UX Designer mode'
+      );
+    },
+    setLeftPanelWidth: (width) => {
+      const clamped = Math.round(Math.min(580, Math.max(220, width)));
+      try { window.localStorage.setItem('uistudio_left_w', String(clamped)); } catch {}
+      set({ leftPanelWidth: clamped });
+    },
+    setRightPanelWidth: (width) => {
+      const clamped = Math.round(Math.min(520, Math.max(250, width)));
+      try { window.localStorage.setItem('uistudio_right_w', String(clamped)); } catch {}
+      set({ rightPanelWidth: clamped });
+    },
+    setPlayPanelWidth: (width) => {
+      const clamped = Math.round(Math.min(480, Math.max(240, width)));
+      try { window.localStorage.setItem('uistudio_play_w', String(clamped)); } catch {}
+      set({ playPanelWidth: clamped });
+    },
+    setActiveTool: (activeTool) => set({ activeTool }),
+    setZoom: (zoom) => set({ zoom: Math.min(4, Math.max(0.1, zoom)) }),
+    setPan: (pan) => set({ pan }),
+    setShowAnchors: (showAnchors) => set({ showAnchors }),
+    setShowGrid: (showGrid) => set({ showGrid }),
+    setFlowFilterFeatureId: (flowFilterFeatureId) => set({ flowFilterFeatureId }),
+
+    setActiveDevicePreset: (presetId) => {
+      get().commitProject(
+        (draft) => {
+          draft.activeDevicePresetId = presetId;
+        },
+        { skipHistory: true }
+      );
+    },
+
+    updateCanvasConfig: (partial) => {
+      get().commitProject((draft) => {
+        Object.assign(draft.canvasConfig, partial);
+      });
+    },
+
+    selectNodes: (ids) => set({ selectedNodeIds: ids }),
+
+    selectScreen: (screenId, alternativeId = null) => {
+      const screen = get().project.screens[screenId];
+      if (!screen) return;
+      const validAltId =
+        alternativeId && screen.alternatives?.[alternativeId]
+          ? alternativeId
+          : null;
+      const view = getScreenVariantView(screen, validAltId);
+      set({
+        activeScreenId: screenId,
+        activeAlternativeId: validAltId,
+        activeFeatureId: screen.featureId,
+        editingPrefabId: null,
+        selectedNodeIds: view ? [view.rootNodeId] : [screen.rootNodeId],
+      });
+    },
+
+    selectScreenAlternative: (alternativeId) => {
+      const { activeScreenId, project } = get();
+      if (!activeScreenId) return;
+      const screen = project.screens[activeScreenId];
+      if (!screen) return;
+      const validAltId =
+        alternativeId && screen.alternatives?.[alternativeId]
+          ? alternativeId
+          : null;
+      const view = getScreenVariantView(screen, validAltId);
+      set({
+        activeAlternativeId: validAltId,
+        editingPrefabId: null,
+        selectedNodeIds: view ? [view.rootNodeId] : [screen.rootNodeId],
+      });
+    },
+
+    openPrefabForEditing: (prefabId) => {
+      const prefab = get().project.prefabs[prefabId];
+      if (!prefab) {
+        const summary = get().unityCatalogPrefabs.find((p) => p.id === prefabId);
+        if (summary) {
+          get().showToast(`Loading "${summary.name}" from Unity catalog...`);
+          void get()
+            .ensureUnityPrefabLoaded(prefabId)
+            .then((loaded) => {
+              if (loaded) get().openPrefabForEditing(prefabId);
+            });
+        }
+        return;
+      }
+      set({
+        editingPrefabId: prefabId,
+        mode: 'design',
+        selectedNodeIds: [prefab.rootNodeId],
+      });
+    },
+
+    exitPrefabEditing: () => {
+      const { activeScreenId, activeAlternativeId, project } = get();
+      const screen = activeScreenId ? project.screens[activeScreenId] : null;
+      const view = getScreenVariantView(screen, activeAlternativeId);
+      set({
+        editingPrefabId: null,
+        selectedNodeIds: view ? [view.rootNodeId] : [],
+      });
+    },
+
+    setUnitySyncModalOpen: (unitySyncModalOpen) => set({ unitySyncModalOpen }),
+    setExportModalOpen: (exportModalOpen) =>
+      set({
+        exportModalOpen,
+        exportPreselectedFeatureIds: exportModalOpen
+          ? get().exportPreselectedFeatureIds
+          : null,
+      }),
+    openExportModalForFeatures: (featureIds) =>
+      set({
+        exportModalOpen: true,
+        exportPreselectedFeatureIds: featureIds,
+      }),
+    setNineSliceSpriteId: (nineSliceSpriteId) => set({ nineSliceSpriteId }),
+
+    // Features & Screens/Popups
+    addFeature: (name, color = '#8b5cf6') => {
+      const featId = createId('feat');
+      const starterScreen = createScreenDocument(
+        featId,
+        `${name.replace(/\s+/g, '')}Screen`,
+        'screen',
+        { x: 100, y: 120 }
+      );
+      get().commitProject((draft) => {
+        const feat: FeatureGroup = {
+          id: featId,
+          name: name.trim() || 'New Feature',
+          description: '',
+          color,
+          screenIds: [starterScreen.id],
+          entryScreenId: starterScreen.id,
+        };
+        draft.features[featId] = feat;
+        draft.featureOrder.push(featId);
+        draft.screens[starterScreen.id] = starterScreen;
+      });
+      set({
+        activeFeatureId: featId,
+        activeScreenId: starterScreen.id,
+        editingPrefabId: null,
+        selectedNodeIds: [starterScreen.rootNodeId],
+      });
+    },
+
+    renameFeature: (featureId, name) => {
+      get().commitProject((draft) => {
+        if (draft.features[featureId] && name.trim()) {
+          draft.features[featureId].name = name.trim();
+        }
+      });
+    },
+
+    deleteFeature: (featureId) => {
+      const { project } = get();
+      if (project.featureOrder.length <= 1) {
+        get().showToast('Project must keep at least one Feature.');
+        return;
+      }
+      get().commitProject((draft) => {
+        const feat = draft.features[featureId];
+        if (!feat) return;
+        for (const sid of feat.screenIds) {
+          delete draft.screens[sid];
+        }
+        for (const [tid, tr] of Object.entries(draft.transitions)) {
+          if (
+            tr.featureId === featureId ||
+            feat.screenIds.includes(tr.sourceScreenId) ||
+            (tr.targetScreenId && feat.screenIds.includes(tr.targetScreenId))
+          ) {
+            delete draft.transitions[tid];
+          }
+        }
+        delete draft.features[featureId];
+        draft.featureOrder = draft.featureOrder.filter((id) => id !== featureId);
+      });
+      const updated = get().project;
+      const nextFeat = updated.featureOrder[0] ?? null;
+      const nextScreen = nextFeat
+        ? updated.features[nextFeat]?.screenIds[0] ?? null
+        : null;
+      set({
+        activeFeatureId: nextFeat,
+        activeScreenId: nextScreen,
+        editingPrefabId: null,
+        selectedNodeIds: nextScreen
+          ? [updated.screens[nextScreen].rootNodeId]
+          : [],
+      });
+    },
+
+    addScreenOrPopup: (featureId, name, kind) => {
+      const feat = get().project.features[featureId];
+      if (!feat) return;
+      const idx = feat.screenIds.length;
+      const doc = createScreenDocument(
+        featureId,
+        name.trim() || (kind === 'screen' ? `Screen_${idx + 1}` : `Popup_${idx + 1}`),
+        kind,
+        { x: 80 + idx * 420, y: kind === 'popup' ? 180 : 80 }
+      );
+      if (kind === 'popup' && doc.popupOptions) {
+        const firstScreen = feat.screenIds.find(
+          (id) => get().project.screens[id]?.kind === 'screen'
+        );
+        doc.popupOptions.previewBackdropScreenId = firstScreen ?? null;
+      }
+      get().commitProject((draft) => {
+        draft.screens[doc.id] = doc;
+        draft.features[featureId].screenIds.push(doc.id);
+        if (!draft.features[featureId].entryScreenId && kind === 'screen') {
+          draft.features[featureId].entryScreenId = doc.id;
+        }
+      });
+      set({
+        activeFeatureId: featureId,
+        activeScreenId: doc.id,
+        activeAlternativeId: null,
+        editingPrefabId: null,
+        selectedNodeIds: [doc.rootNodeId],
+      });
+    },
+
+    renameScreen: (screenId, name) => {
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        if (!s || !name.trim()) return;
+        s.name = name.trim();
+        if (s.nodes[s.rootNodeId]) {
+          s.nodes[s.rootNodeId].name = name.trim();
+        }
+      });
+    },
+
+    moveScreenToFeature: (screenId, targetFeatureId) => {
+      get().commitProject((draft) => {
+        const screen = draft.screens[screenId];
+        const target = draft.features[targetFeatureId];
+        if (!screen || !target || screen.featureId === targetFeatureId) return;
+        const oldFeat = draft.features[screen.featureId];
+        if (oldFeat) {
+          oldFeat.screenIds = oldFeat.screenIds.filter((id) => id !== screenId);
+          if (oldFeat.entryScreenId === screenId) {
+            oldFeat.entryScreenId = oldFeat.screenIds[0] ?? null;
+          }
+        }
+        screen.featureId = targetFeatureId;
+        target.screenIds.push(screenId);
+      });
+    },
+
+    deleteScreen: (screenId) => {
+      const { project, activeScreenId } = get();
+      const target = project.screens[screenId];
+      if (!target) return;
+      get().commitProject((draft) => {
+        const feat = draft.features[target.featureId];
+        if (feat) {
+          feat.screenIds = feat.screenIds.filter((id) => id !== screenId);
+          if (feat.entryScreenId === screenId) {
+            feat.entryScreenId = feat.screenIds[0] ?? null;
+          }
+        }
+        delete draft.screens[screenId];
+        for (const [tid, tr] of Object.entries(draft.transitions)) {
+          if (tr.sourceScreenId === screenId || tr.targetScreenId === screenId) {
+            delete draft.transitions[tid];
+          }
+        }
+      });
+      if (activeScreenId === screenId) {
+        const nextId = Object.keys(get().project.screens)[0] ?? null;
+        set({
+        activeScreenId: nextId,
+        activeAlternativeId: null,
+        selectedNodeIds: nextId
+          ? [get().project.screens[nextId].rootNodeId]
+          : [],
+        });
+      }
+    },
+
+    addScreenAlternative: (
+      screenId,
+      name,
+      kind,
+      sourceMode = 'current'
+    ) => {
+      const { project, activeScreenId, activeAlternativeId } = get();
+      const screen = project.screens[screenId];
+      if (!screen) return null;
+
+      const altId = createId('alt');
+      let rootNodeId: string;
+      let nodes: Record<string, UINode>;
+      let popupOptions: PopupOptions | undefined;
+
+      if (sourceMode === 'blank') {
+        const blank = createScreenDocument(
+          screen.featureId,
+          `${screen.name} (${name.trim() || 'Alt'})`,
+          screen.kind
+        );
+        rootNodeId = blank.rootNodeId;
+        nodes = blank.nodes;
+        popupOptions = screen.popupOptions ? clone(screen.popupOptions) : blank.popupOptions;
+      } else {
+        const sourceAltId =
+          sourceMode === 'current' && activeScreenId === screenId
+            ? activeAlternativeId
+            : null;
+        const sourceView = getScreenVariantView(screen, sourceAltId)!;
+        rootNodeId = sourceView.rootNodeId;
+        nodes = clone(sourceView.nodes);
+        popupOptions = sourceView.popupOptions
+          ? clone(sourceView.popupOptions)
+          : undefined;
+      }
+
+      const alt: ScreenAlternative = {
+        id: altId,
+        name:
+          name.trim() ||
+          (kind === 'state' ? 'New State' : 'Visual Option'),
+        kind,
+        popupOptions,
+        rootNodeId,
+        nodes,
+      };
+
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        if (!s) return;
+        if (!s.alternatives) s.alternatives = {};
+        if (!s.alternativeOrder) s.alternativeOrder = [];
+        s.alternatives[altId] = alt;
+        s.alternativeOrder.push(altId);
+      });
+
+      set({
+        activeScreenId: screenId,
+        activeAlternativeId: altId,
+        activeFeatureId: screen.featureId,
+        editingPrefabId: null,
+        selectedNodeIds: [rootNodeId],
+      });
+      get().showToast(`Created ${kind === 'state' ? 'State' : 'Visual Alternative'} "${alt.name}"`);
+      return altId;
+    },
+
+    renameScreenAlternative: (screenId, alternativeId, name) => {
+      if (!name.trim()) return;
+      get().commitProject((draft) => {
+        const alt = draft.screens[screenId]?.alternatives?.[alternativeId];
+        if (alt) alt.name = name.trim();
+      });
+    },
+
+    updateScreenAlternativeKind: (screenId, alternativeId, kind) => {
+      get().commitProject((draft) => {
+        const alt = draft.screens[screenId]?.alternatives?.[alternativeId];
+        if (alt) alt.kind = kind;
+      });
+    },
+
+    duplicateScreenAlternative: (screenId, alternativeId) => {
+      const screen = get().project.screens[screenId];
+      const orig = screen?.alternatives?.[alternativeId];
+      if (!screen || !orig) return;
+      const newId = createId('alt');
+      const copy: ScreenAlternative = {
+        ...clone(orig),
+        id: newId,
+        name: `${orig.name} Copy`,
+      };
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        if (!s) return;
+        if (!s.alternatives) s.alternatives = {};
+        if (!s.alternativeOrder) s.alternativeOrder = [];
+        s.alternatives[newId] = copy;
+        s.alternativeOrder.push(newId);
+      });
+      set({
+        activeScreenId: screenId,
+        activeAlternativeId: newId,
+        editingPrefabId: null,
+        selectedNodeIds: [copy.rootNodeId],
+      });
+      get().showToast(`Duplicated alternative "${orig.name}"`);
+    },
+
+    promoteAlternativeToDefault: (screenId, alternativeId) => {
+      const screen = get().project.screens[screenId];
+      const alt = screen?.alternatives?.[alternativeId];
+      if (!screen || !alt) return;
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        const targetAlt = s?.alternatives?.[alternativeId];
+        if (!s || !targetAlt) return;
+
+        // Swap default and alternative so previous default is preserved safely
+        const prevDefaultRoot = s.rootNodeId;
+        const prevDefaultNodes = clone(s.nodes);
+        const prevPopupOpts = s.popupOptions ? clone(s.popupOptions) : undefined;
+
+        s.rootNodeId = targetAlt.rootNodeId;
+        s.nodes = clone(targetAlt.nodes);
+        if (targetAlt.popupOptions) {
+          s.popupOptions = clone(targetAlt.popupOptions);
+        }
+
+        targetAlt.name = `Previous Default`;
+        targetAlt.kind = 'visual';
+        targetAlt.rootNodeId = prevDefaultRoot;
+        targetAlt.nodes = prevDefaultNodes;
+        targetAlt.popupOptions = prevPopupOpts;
+      });
+      set({
+        activeScreenId: screenId,
+        activeAlternativeId: null,
+        selectedNodeIds: [get().project.screens[screenId].rootNodeId],
+      });
+      get().showToast(`Promoted "${alt.name}" to Default`);
+    },
+
+    deleteScreenAlternative: (screenId, alternativeId) => {
+      const { activeScreenId, activeAlternativeId } = get();
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        if (!s?.alternatives?.[alternativeId]) return;
+        delete s.alternatives[alternativeId];
+        if (s.alternativeOrder) {
+          s.alternativeOrder = s.alternativeOrder.filter(
+            (id) => id !== alternativeId
+          );
+        }
+      });
+      if (activeScreenId === screenId && activeAlternativeId === alternativeId) {
+        const screen = get().project.screens[screenId];
+        set({
+          activeAlternativeId: null,
+          selectedNodeIds: screen ? [screen.rootNodeId] : [],
+        });
+      }
+      get().showToast('Deleted alternative');
+    },
+
+    updatePopupOptions: (screenId, partial) => {
+      const { activeScreenId, activeAlternativeId } = get();
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        if (!s || s.kind !== 'popup') return;
+        const targetAlt =
+          activeScreenId === screenId &&
+          activeAlternativeId &&
+          s.alternatives?.[activeAlternativeId]
+            ? s.alternatives[activeAlternativeId]
+            : null;
+
+        if (targetAlt) {
+          targetAlt.popupOptions = {
+            backdropColor: { r: 0, g: 0, b: 0, a: 0.65 },
+            closeOnBackdropClick: true,
+            previewBackdropScreenId: null,
+            ...(targetAlt.popupOptions ?? s.popupOptions ?? {}),
+            ...partial,
+          };
+        } else {
+          s.popupOptions = {
+            backdropColor: { r: 0, g: 0, b: 0, a: 0.65 },
+            closeOnBackdropClick: true,
+            previewBackdropScreenId: null,
+            ...(s.popupOptions ?? {}),
+            ...partial,
+          };
+        }
+      });
+    },
+
+    updateScreenFlowPosition: (screenId, pos) => {
+      get().commitProject(
+        (draft) => {
+          if (draft.screens[screenId]) {
+            draft.screens[screenId].flowPosition = {
+              x: Math.round(pos.x),
+              y: Math.round(pos.y),
+            };
+          }
+        },
+        { skipHistory: true }
+      );
+    },
+
+    // Hierarchy & Nodes
+    addWidgetNode: (widget, explicitParentId, position = { x: 0, y: 0 }) => {
+      const { project, activeScreenId, editingPrefabId, selectedNodeIds } = get();
+      const editable = resolveContainer(project);
+      if (!editable) return null;
+
+      let parentId = explicitParentId ?? null;
+      if (!parentId) {
+        const firstSel = selectedNodeIds[0];
+        if (
+          firstSel &&
+          editable.nodes[firstSel] &&
+          !editable.nodes[firstSel].prefabInstance
+        ) {
+          parentId = firstSel;
+        } else {
+          parentId = editable.rootNodeId;
+        }
+      }
+
+      const { rootId, nodes: newNodes } = createWidgetSubtree(
+        widget,
+        parentId,
+        position
+      );
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container || !container.nodes[parentId!]) return;
+        for (const n of newNodes) {
+          container.nodes[n.id] = n;
+        }
+        container.nodes[parentId!].childrenIds.push(rootId);
+      });
+
+      set({ selectedNodeIds: [rootId], activeTool: 'select' });
+      return rootId;
+    },
+
+    dropSpriteAsNode: (
+      spriteId,
+      position = { x: 0, y: 0 },
+      explicitParentId,
+      spriteAtlasId = null
+    ) => {
+      const { project } = get();
+      const sprite = project.assets.sprites[spriteId];
+      const editable = resolveContainer(project);
+      if (!sprite || !editable) return null;
+
+      const parentId =
+        explicitParentId && editable.nodes[explicitParentId]
+          ? explicitParentId
+          : editable.rootNodeId;
+
+      const hasNineSlice =
+        sprite.border.left > 0 ||
+        sprite.border.right > 0 ||
+        sprite.border.top > 0 ||
+        sprite.border.bottom > 0;
+
+      const img = createDefaultComponent('Image') as ImageComponent;
+      img.spriteId = sprite.id;
+      if (spriteAtlasId) {
+        img.spriteAtlasId = spriteAtlasId;
+      }
+      img.imageType = hasNineSlice ? 'Sliced' : 'Simple';
+      img.preserveAspect = !hasNineSlice;
+
+      const node = createNode(
+        sprite.name,
+        parentId,
+        {
+          anchoredPosition: position,
+          sizeDelta: {
+            x: Math.max(48, Math.min(720, sprite.width || 256)),
+            y: Math.max(48, Math.min(720, sprite.height || 256)),
+          },
+        },
+        [img]
+      );
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container || !container.nodes[parentId]) return;
+        container.nodes[node.id] = node;
+        container.nodes[parentId].childrenIds.push(node.id);
+      });
+
+      set({ selectedNodeIds: [node.id] });
+      return node.id;
+    },
+
+    applySpriteToSelectedOrCreate: (spriteId, spriteAtlasId = null) => {
+      const { project, selectedNodeIds } = get();
+      const sprite = project.assets.sprites[spriteId];
+      const editable = resolveContainer(project);
+      if (!sprite || !editable) return null;
+
+      const primaryId = selectedNodeIds[0];
+      if (primaryId) {
+        const expanded = expandNodeTreeWithPrefabs(
+          editable.rootNodeId,
+          editable.nodes,
+          project.prefabs
+        );
+        const selNode = expanded.nodes[primaryId];
+        const hasImage = selNode?.components.some((c) => c.type === 'Image');
+        if (hasImage) {
+          const hasNineSlice =
+            sprite.border.left > 0 ||
+            sprite.border.right > 0 ||
+            sprite.border.top > 0 ||
+            sprite.border.bottom > 0;
+          get().updateNodeComponent(primaryId, 'Image', 'spriteId', sprite.id);
+          get().updateNodeComponent(
+            primaryId,
+            'Image',
+            'spriteAtlasId',
+            spriteAtlasId ?? null
+          );
+          if (hasNineSlice) {
+            get().updateNodeComponent(primaryId, 'Image', 'imageType', 'Sliced');
+          }
+          const atlasName = spriteAtlasId
+            ? project.assets.spriteAtlases?.[spriteAtlasId]?.name
+            : undefined;
+          get().showToast(
+            atlasName
+              ? `Applied "${sprite.name}" from ${atlasName}`
+              : `Applied "${sprite.name}" to ${selNode.name}`
+          );
+          return primaryId;
+        }
+      }
+
+      const createdId = get().dropSpriteAsNode(
+        spriteId,
+        { x: 0, y: 0 },
+        undefined,
+        spriteAtlasId
+      );
+      if (createdId) {
+        const atlasName = spriteAtlasId
+          ? project.assets.spriteAtlases?.[spriteAtlasId]?.name
+          : undefined;
+        get().showToast(
+          atlasName
+            ? `Added "${sprite.name}" from ${atlasName}`
+            : `Added "${sprite.name}" to canvas`
+        );
+      }
+      return createdId;
+    },
+
+    instantiatePrefab: (prefabId, position = { x: 0, y: 0 }, explicitParentId) => {
+      const { project, activeScreenId, editingPrefabId } = get();
+      if (editingPrefabId === prefabId) {
+        get().showToast('Cannot instantiate a Template inside itself.');
+        return null;
+      }
+      const prefab = project.prefabs[prefabId];
+      const editable = resolveContainer(project);
+      if (!editable) return null;
+      if (!prefab) {
+        const summary = get().unityCatalogPrefabs.find((p) => p.id === prefabId);
+        if (summary) {
+          get().showToast(`Importing "${summary.name}" from Unity catalog...`);
+          void get()
+            .ensureUnityPrefabLoaded(prefabId)
+            .then((loaded) => {
+              if (loaded) {
+                get().instantiatePrefab(prefabId, position, explicitParentId);
+              }
+            });
+        }
+        return null;
+      }
+
+      const parentId =
+        explicitParentId && editable.nodes[explicitParentId]
+          ? explicitParentId
+          : editable.rootNodeId;
+
+      const prefabRoot = prefab.nodes[prefab.rootNodeId];
+      const sizeDelta = prefabRoot
+        ? { ...prefabRoot.rectTransform.sizeDelta }
+        : { x: 300, y: 120 };
+
+      const instanceNode = createNode(
+        prefab.name,
+        parentId,
+        {
+          anchorMin: { x: 0.5, y: 0.5 },
+          anchorMax: { x: 0.5, y: 0.5 },
+          pivot: prefabRoot?.rectTransform.pivot ?? { x: 0.5, y: 0.5 },
+          anchoredPosition: position,
+          sizeDelta,
+        },
+        []
+      );
+      instanceNode.prefabInstance = {
+        prefabId,
+        overrides: [],
+      };
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container || !container.nodes[parentId]) return;
+        container.nodes[instanceNode.id] = instanceNode;
+        container.nodes[parentId].childrenIds.push(instanceNode.id);
+      });
+
+      set({ selectedNodeIds: [instanceNode.id] });
+      return instanceNode.id;
+    },
+
+    updateNodeMeta: (nodeId, partial) => {
+      const { activeScreenId, editingPrefabId } = get();
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container) return;
+        const parsed = parsePrefabNodeId(nodeId, container.nodes);
+        if (parsed) {
+          const inst = container.nodes[parsed.instanceRootId];
+          if (!inst?.prefabInstance) return;
+          if (partial.name !== undefined) {
+            upsertOverride(
+              inst.prefabInstance.overrides,
+              parsed.sourceNodeId,
+              'name',
+              partial.name
+            );
+          }
+          if (partial.active !== undefined) {
+            upsertOverride(
+              inst.prefabInstance.overrides,
+              parsed.sourceNodeId,
+              'active',
+              partial.active
+            );
+          }
+          return;
+        }
+        const node = container.nodes[nodeId];
+        if (!node) return;
+        Object.assign(node, partial);
+      });
+    },
+
+    updateNodeRectTransform: (nodeId, updater, options) => {
+      const { project, activeScreenId, activeAlternativeId, editingPrefabId } = get();
+      const ctx = computeCurrentLayout(project, activeScreenId, activeAlternativeId, editingPrefabId);
+      if (!ctx) return;
+      if (ctx.editable.isFullScreenLocked && nodeId === ctx.editable.rootNodeId) {
+        return; // Screen root is strictly 100% Canvas!
+      }
+      const computed = ctx.layout[nodeId];
+      const expandedNode = ctx.expanded.nodes[nodeId];
+      if (!computed || !expandedNode) return;
+
+      const nextRt = updater(
+        clone(expandedNode.rectTransform),
+        computed.parentWidth,
+        computed.parentHeight
+      );
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container) return;
+        const parsed = parsePrefabNodeId(nodeId, container.nodes);
+        if (parsed) {
+          const inst = container.nodes[parsed.instanceRootId];
+          if (!inst?.prefabInstance) return;
+          for (const key of [
+            'anchorMin',
+            'anchorMax',
+            'anchoredPosition',
+            'sizeDelta',
+            'pivot',
+            'rotationZ',
+            'scale',
+          ] as const) {
+            upsertOverride(
+              inst.prefabInstance.overrides,
+              parsed.sourceNodeId,
+              `rectTransform.${key}`,
+              nextRt[key]
+            );
+          }
+          return;
+        }
+        const node = container.nodes[nodeId];
+        if (node) {
+          node.rectTransform = nextRt;
+        }
+      }, options);
+    },
+
+    applyNodeAnchorPreset: (nodeId, preset, opts) => {
+      get().updateNodeRectTransform(nodeId, (rt, pw, ph) =>
+        applyAnchorPreset(rt, preset, pw, ph, opts)
+      );
+    },
+
+    applyNodeStretchOffsets: (nodeId, partial) => {
+      get().updateNodeRectTransform(nodeId, (rt) =>
+        applyStretchOffsets(rt, partial)
+      );
+    },
+
+    reanchorNode: (nodeId, anchorMin, anchorMax) => {
+      get().updateNodeRectTransform(nodeId, (rt, pw, ph) =>
+        reanchorPreservingVisualRect(rt, anchorMin, anchorMax, pw, ph)
+      );
+    },
+
+    repivotNode: (nodeId, pivot) => {
+      get().updateNodeRectTransform(nodeId, (rt, pw, ph) =>
+        repivotPreservingVisualRect(rt, pivot, pw, ph)
+      );
+    },
+
+    resizeNodeFromHandle: (nodeId, handle, deltaX, deltaY, skipHistory) => {
+      get().updateNodeRectTransform(
+        nodeId,
+        (rt, pw, ph) => resizeRectFromHandle(rt, handle, deltaX, deltaY, pw, ph),
+        { skipHistory }
+      );
+    },
+
+    reparentNode: (nodeId, newParentId, insertIndex) => {
+      const { project, activeScreenId, activeAlternativeId, editingPrefabId } = get();
+      const ctx = computeCurrentLayout(project, activeScreenId, activeAlternativeId, editingPrefabId);
+      if (!ctx) return;
+      const { editable, layout } = ctx;
+
+      if (nodeId === editable.rootNodeId || nodeId === newParentId) return;
+      const node = editable.nodes[nodeId];
+      const newParent = editable.nodes[newParentId];
+      if (!node || !newParent) return;
+
+      // Prevent cycle (dropping ancestor into descendant)
+      let cursor: string | null = newParentId;
+      while (cursor) {
+        if (cursor === nodeId) return;
+        cursor = editable.nodes[cursor]?.parentId ?? null;
+      }
+
+      const currentComputed = layout[nodeId];
+      const newParentComputed = layout[newParentId];
+      const nextRt =
+        node.parentId !== newParentId && currentComputed && newParentComputed
+          ? reparentPreservingVisualRect(
+              node.rectTransform,
+              currentComputed,
+              newParentComputed
+            )
+          : clone(node.rectTransform);
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container) return;
+        const targetNode = container.nodes[nodeId];
+        const dstParent = container.nodes[newParentId];
+        if (!targetNode || !dstParent) return;
+
+        if (targetNode.parentId && container.nodes[targetNode.parentId]) {
+          const oldParent = container.nodes[targetNode.parentId];
+          oldParent.childrenIds = oldParent.childrenIds.filter(
+            (id) => id !== nodeId
+          );
+        }
+
+        targetNode.parentId = newParentId;
+        targetNode.rectTransform = nextRt;
+        const cleanChildren = dstParent.childrenIds.filter((id) => id !== nodeId);
+        if (
+          insertIndex !== undefined &&
+          insertIndex >= 0 &&
+          insertIndex <= cleanChildren.length
+        ) {
+          cleanChildren.splice(insertIndex, 0, nodeId);
+        } else {
+          cleanChildren.push(nodeId);
+        }
+        dstParent.childrenIds = cleanChildren;
+      });
+    },
+
+    duplicateSelectedNode: () => {
+      const { project, activeScreenId, editingPrefabId, selectedNodeIds } = get();
+      const editable = resolveContainer(project);
+      if (!editable || selectedNodeIds.length === 0) return;
+      const targetId = selectedNodeIds[0];
+      const original = editable.nodes[targetId];
+      if (!original || !original.parentId) return;
+
+      const idMap = new Map<string, string>();
+      const collected: UINode[] = [];
+
+      const collectSubtree = (id: string) => {
+        const n = editable.nodes[id];
+        if (!n) return;
+        const newId = createId('node');
+        idMap.set(id, newId);
+        collected.push(clone(n));
+        for (const cid of n.childrenIds) collectSubtree(cid);
+      };
+      collectSubtree(targetId);
+
+      const clonedRootId = idMap.get(targetId)!;
+      for (const n of collected) {
+        const oldId = n.id;
+        n.id = idMap.get(oldId)!;
+        n.parentId =
+          oldId === targetId
+            ? original.parentId
+            : n.parentId
+              ? (idMap.get(n.parentId) ?? null)
+              : null;
+        n.childrenIds = n.childrenIds
+          .map((cid) => idMap.get(cid))
+          .filter((cid): cid is string => Boolean(cid));
+        if (oldId === targetId) {
+          n.name = `${n.name} Copy`;
+          n.rectTransform.anchoredPosition.x += 24;
+          n.rectTransform.anchoredPosition.y -= 24;
+        }
+      }
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container || !container.nodes[original.parentId!]) return;
+        for (const n of collected) {
+          container.nodes[n.id] = n;
+        }
+        container.nodes[original.parentId!].childrenIds.push(clonedRootId);
+      });
+
+      set({ selectedNodeIds: [clonedRootId] });
+    },
+
+    deleteNodes: (nodeIds) => {
+      const { activeScreenId, editingPrefabId } = get();
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container) return;
+
+        const removeRecursive = (id: string) => {
+          const n = container.nodes[id];
+          if (!n) return;
+          for (const cid of [...n.childrenIds]) removeRecursive(cid);
+          if (n.parentId && container.nodes[n.parentId]) {
+            container.nodes[n.parentId].childrenIds = container.nodes[
+              n.parentId
+            ].childrenIds.filter((c) => c !== id);
+          }
+          delete container.nodes[id];
+          if (activeScreenId && !editingPrefabId) {
+            for (const [tid, tr] of Object.entries(draft.transitions)) {
+              if (
+                tr.sourceScreenId === activeScreenId &&
+                tr.sourceButtonNodeId === id
+              ) {
+                delete draft.transitions[tid];
+              }
+            }
+          }
+        };
+
+        for (const id of nodeIds) {
+          if (id === container.rootNodeId) continue;
+          if (!container.nodes[id]) continue;
+          removeRecursive(id);
+        }
+      });
+
+      const editable = resolveContainer(get().project);
+      set({
+        selectedNodeIds: editable ? [editable.rootNodeId] : [],
+      });
+    },
+
+    // Components
+    addComponentToNode: (nodeId, type) => {
+      const editable = resolveContainer(get().project);
+      const existingNode = editable?.nodes[nodeId];
+      if (!existingNode) return;
+
+      if (
+        isLayoutGroupComponent(type) &&
+        existingNode.components.some((c) => isLayoutGroupComponent(c.type))
+      ) {
+        get().showToast(
+          'A GameObject can only have one LayoutGroup component at a time.'
+        );
+        return;
+      }
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const node = container?.nodes[nodeId];
+        if (!node) return;
+        if (node.components.some((c) => c.type === type)) return;
+        const comp = createDefaultComponent(type);
+        if (
+          comp.type === 'Button' ||
+          comp.type === 'Toggle' ||
+          comp.type === 'TMP_Dropdown'
+        ) {
+          comp.targetGraphicNodeId = nodeId;
+        }
+        node.components.push(comp);
+      });
+    },
+
+    removeComponentFromNode: (nodeId, type) => {
+      const { activeScreenId, editingPrefabId } = get();
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const node = container?.nodes[nodeId];
+        if (!node) return;
+        node.components = node.components.filter((c) => c.type !== type);
+      });
+    },
+
+    updateNodeComponent: (nodeId, compType, fieldPath, value) => {
+      const { activeScreenId, editingPrefabId } = get();
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container) return;
+
+        // Case 1: Editing an expanded child inside a Prefab Instance -> record override!
+        const parsed = parsePrefabNodeId(nodeId, container.nodes);
+        if (parsed) {
+          const inst = container.nodes[parsed.instanceRootId];
+          if (!inst?.prefabInstance) return;
+          upsertOverride(
+            inst.prefabInstance.overrides,
+            parsed.sourceNodeId,
+            `component:${compType}.${fieldPath}`,
+            value
+          );
+          return;
+        }
+
+        const node = container.nodes[nodeId];
+        if (!node) return;
+
+        // Case 2: Editing a component inherited on the root of a Prefab Instance -> record override!
+        if (
+          node.prefabInstance &&
+          !node.components.some((c) => c.type === compType)
+        ) {
+          const prefab = draft.prefabs[node.prefabInstance.prefabId];
+          if (prefab) {
+            upsertOverride(
+              node.prefabInstance.overrides,
+              prefab.rootNodeId,
+              `component:${compType}.${fieldPath}`,
+              value
+            );
+            return;
+          }
+        }
+
+        const comp = node.components.find((c) => c.type === compType);
+        if (!comp) return;
+
+        const parts = fieldPath.split('.');
+        let cursor = comp as unknown as Record<string, unknown>;
+        for (let i = 0; i < parts.length - 1; i++) {
+          const p = parts[i];
+          if (typeof cursor[p] !== 'object' || cursor[p] === null) {
+            cursor[p] = {};
+          }
+          cursor = cursor[p] as Record<string, unknown>;
+        }
+        cursor[parts[parts.length - 1]] = clone(value);
+      });
+    },
+
+    // Reusable Prefabs
+    groupNodeAsPrefab: (nodeId, prefabName) => {
+      const { project, activeScreenId, editingPrefabId } = get();
+      const editable = resolveContainer(project);
+      if (!editable) return;
+      const target = editable.nodes[nodeId];
+      if (!target || nodeId === editable.rootNodeId) {
+        get().showToast('Select a child element (not the Screen root) to group as a Template.');
+        return;
+      }
+      if (target.prefabInstance) {
+        get().showToast('Element is already a Template instance.');
+        return;
+      }
+
+      const prefabId = createId('prefab');
+      const finalName = prefabName?.trim() || target.name;
+
+      // Extract subtree into PrefabAsset
+      const prefabNodes: Record<string, UINode> = {};
+      const subtreeIds: string[] = [];
+      const collect = (id: string) => {
+        const n = editable.nodes[id];
+        if (!n) return;
+        subtreeIds.push(id);
+        const copy = clone(n);
+        if (id === nodeId) {
+          copy.parentId = null;
+          copy.rectTransform.anchoredPosition = { x: 0, y: 0 };
+        }
+        prefabNodes[id] = copy;
+        for (const cid of n.childrenIds) collect(cid);
+      };
+      collect(nodeId);
+
+      const newPrefab: PrefabAsset = {
+        id: prefabId,
+        name: finalName,
+        category: 'Custom Templates',
+        source: 'local',
+        rootNodeId: nodeId,
+        nodes: prefabNodes,
+      };
+
+      get().commitProject((draft) => {
+        draft.prefabs[prefabId] = newPrefab;
+        const container = resolveContainer(draft);
+        if (!container) return;
+        const orig = container.nodes[nodeId];
+        if (!orig) return;
+
+        // Remove internal children from scene node map (now owned by PrefabAsset)
+        for (const id of subtreeIds) {
+          if (id !== nodeId) delete container.nodes[id];
+        }
+        orig.childrenIds = [];
+        orig.components = [];
+        orig.prefabInstance = {
+          prefabId,
+          overrides: [],
+        };
+      });
+
+      get().showToast(`Created reusable Template "${finalName}"`);
+    },
+
+    unpackPrefabInstance: (instanceNodeId) => {
+      const { project, activeScreenId, editingPrefabId } = get();
+      const editable = resolveContainer(project);
+      if (!editable) return;
+      const inst = editable.nodes[instanceNodeId];
+      if (!inst?.prefabInstance) return;
+
+      const expanded = expandNodeTreeWithPrefabs(
+        editable.rootNodeId,
+        editable.nodes,
+        project.prefabs
+      );
+
+      // Collect expanded subtree under instanceNodeId and assign fresh clean node IDs
+      const oldToNew = new Map<string, string>();
+      const unpackedNodes: UINode[] = [];
+      const walk = (id: string) => {
+        const n = expanded.nodes[id];
+        if (!n) return;
+        const newId = id === instanceNodeId ? instanceNodeId : createId('node');
+        oldToNew.set(id, newId);
+        unpackedNodes.push(clone(n));
+        for (const cid of n.childrenIds) walk(cid);
+      };
+      walk(instanceNodeId);
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container) return;
+        for (const n of unpackedNodes) {
+          const oldId = n.id;
+          n.id = oldToNew.get(oldId)!;
+          delete n.prefabInstance;
+          delete n.sourcePrefabNodeId;
+          if (oldId !== instanceNodeId && n.parentId) {
+            n.parentId = oldToNew.get(n.parentId) ?? instanceNodeId;
+          }
+          n.childrenIds = n.childrenIds
+            .map((cid) => oldToNew.get(cid) ?? cid);
+          container.nodes[n.id] = n;
+        }
+      });
+
+      get().showToast('Unpacked Template instance into regular GameObjects');
+    },
+
+    revertPrefabOverride: (instanceNodeId, targetSourceNodeId, propertyPath) => {
+      const { activeScreenId, editingPrefabId } = get();
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const inst = container?.nodes[instanceNodeId];
+        if (!inst?.prefabInstance) return;
+        inst.prefabInstance.overrides = inst.prefabInstance.overrides.filter(
+          (o) =>
+            !(
+              o.targetSourceNodeId === targetSourceNodeId &&
+              o.propertyPath === propertyPath
+            )
+        );
+      });
+    },
+
+    revertAllPrefabOverrides: (instanceNodeId) => {
+      const { activeScreenId, editingPrefabId } = get();
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const inst = container?.nodes[instanceNodeId];
+        if (!inst?.prefabInstance) return;
+        inst.prefabInstance.overrides = [];
+      });
+      get().showToast('Reverted all overrides to source Template');
+    },
+
+    applyPrefabOverridesToSource: (instanceNodeId) => {
+      const { activeScreenId, editingPrefabId } = get();
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const inst = container?.nodes[instanceNodeId];
+        if (!inst?.prefabInstance) return;
+        const prefab = draft.prefabs[inst.prefabInstance.prefabId];
+        if (!prefab) return;
+
+        for (const ov of inst.prefabInstance.overrides) {
+          const targetNode = prefab.nodes[ov.targetSourceNodeId];
+          if (targetNode) {
+            applyOverrideToNode(targetNode, ov);
+          }
+        }
+        inst.prefabInstance.overrides = [];
+      });
+      get().showToast('Applied overrides to source Template (updated all instances)');
+    },
+
+    deletePrefab: (prefabId) => {
+      const { editingPrefabId } = get();
+      get().commitProject((draft) => {
+        delete draft.prefabs[prefabId];
+      });
+      if (editingPrefabId === prefabId) {
+        get().exitPrefabEditing();
+      }
+    },
+
+    // Assets & Unity Sync
+    uploadLocalSprite: async (file) => {
+      const base64 = await readFileAsBase64(file);
+      let sprite: SpriteAsset;
+
+      if (get().bridgeOnline) {
+        sprite = await bridgeApi.uploadSprite(
+          get().project.id,
+          file.name,
+          base64
+        );
+      } else {
+        const dims = await readImageDimsFromDataUrl(base64);
+        const id = createId('spr');
+        sprite = {
+          id,
+          name: file.name.replace(/\.[^.]+$/, ''),
+          path: `assets/sprites/${id}_${file.name}`,
+          url: base64,
+          width: dims.width,
+          height: dims.height,
+          pixelsPerUnit: 100,
+          border: { left: 0, bottom: 0, right: 0, top: 0 },
+          pivot: { x: 0.5, y: 0.5 },
+          source: 'local',
+        };
+      }
+
+      get().commitProject((draft) => {
+        draft.assets.sprites[sprite.id] = sprite;
+      });
+      get().showToast(`Imported image "${sprite.name}" (${sprite.width}×${sprite.height})`);
+      return sprite;
+    },
+
+    uploadLocalFont: async (file) => {
+      const base64 = await readFileAsBase64(file);
+      let font: FontAsset;
+
+      if (get().bridgeOnline) {
+        font = await bridgeApi.uploadFont(get().project.id, file.name, base64);
+      } else {
+        const id = createId('fnt');
+        const ext = file.name.split('.').pop()?.toLowerCase();
+        const stem = file.name.replace(/\.[^.]+$/, '');
+        font = {
+          id,
+          name: stem,
+          familyName: stem.replace(/[^a-zA-Z0-9_-]/g, '_'),
+          path: `assets/fonts/${id}_${file.name}`,
+          url: base64,
+          format: ext === 'otf' ? 'otf' : ext === 'woff2' ? 'woff2' : 'ttf',
+          source: 'local',
+        };
+      }
+
+      await ensureFontLoaded(font);
+      get().commitProject((draft) => {
+        draft.assets.fonts[font.id] = font;
+      });
+      get().showToast(`Imported font "${font.name}"`);
+      return font;
+    },
+
+    updateSpriteMeta: (spriteId, partial) => {
+      get().commitProject((draft) => {
+        const s = draft.assets.sprites[spriteId];
+        if (!s) return;
+        if (partial.border) s.border = { ...partial.border };
+        if (partial.pixelsPerUnit !== undefined) {
+          s.pixelsPerUnit = Math.max(1, partial.pixelsPerUnit);
+        }
+        if (partial.name !== undefined && partial.name.trim()) {
+          s.name = partial.name.trim();
+        }
+      });
+    },
+
+    createLocalSpriteAtlas: (name, spriteIds = []) => {
+      const trimmed = name.trim();
+      if (!trimmed) return null;
+      const id = createId('atlas');
+      get().commitProject((draft) => {
+        if (!draft.assets.spriteAtlases) {
+          draft.assets.spriteAtlases = {};
+        }
+        const validIds = Array.from(new Set(spriteIds)).filter((sid) =>
+          Boolean(draft.assets.sprites[sid])
+        );
+        draft.assets.spriteAtlases[id] = {
+          id,
+          name: trimmed,
+          path: `assets/atlases/${trimmed}.spriteatlas`,
+          spriteIds: validIds,
+          source: 'local',
+        };
+      });
+      get().showToast(`Created SpriteAtlas "${trimmed}"`);
+      return id;
+    },
+
+    updateSpriteAtlasSprites: (atlasId, spriteIds) => {
+      get().commitProject((draft) => {
+        const atlas = draft.assets.spriteAtlases?.[atlasId];
+        if (!atlas) return;
+        atlas.spriteIds = Array.from(new Set(spriteIds)).filter((sid) =>
+          Boolean(draft.assets.sprites[sid])
+        );
+      });
+    },
+
+    deleteSpriteAtlas: (atlasId) => {
+      const name = get().project.assets.spriteAtlases?.[atlasId]?.name;
+      get().commitProject((draft) => {
+        if (draft.assets.spriteAtlases) {
+          delete draft.assets.spriteAtlases[atlasId];
+        }
+        if (draft.assets.favorites) {
+          const key = makeAssetFavoriteKey('atlas', atlasId);
+          draft.assets.favorites = draft.assets.favorites.filter((k) => k !== key);
+        }
+      });
+      if (name) {
+        get().showToast(`Deleted SpriteAtlas "${name}"`);
+      }
+    },
+
+    toggleFavoriteAsset: (kind, id) => {
+      const key = makeAssetFavoriteKey(kind, id);
+      get().commitProject(
+        (draft) => {
+          const list = draft.assets.favorites ?? [];
+          const idx = list.indexOf(key);
+          if (idx >= 0) {
+            list.splice(idx, 1);
+          } else {
+            list.push(key);
+          }
+          draft.assets.favorites = list;
+        },
+        { skipHistory: true }
+      );
+    },
+
+    mergeUnitySyncCatalog: (catalog) => {
+      get().commitProject(
+        (draft) => {
+          draft.unityLink = {
+            projectPath: catalog.projectPath,
+            scanFolders: draft.unityLink?.scanFolders ?? ['Assets'],
+            lastSyncedAt: catalog.syncedAt,
+            unityEditorConnected:
+              catalog.source === 'unity-editor' || catalog.source === 'hybrid',
+          };
+          for (const sp of catalog.sprites) {
+            const prev = draft.assets.sprites[sp.id];
+            draft.assets.sprites[sp.id] = {
+              ...sp,
+              spriteRect: sp.spriteRect ?? prev?.spriteRect,
+            };
+          }
+          for (const fn of catalog.fonts) {
+            draft.assets.fonts[fn.id] = fn;
+          }
+          if (catalog.spriteAtlases && catalog.spriteAtlases.length > 0) {
+            if (!draft.assets.spriteAtlases) {
+              draft.assets.spriteAtlases = {};
+            }
+            for (const atlas of catalog.spriteAtlases) {
+              draft.assets.spriteAtlases[atlas.id] = atlas;
+            }
+          }
+          for (const pf of catalog.prefabs) {
+            draft.prefabs[pf.id] = pf;
+          }
+        },
+        { skipHistory: true }
+      );
+      ensureAllFontsLoaded(get().project.assets.fonts);
+    },
+
+    mergeUnityCatalogSummary: (summary) => {
+      set({ unityCatalogPrefabs: summary.prefabs });
+      get().commitProject(
+        (draft) => {
+          draft.unityLink = {
+            projectPath: summary.projectPath,
+            scanFolders: draft.unityLink?.scanFolders ?? ['Assets'],
+            lastSyncedAt: summary.syncedAt,
+            unityEditorConnected:
+              summary.source === 'unity-editor' || summary.source === 'hybrid',
+          };
+          for (const sp of summary.sprites) {
+            const prev = draft.assets.sprites[sp.id];
+            draft.assets.sprites[sp.id] = {
+              ...sp,
+              spriteRect: sp.spriteRect ?? prev?.spriteRect,
+            };
+          }
+          for (const fn of summary.fonts) {
+            draft.assets.fonts[fn.id] = fn;
+          }
+          if (summary.spriteAtlases && summary.spriteAtlases.length > 0) {
+            if (!draft.assets.spriteAtlases) {
+              draft.assets.spriteAtlases = {};
+            }
+            for (const atlas of summary.spriteAtlases) {
+              draft.assets.spriteAtlases[atlas.id] = atlas;
+            }
+          }
+        },
+        { skipHistory: true }
+      );
+      ensureAllFontsLoaded(get().project.assets.fonts);
+    },
+
+    ensureUnityPrefabLoaded: async (prefabId) => {
+      const existing = get().project.prefabs[prefabId];
+      if (existing) return existing;
+      const loaded = await bridgeApi.getUnityCatalogPrefab(prefabId, 'full');
+      if (!loaded) {
+        get().showToast('Could not load Unity template from Bridge Server.');
+        return null;
+      }
+      get().commitProject(
+        (draft) => {
+          draft.prefabs[loaded.id] = loaded;
+        },
+        { skipHistory: true }
+      );
+      return loaded;
+    },
+
+    importPrefabAsScreen: async (prefabId, explicitFeatureId, explicitKind) => {
+      const state = get();
+      const targetFeatureId =
+        explicitFeatureId ??
+        state.activeFeatureId ??
+        state.project.featureOrder[0] ??
+        null;
+      if (!targetFeatureId || !state.project.features[targetFeatureId]) {
+        state.showToast('Create or select a Feature first.');
+        return null;
+      }
+
+      const prefab =
+        state.project.prefabs[prefabId] ??
+        (await bridgeApi.getUnityCatalogPrefab(prefabId, 'full'));
+      if (!prefab) {
+        state.showToast('Could not load Unity prefab from Bridge Server.');
+        return null;
+      }
+
+      const kind: ScreenKind =
+        explicitKind ??
+        (/popup|modal|dialog/i.test(prefab.name) ? 'popup' : 'screen');
+      const screenId = createId(kind === 'popup' ? 'pop' : 'scr');
+      const clonedNodes = clone(prefab.nodes);
+
+      // Ensure Screen roots stretch 100% Canvas in Web Editor
+      const rootNode = clonedNodes[prefab.rootNodeId];
+      if (rootNode && kind === 'screen') {
+        rootNode.rectTransform = {
+          ...rootNode.rectTransform,
+          anchorMin: { x: 0, y: 0 },
+          anchorMax: { x: 1, y: 1 },
+          anchoredPosition: { x: 0, y: 0 },
+          sizeDelta: { x: 0, y: 0 },
+          pivot: { x: 0.5, y: 0.5 },
+        };
+      }
+
+      const feat = state.project.features[targetFeatureId];
+      const screenCount = feat.screenIds.length;
+      const newScreen: ScreenDocument = {
+        id: screenId,
+        featureId: targetFeatureId,
+        name: prefab.name,
+        kind,
+        ...(kind === 'popup'
+          ? {
+              popupOptions: {
+                backdropColor: { r: 0.03, g: 0.04, b: 0.08, a: 0.65 },
+                closeOnBackdropClick: true,
+                previewBackdropScreenId: feat.entryScreenId ?? null,
+              },
+            }
+          : {}),
+        rootNodeId: prefab.rootNodeId,
+        nodes: clonedNodes,
+        flowPosition: {
+          x: (screenCount % 4) * 340,
+          y: Math.floor(screenCount / 4) * 280,
+        },
+      };
+
+      get().commitProject((draft) => {
+        draft.screens[screenId] = newScreen;
+        draft.features[targetFeatureId].screenIds.push(screenId);
+        if (!draft.features[targetFeatureId].entryScreenId && kind === 'screen') {
+          draft.features[targetFeatureId].entryScreenId = screenId;
+        }
+      });
+
+      set({
+        activeFeatureId: targetFeatureId,
+        activeScreenId: screenId,
+        activeAlternativeId: null,
+        editingPrefabId: null,
+        selectedNodeIds: [prefab.rootNodeId],
+        leftTab: 'features',
+      });
+      get().showToast(`Imported "${prefab.name}" as ${kind} into "${feat.name}"`);
+      return screenId;
+    },
+
+    // Transitions
+    upsertButtonTransition: (
+      sourceScreenId,
+      sourceButtonNodeId,
+      action,
+      targetScreenId,
+      label
+    ) => {
+      const screen = get().project.screens[sourceScreenId];
+      if (!screen) return;
+
+      get().commitProject((draft) => {
+        const existing = Object.values(draft.transitions).find(
+          (t) =>
+            t.sourceScreenId === sourceScreenId &&
+            t.sourceButtonNodeId === sourceButtonNodeId
+        );
+        if (existing) {
+          existing.action = action;
+          existing.targetScreenId =
+            action === 'closePopup' || action === 'goBack'
+              ? null
+              : targetScreenId;
+          if (label !== undefined) existing.label = label;
+        } else {
+          const id = createId('tr');
+          draft.transitions[id] = {
+            id,
+            featureId: screen.featureId,
+            sourceScreenId,
+            sourceButtonNodeId,
+            action,
+            targetScreenId:
+              action === 'closePopup' || action === 'goBack'
+                ? null
+                : targetScreenId,
+            label,
+          };
+        }
+      });
+    },
+
+    deleteTransition: (transitionId) => {
+      get().commitProject((draft) => {
+        delete draft.transitions[transitionId];
+      });
+    },
+  };
+});

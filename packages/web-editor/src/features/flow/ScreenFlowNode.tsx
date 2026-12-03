@@ -1,0 +1,342 @@
+import React, { useMemo, useState } from 'react';
+import { Handle, NodeProps, Position } from '@xyflow/react';
+import {
+  computeCanvasMetrics,
+  expandNodeTreeWithPrefabs,
+  resolveTreeLayout,
+} from '@unity-ui-studio/layout-engine';
+import { ScreenDocument, ScreenTransition } from '@unity-ui-studio/schema';
+import {
+  getScreenVariantView,
+  useStudioStore,
+} from '../../store/useStudioStore';
+import { NodeRenderer } from '../../components/canvas/NodeRenderer';
+import { rgbaToCss } from '../../utils/color';
+import { measureBrowserText } from '../../utils/textMeasure';
+import {
+  Activity,
+  CornerDownLeft,
+  Palette,
+  Pencil,
+  Plus,
+  Smartphone,
+  SquareStack,
+  XCircle,
+} from 'lucide-react';
+
+export interface ScreenFlowNodeData extends Record<string, unknown> {
+  screen: ScreenDocument;
+  featureName: string;
+  featureColor: string;
+  transitions: ScreenTransition[];
+}
+
+export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
+  const { screen, featureName, featureColor, transitions } =
+    data as ScreenFlowNodeData;
+
+  const project = useStudioStore((s) => s.project);
+  const selectScreen = useStudioStore((s) => s.selectScreen);
+  const addScreenAlternative = useStudioStore((s) => s.addScreenAlternative);
+  const setMode = useStudioStore((s) => s.setMode);
+
+  const [previewAltId, setPreviewAltId] = useState<string | null>(null);
+
+  const altOrder =
+    screen.alternativeOrder ?? Object.keys(screen.alternatives ?? {});
+  const alternatives = altOrder
+    .map((id) => screen.alternatives?.[id])
+    .filter((a): a is NonNullable<typeof a> => Boolean(a));
+
+  const effectiveAltId =
+    previewAltId && screen.alternatives?.[previewAltId] ? previewAltId : null;
+  const view = getScreenVariantView(screen, effectiveAltId)!;
+
+  const metrics = useMemo(
+    () =>
+      computeCanvasMetrics(
+        project.canvasConfig,
+        project.canvasConfig.referenceResolution
+      ),
+    [project.canvasConfig]
+  );
+
+  const expanded = useMemo(
+    () =>
+      expandNodeTreeWithPrefabs(view.rootNodeId, view.nodes, project.prefabs),
+    [view.rootNodeId, view.nodes, project.prefabs]
+  );
+
+  const layout = useMemo(
+    () =>
+      resolveTreeLayout(
+        view.rootNodeId,
+        expanded.nodes,
+        {
+          x: metrics.canvasWidth,
+          y: metrics.canvasHeight,
+        },
+        {
+          sprites: project.assets.sprites,
+          fonts: project.assets.fonts,
+          referencePixelsPerUnit: metrics.referencePixelsPerUnit,
+          measureText: measureBrowserText,
+        }
+      ),
+    [
+      view.rootNodeId,
+      expanded.nodes,
+      metrics.canvasWidth,
+      metrics.canvasHeight,
+      metrics.referencePixelsPerUnit,
+      project.assets.sprites,
+      project.assets.fonts,
+    ]
+  );
+
+  // Collect button nodes from the Default screen so Flow edges remain stable across variant previews
+  const defaultExpanded = useMemo(
+    () =>
+      expandNodeTreeWithPrefabs(
+        screen.rootNodeId,
+        screen.nodes,
+        project.prefabs
+      ),
+    [screen.rootNodeId, screen.nodes, project.prefabs]
+  );
+
+  const buttonNodes = useMemo(() => {
+    return Object.values(defaultExpanded.nodes).filter((n) =>
+      n.components.some((c) => c.type === 'Button' && c.enabled)
+    );
+  }, [defaultExpanded.nodes]);
+
+  const previewMaxW = 180;
+  const previewMaxH = 290;
+  const previewScale = Math.min(
+    previewMaxW / Math.max(1, metrics.canvasWidth),
+    previewMaxH / Math.max(1, metrics.canvasHeight)
+  );
+  const previewW = Math.round(metrics.canvasWidth * previewScale);
+  const previewH = Math.round(metrics.canvasHeight * previewScale);
+
+  const openInDesign = () => {
+    selectScreen(screen.id, effectiveAltId);
+    setMode('design');
+  };
+
+  return (
+    <div
+      onDoubleClick={openInDesign}
+      className="w-[248px] rounded-xl bg-[#1d1f27] border border-zinc-700/90 shadow-[0_14px_38px_rgba(0,0,0,0.55)] overflow-visible hover:border-blue-400/70 transition"
+    >
+      {/* Incoming Target Handle */}
+      <Handle
+        type="target"
+        position={Position.Left}
+        id="screen-in"
+        style={{
+          width: 12,
+          height: 12,
+          background: screen.kind === 'popup' ? '#f59e0b' : '#3b82f6',
+          border: '2px solid #18181b',
+        }}
+      />
+
+      {/* Feature accent bar */}
+      <div
+        className="h-1.5 rounded-t-xl"
+        style={{ backgroundColor: featureColor }}
+      />
+
+      {/* Card Header */}
+      <div className="px-3 py-2 flex items-center justify-between gap-2 border-b border-zinc-800">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-medium text-zinc-400 truncate">
+              {featureName}
+            </span>
+            <span
+              className={`px-1.5 py-0.2 rounded text-[9px] font-bold uppercase shrink-0 ${
+                screen.kind === 'screen'
+                  ? 'bg-blue-600/25 text-blue-300 border border-blue-500/40'
+                  : 'bg-amber-500/25 text-amber-300 border border-amber-500/40'
+              }`}
+            >
+              {screen.kind === 'screen' ? '100%' : 'Popup'}
+            </span>
+          </div>
+          <div className="text-xs font-semibold text-zinc-100 truncate flex items-center gap-1.5 mt-0.5">
+            {screen.kind === 'screen' ? (
+              <Smartphone className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+            ) : (
+              <SquareStack className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            )}
+            <span className="truncate">{screen.name}</span>
+          </div>
+        </div>
+        <button
+          onClick={openInDesign}
+          title="Edit in Design Mode"
+          className="p-1.5 rounded bg-zinc-800 hover:bg-blue-600 text-zinc-300 hover:text-white cursor-pointer shrink-0"
+        >
+          <Pencil className="w-3 h-3" />
+        </button>
+      </div>
+
+      {/* Alternatives / States Switcher Strip */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="px-2.5 py-1.5 bg-[#181a21] border-b border-zinc-800 flex items-center gap-1 flex-wrap"
+      >
+        <button
+          onClick={() => setPreviewAltId(null)}
+          className={`px-1.5 py-0.5 rounded text-[9px] font-semibold cursor-pointer ${
+            !effectiveAltId
+              ? 'bg-blue-600/30 text-blue-200 border border-blue-500/40'
+              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          Default
+        </button>
+        {alternatives.map((alt) => {
+          const isSel = effectiveAltId === alt.id;
+          const isState = alt.kind === 'state';
+          return (
+            <button
+              key={alt.id}
+              onClick={() => setPreviewAltId(alt.id)}
+              className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-medium cursor-pointer ${
+                isSel
+                  ? isState
+                    ? 'bg-cyan-600/30 text-cyan-100 border border-cyan-500/50'
+                    : 'bg-purple-600/30 text-purple-100 border border-purple-500/50'
+                  : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {isState ? (
+                <Activity className="w-2.5 h-2.5 text-cyan-400" />
+              ) : (
+                <Palette className="w-2.5 h-2.5 text-purple-400" />
+              )}
+              <span className="max-w-[70px] truncate">{alt.name}</span>
+            </button>
+          );
+        })}
+        <button
+          onClick={() => {
+            const name = window.prompt(
+              `Add Alternative / State for ${screen.name}:`,
+              'Empty State'
+            );
+            if (!name) return;
+            const isState = /state|empty|load|error|disabled/i.test(name);
+            const id = addScreenAlternative(
+              screen.id,
+              name,
+              isState ? 'state' : 'visual',
+              'default'
+            );
+            if (id) setPreviewAltId(id);
+          }}
+          title="Create Alternative / State"
+          className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[9px] flex items-center gap-0.5 cursor-pointer"
+        >
+          <Plus className="w-2.5 h-2.5" /> Alt
+        </button>
+      </div>
+
+      {/* Live Miniature Canvas Preview */}
+      <div className="p-3 flex justify-center bg-[#14151a]">
+        <div
+          className="relative checkerboard-bg rounded overflow-hidden border border-zinc-700/80 shadow-inner"
+          style={{ width: previewW, height: previewH }}
+        >
+          {screen.kind === 'popup' && view.popupOptions && (
+            <div
+              className="absolute inset-0 pointer-events-none"
+              style={{
+                backgroundColor: rgbaToCss(view.popupOptions.backdropColor),
+              }}
+            />
+          )}
+          <div
+            className="pointer-events-none"
+            style={{
+              width: metrics.canvasWidth,
+              height: metrics.canvasHeight,
+              transform: `scale(${previewScale})`,
+              transformOrigin: 'top left',
+            }}
+          >
+            <NodeRenderer
+              nodeId={view.rootNodeId}
+              nodes={expanded.nodes}
+              layout={layout}
+              sprites={project.assets.sprites}
+              fonts={project.assets.fonts}
+              referencePixelsPerUnit={metrics.referencePixelsPerUnit}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Button Output Handles (Drag from any button to wire transitions!) */}
+      <div className="px-2.5 py-2 border-t border-zinc-800 space-y-1 bg-[#191b22] rounded-b-xl">
+        <div className="text-[10px] uppercase font-semibold text-zinc-500 px-1">
+          Buttons (Drag to Connect)
+        </div>
+        {buttonNodes.length === 0 ? (
+          <div className="text-[10px] text-zinc-500 px-1 py-0.5">
+            No buttons on this {screen.kind}
+          </div>
+        ) : (
+          buttonNodes.map((btn) => {
+            const tr = transitions.find(
+              (t) =>
+                t.sourceScreenId === screen.id &&
+                t.sourceButtonNodeId === btn.id
+            );
+            return (
+              <div
+                key={btn.id}
+                className="relative flex items-center justify-between px-2 py-1 rounded bg-zinc-900 border border-zinc-800 text-[11px]"
+              >
+                <span className="truncate text-zinc-200 max-w-[145px]">
+                  {btn.name}
+                </span>
+                {tr?.action === 'closePopup' ? (
+                  <span className="flex items-center gap-0.5 text-[9px] text-amber-300 font-semibold">
+                    <XCircle className="w-3 h-3" /> Close
+                  </span>
+                ) : tr?.action === 'goBack' ? (
+                  <span className="flex items-center gap-0.5 text-[9px] text-zinc-300 font-semibold">
+                    <CornerDownLeft className="w-3 h-3" /> Back
+                  </span>
+                ) : null}
+
+                <Handle
+                  type="source"
+                  position={Position.Right}
+                  id={`btn:${btn.id}`}
+                  style={{
+                    width: 10,
+                    height: 10,
+                    right: -13,
+                    background:
+                      tr?.action === 'openPopup'
+                        ? '#f59e0b'
+                        : tr?.action === 'openScreen'
+                          ? '#3b82f6'
+                          : '#71717a',
+                    border: '2px solid #18181b',
+                  }}
+                />
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+};

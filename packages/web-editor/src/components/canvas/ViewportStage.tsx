@@ -1,0 +1,1293 @@
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  computeCanvasMetrics,
+  ComputedRect,
+  ResizeHandle,
+} from '@unity-ui-studio/layout-engine';
+import {
+  getScreenVariantView,
+  useStudioStore,
+} from '../../store/useStudioStore';
+import { NodeRenderer } from './NodeRenderer';
+import { rgbaToCss } from '../../utils/color';
+import {
+  getCachedExpandedTree,
+  getCachedResolvedLayout,
+} from '../../utils/layoutCache';
+import { resolvePointerTargetNodeId } from '../../utils/canvasSelection';
+import {
+  Activity,
+  ArrowLeft,
+  Box,
+  Copy,
+  Eye,
+  Layers,
+  Maximize2,
+  Palette,
+  Pencil,
+  Plus,
+  Star,
+  Trash2,
+} from 'lucide-react';
+import { AlternativeKind } from '@unity-ui-studio/schema';
+
+interface SnapGuide {
+  orientation: 'v' | 'h';
+  pos: number; // CSS top-left coordinate inside Canvas
+}
+
+const RESIZE_HANDLES: {
+  id: ResizeHandle;
+  cursor: string;
+  getPos: (w: number, h: number) => { x: number; y: number };
+}[] = [
+  { id: 'nw', cursor: 'nwse-resize', getPos: () => ({ x: 0, y: 0 }) },
+  { id: 'n', cursor: 'ns-resize', getPos: (w) => ({ x: w / 2, y: 0 }) },
+  { id: 'ne', cursor: 'nesw-resize', getPos: (w) => ({ x: w, y: 0 }) },
+  { id: 'e', cursor: 'ew-resize', getPos: (w, h) => ({ x: w, y: h / 2 }) },
+  { id: 'se', cursor: 'nwse-resize', getPos: (w, h) => ({ x: w, y: h }) },
+  { id: 's', cursor: 'ns-resize', getPos: (w, h) => ({ x: w / 2, y: h }) },
+  { id: 'sw', cursor: 'nesw-resize', getPos: (_, h) => ({ x: 0, y: h }) },
+  { id: 'w', cursor: 'ew-resize', getPos: (_, h) => ({ x: 0, y: h / 2 }) },
+];
+
+export const ViewportStage: React.FC = () => {
+  const project = useStudioStore((s) => s.project);
+  const advancedMode = useStudioStore((s) => s.advancedMode);
+  const activeScreenId = useStudioStore((s) => s.activeScreenId);
+  const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
+  const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
+  const selectedNodeIds = useStudioStore((s) => s.selectedNodeIds);
+  const activeTool = useStudioStore((s) => s.activeTool);
+  const zoom = useStudioStore((s) => s.zoom);
+  const pan = useStudioStore((s) => s.pan);
+  const showAnchors = useStudioStore((s) => s.showAnchors);
+  const showGrid = useStudioStore((s) => s.showGrid);
+
+  const setZoom = useStudioStore((s) => s.setZoom);
+  const setPan = useStudioStore((s) => s.setPan);
+  const selectNodes = useStudioStore((s) => s.selectNodes);
+  const selectScreenAlternative = useStudioStore(
+    (s) => s.selectScreenAlternative
+  );
+  const addScreenAlternative = useStudioStore((s) => s.addScreenAlternative);
+  const renameScreenAlternative = useStudioStore(
+    (s) => s.renameScreenAlternative
+  );
+  const updateScreenAlternativeKind = useStudioStore(
+    (s) => s.updateScreenAlternativeKind
+  );
+  const duplicateScreenAlternative = useStudioStore(
+    (s) => s.duplicateScreenAlternative
+  );
+  const promoteAlternativeToDefault = useStudioStore(
+    (s) => s.promoteAlternativeToDefault
+  );
+  const deleteScreenAlternative = useStudioStore(
+    (s) => s.deleteScreenAlternative
+  );
+  const addWidgetNode = useStudioStore((s) => s.addWidgetNode);
+  const dropSpriteAsNode = useStudioStore((s) => s.dropSpriteAsNode);
+  const instantiatePrefab = useStudioStore((s) => s.instantiatePrefab);
+  const updateNodeRectTransform = useStudioStore(
+    (s) => s.updateNodeRectTransform
+  );
+  const resizeNodeFromHandle = useStudioStore((s) => s.resizeNodeFromHandle);
+  const exitPrefabEditing = useStudioStore((s) => s.exitPrefabEditing);
+  const updatePopupOptions = useStudioStore((s) => s.updatePopupOptions);
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const canvasFrameRef = useRef<HTMLDivElement>(null);
+
+  const [isPanning, setIsPanning] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
+  const [dragOverCanvas, setDragOverCanvas] = useState(false);
+  const [newAltOpen, setNewAltOpen] = useState(false);
+  const [newAltName, setNewAltName] = useState('');
+  const [newAltKind, setNewAltKind] = useState<AlternativeKind>('state');
+  const [newAltSource, setNewAltSource] = useState<'current' | 'blank'>('current');
+
+  // Track Spacebar for Figma-style hand panning
+  React.useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (
+        e.code === 'Space' &&
+        !(e.target instanceof HTMLInputElement) &&
+        !(e.target instanceof HTMLTextAreaElement)
+      ) {
+        setSpacePressed(true);
+      }
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePressed(false);
+    };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+    };
+  }, []);
+
+  const activePreset =
+    project.devicePresets.find((p) => p.id === project.activeDevicePresetId) ??
+    project.devicePresets[0];
+
+  const metrics = useMemo(
+    () =>
+      computeCanvasMetrics(
+        project.canvasConfig,
+        { x: activePreset.width, y: activePreset.height },
+        activePreset.dpi
+      ),
+    [project.canvasConfig, activePreset]
+  );
+
+  const activeScreen = activeScreenId ? project.screens[activeScreenId] : null;
+  const activeScreenView = getScreenVariantView(
+    activeScreen,
+    activeAlternativeId
+  );
+  const editingPrefab = editingPrefabId
+    ? project.prefabs[editingPrefabId]
+    : null;
+
+  const editableRootId = editingPrefab
+    ? editingPrefab.rootNodeId
+    : activeScreenView?.rootNodeId ?? null;
+  const editableSourceNodes = editingPrefab
+    ? editingPrefab.nodes
+    : activeScreenView?.nodes ?? null;
+  const activePopupOptions = activeScreenView?.popupOptions;
+
+  const expanded = useMemo(() => {
+    if (!editableRootId || !editableSourceNodes) return null;
+    return getCachedExpandedTree(
+      editableRootId,
+      editableSourceNodes,
+      project.prefabs
+    );
+  }, [editableRootId, editableSourceNodes, project.prefabs]);
+
+  const layout = useMemo(() => {
+    if (!editableRootId || !expanded) return {};
+    return getCachedResolvedLayout(
+      editableRootId,
+      expanded.nodes,
+      metrics.canvasWidth,
+      metrics.canvasHeight,
+      metrics.referencePixelsPerUnit,
+      project.assets.sprites,
+      project.assets.fonts
+    );
+  }, [
+    editableRootId,
+    expanded,
+    metrics.canvasWidth,
+    metrics.canvasHeight,
+    metrics.referencePixelsPerUnit,
+    project.assets.sprites,
+    project.assets.fonts,
+  ]);
+
+  // Optional backdrop screen behind a Popup when editing Popups
+  const popupBackdrop = useMemo(() => {
+    if (editingPrefab || !activeScreen || activeScreen.kind !== 'popup') {
+      return null;
+    }
+    const bgScreenId = activePopupOptions?.previewBackdropScreenId;
+    if (!bgScreenId) return null;
+    const bgScreen = project.screens[bgScreenId];
+    if (!bgScreen) return null;
+    const bgExpanded = getCachedExpandedTree(
+      bgScreen.rootNodeId,
+      bgScreen.nodes,
+      project.prefabs
+    );
+    const bgLayout = getCachedResolvedLayout(
+      bgScreen.rootNodeId,
+      bgExpanded.nodes,
+      metrics.canvasWidth,
+      metrics.canvasHeight,
+      metrics.referencePixelsPerUnit,
+      project.assets.sprites,
+      project.assets.fonts
+    );
+    return { screen: bgScreen, expanded: bgExpanded, layout: bgLayout };
+  }, [
+    editingPrefab,
+    activeScreen,
+    activePopupOptions?.previewBackdropScreenId,
+    project.screens,
+    project.prefabs,
+    metrics.canvasWidth,
+    metrics.canvasHeight,
+  ]);
+
+  const clientToCanvasYUp = (clientX: number, clientY: number) => {
+    const frame = canvasFrameRef.current;
+    if (!frame) return { x: 0, y: 0 };
+    const box = frame.getBoundingClientRect();
+    const cssX = (clientX - box.left) / zoom;
+    const cssY = (clientY - box.top) / zoom;
+    // Center-relative Unity anchoredPosition when parent is centered
+    return {
+      x: Math.round(cssX - metrics.canvasWidth / 2),
+      y: Math.round(metrics.canvasHeight / 2 - cssY),
+    };
+  };
+
+  const handleStageWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey || !e.shiftKey) {
+      const factor = e.deltaY < 0 ? 1.1 : 0.91;
+      setZoom(zoom * factor);
+    } else {
+      setPan({ x: pan.x - e.deltaX, y: pan.y - e.deltaY });
+    }
+  };
+
+  const startPan = (e: React.PointerEvent) => {
+    e.preventDefault();
+    setIsPanning(true);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initPan = { ...pan };
+    const onMove = (ev: PointerEvent) => {
+      setPan({
+        x: initPan.x + (ev.clientX - startX),
+        y: initPan.y + (ev.clientY - startY),
+      });
+    };
+    const onUp = () => {
+      setIsPanning(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent) => {
+    if (e.button === 1 || activeTool === 'hand' || spacePressed) {
+      startPan(e);
+      return;
+    }
+
+    // Creation tool click directly on canvas
+    if (activeTool !== 'select' && canvasFrameRef.current) {
+      const pos = clientToCanvasYUp(e.clientX, e.clientY);
+      addWidgetNode(activeTool, editableRootId, pos);
+      return;
+    }
+
+    // Clicked empty background outside canvas
+    if (e.target === stageRef.current && editableRootId) {
+      selectNodes([editableRootId]);
+    }
+  };
+
+  const handleNodePointerDown = (e: React.PointerEvent, clickedId: string) => {
+    e.stopPropagation();
+    if (e.button === 1 || activeTool === 'hand' || spacePressed) {
+      startPan(e);
+      return;
+    }
+    if (activeTool !== 'select') {
+      const pos = clientToCanvasYUp(e.clientX, e.clientY);
+      addWidgetNode(activeTool, editableRootId, pos);
+      return;
+    }
+
+    if (!expanded) return;
+
+    // Preserve selected parent when dragging over its children (double-click or Ctrl/Cmd+Click drills into children),
+    // and select Prefab Instance roots first when clicking inside an unselected Prefab Instance.
+    const targetId = resolvePointerTargetNodeId({
+      clickedId,
+      selectedNodeIds,
+      nodes: expanded.nodes,
+      instanceOwnership: expanded.instanceOwnership,
+      editableRootId,
+      deepSelect: e.ctrlKey || e.metaKey,
+    });
+
+    if (e.shiftKey) {
+      selectNodes(
+        selectedNodeIds.includes(targetId)
+          ? selectedNodeIds.filter((id) => id !== targetId)
+          : [...selectedNodeIds, targetId]
+      );
+      return;
+    }
+
+    selectNodes([targetId]);
+
+    // Do not drag locked screen root or locked node
+    const node = expanded.nodes[targetId];
+    if (!node || node.locked) return;
+    if (
+      !editingPrefab &&
+      activeScreen?.kind === 'screen' &&
+      targetId === editableRootId
+    ) {
+      return;
+    }
+
+    // Begin drag-to-move with smart snapping (respecting axes driven by parent LayoutGroup)
+    const startRect = layout[targetId];
+    if (!startRect) return;
+    if (startRect.drivenBy?.posX && startRect.drivenBy?.posY) {
+      return;
+    }
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const initAnchoredPos = { ...node.rectTransform.anchoredPosition };
+
+    // Collect sibling & canvas snap targets in CSS top-left coordinates
+    const snapXs: number[] = [0, metrics.canvasWidth / 2, metrics.canvasWidth];
+    const snapYs: number[] = [0, metrics.canvasHeight / 2, metrics.canvasHeight];
+    if (node.parentId && expanded.nodes[node.parentId]) {
+      for (const sibId of expanded.nodes[node.parentId].childrenIds) {
+        if (sibId === targetId) continue;
+        const sr = layout[sibId];
+        if (!sr) continue;
+        const cLeft = sr.canvasBounds.minX;
+        const cRight = sr.canvasBounds.maxX;
+        const cTop = metrics.canvasHeight - sr.canvasBounds.maxY;
+        const cBot = metrics.canvasHeight - sr.canvasBounds.minY;
+        snapXs.push(cLeft, (cLeft + cRight) / 2, cRight);
+        snapYs.push(cTop, (cTop + cBot) / 2, cBot);
+      }
+    }
+
+    let moved = false;
+    const beforeDragProject = useStudioStore.getState().project;
+    const SNAP_THRESHOLD = 8 / zoom;
+
+    const onMove = (ev: PointerEvent) => {
+      const dxCanvas = (ev.clientX - startClientX) / zoom;
+      const dyCanvasYDown = (ev.clientY - startClientY) / zoom;
+      if (!moved && Math.hypot(dxCanvas, dyCanvasYDown) < 2) return;
+      if (!moved) {
+        moved = true;
+        useStudioStore.getState().pushHistorySnapshot(beforeDragProject);
+      }
+
+      let adjX = dxCanvas;
+      let adjYDown = dyCanvasYDown;
+      const guides: SnapGuide[] = [];
+
+      if (!ev.altKey) {
+        const curLeft = startRect.canvasBounds.minX + dxCanvas;
+        const curW = startRect.canvasBounds.width;
+        const curMidX = curLeft + curW / 2;
+        const curRight = curLeft + curW;
+
+        let bestDx: number | null = null;
+        let bestGuideX: number | null = null;
+        for (const sx of snapXs) {
+          for (const edge of [curLeft, curMidX, curRight]) {
+            const diff = sx - edge;
+            if (
+              Math.abs(diff) <= SNAP_THRESHOLD &&
+              (bestDx === null || Math.abs(diff) < Math.abs(bestDx))
+            ) {
+              bestDx = diff;
+              bestGuideX = sx;
+            }
+          }
+        }
+        if (bestDx !== null && bestGuideX !== null) {
+          adjX += bestDx;
+          guides.push({ orientation: 'v', pos: bestGuideX });
+        }
+
+        const curTop =
+          metrics.canvasHeight - startRect.canvasBounds.maxY + dyCanvasYDown;
+        const curH = startRect.canvasBounds.height;
+        const curMidY = curTop + curH / 2;
+        const curBot = curTop + curH;
+
+        let bestDy: number | null = null;
+        let bestGuideY: number | null = null;
+        for (const sy of snapYs) {
+          for (const edge of [curTop, curMidY, curBot]) {
+            const diff = sy - edge;
+            if (
+              Math.abs(diff) <= SNAP_THRESHOLD &&
+              (bestDy === null || Math.abs(diff) < Math.abs(bestDy))
+            ) {
+              bestDy = diff;
+              bestGuideY = sy;
+            }
+          }
+        }
+        if (bestDy !== null && bestGuideY !== null) {
+          adjYDown += bestDy;
+          guides.push({ orientation: 'h', pos: bestGuideY });
+        }
+      }
+
+      setSnapGuides(guides);
+      updateNodeRectTransform(
+        targetId,
+        (rt) => ({
+          ...rt,
+          anchoredPosition: {
+            x: Math.round(initAnchoredPos.x + adjX),
+            y: Math.round(initAnchoredPos.y - adjYDown), // Y-up!
+          },
+        }),
+        { skipHistory: true }
+      );
+    };
+
+    const onUp = () => {
+      setSnapGuides([]);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleNodeDoubleClickImpl = (e: React.MouseEvent, clickedId: string) => {
+    e.stopPropagation();
+    selectNodes([clickedId]);
+  };
+
+  // Stable refs so React.memo(NodeRenderer) never re-renders the entire node tree on zoom/pan/selection!
+  const nodePointerDownRef = useRef(handleNodePointerDown);
+  nodePointerDownRef.current = handleNodePointerDown;
+  const nodeDoubleClickRef = useRef(handleNodeDoubleClickImpl);
+  nodeDoubleClickRef.current = handleNodeDoubleClickImpl;
+
+  const stableNodePointerDown = useCallback(
+    (e: React.PointerEvent, clickedId: string) =>
+      nodePointerDownRef.current(e, clickedId),
+    []
+  );
+  const stableNodeDoubleClick = useCallback(
+    (e: React.MouseEvent, clickedId: string) =>
+      nodeDoubleClickRef.current(e, clickedId),
+    []
+  );
+
+  const startResize = (
+    e: React.PointerEvent,
+    nodeId: string,
+    handle: ResizeHandle
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    let lastX = e.clientX;
+    let lastY = e.clientY;
+    let resized = false;
+    const beforeResizeProject = useStudioStore.getState().project;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - lastX) / zoom;
+      const dyYUp = -(ev.clientY - lastY) / zoom;
+      if (Math.abs(dx) < 0.5 && Math.abs(dyYUp) < 0.5) return;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      if (!resized) {
+        resized = true;
+        useStudioStore.getState().pushHistorySnapshot(beforeResizeProject);
+      }
+      resizeNodeFromHandle(nodeId, handle, dx, dyYUp, true);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const startRotate = (
+    e: React.PointerEvent,
+    nodeId: string,
+    rect: ComputedRect
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const frame = canvasFrameRef.current;
+    if (!frame) return;
+    const box = frame.getBoundingClientRect();
+    const pivotClientX = box.left + rect.canvasPivot.x * zoom;
+    const pivotClientY =
+      box.top + (metrics.canvasHeight - rect.canvasPivot.y) * zoom;
+    let rotated = false;
+    const beforeRotateProject = useStudioStore.getState().project;
+
+    const onMove = (ev: PointerEvent) => {
+      const angleRad = Math.atan2(
+        pivotClientY - ev.clientY,
+        ev.clientX - pivotClientX
+      );
+      let deg = Math.round(((angleRad * 180) / Math.PI - 90 + 360) % 360);
+      if (deg > 180) deg -= 360;
+      if (ev.shiftKey) deg = Math.round(deg / 15) * 15;
+      if (!rotated) {
+        rotated = true;
+        useStudioStore.getState().pushHistorySnapshot(beforeRotateProject);
+      }
+      updateNodeRectTransform(
+        nodeId,
+        (rt) => ({ ...rt, rotationZ: deg }),
+        { skipHistory: true }
+      );
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleDropOnCanvas = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOverCanvas(false);
+    const pos = clientToCanvasYUp(e.clientX, e.clientY);
+
+    const payloadRaw = e.dataTransfer.getData('application/x-uistudio-asset');
+    if (payloadRaw) {
+      try {
+        const payload = JSON.parse(payloadRaw) as {
+          kind: 'sprite' | 'prefab' | 'widget';
+          id: string;
+          atlasId?: string;
+        };
+        if (payload.kind === 'sprite') {
+          dropSpriteAsNode(payload.id, pos, editableRootId, payload.atlasId ?? null);
+        } else if (payload.kind === 'prefab') {
+          instantiatePrefab(payload.id, pos, editableRootId);
+        } else if (payload.kind === 'widget') {
+          addWidgetNode(
+            payload.id as Exclude<typeof activeTool, 'select' | 'hand'>,
+            editableRootId,
+            pos
+          );
+        }
+      } catch {
+        // ignore invalid drag data
+      }
+    }
+  };
+
+  const fitToViewport = () => {
+    const el = stageRef.current;
+    if (!el) return;
+    const pad = 110;
+    const scaleX = (el.clientWidth - pad) / metrics.canvasWidth;
+    const scaleY = (el.clientHeight - pad) / metrics.canvasHeight;
+    setZoom(Math.min(scaleX, scaleY, 1));
+    setPan({ x: 0, y: 0 });
+  };
+
+  const primarySelectedId = selectedNodeIds[0] ?? null;
+  const primarySelectedRect = primarySelectedId
+    ? layout[primarySelectedId]
+    : null;
+  const primarySelectedNode =
+    primarySelectedId && expanded ? expanded.nodes[primarySelectedId] : null;
+  const isLockedScreenRoot =
+    !editingPrefab &&
+    activeScreen?.kind === 'screen' &&
+    primarySelectedId === editableRootId;
+
+  const availableBackdropScreens = Object.values(project.screens).filter(
+    (s) => s.kind === 'screen'
+  );
+
+  const screenAltOrder =
+    activeScreen?.alternativeOrder ??
+    Object.keys(activeScreen?.alternatives ?? {});
+  const screenAlternatives = screenAltOrder
+    .map((id) => activeScreen?.alternatives?.[id])
+    .filter((a): a is NonNullable<typeof a> => Boolean(a));
+  const activeAlt = activeScreenView?.alternative ?? null;
+
+  return (
+    <div className="relative flex-1 min-w-0 flex flex-col overflow-hidden bg-[#121316]">
+      {/* Alternatives & States Strip (for every Screen and Popup) */}
+      {!editingPrefab && activeScreen && (
+        <div className="relative flex items-center justify-between gap-2 px-3 py-1.5 bg-[#191a20] border-b border-zinc-800 text-xs shrink-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto min-w-0">
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 shrink-0 mr-1">
+              Variants
+            </span>
+
+            {/* Default Pill */}
+            <button
+              onClick={() => selectScreenAlternative(null)}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer shrink-0 ${
+                !activeAlt
+                  ? 'bg-blue-600/30 text-blue-100 border border-blue-500/50'
+                  : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
+              }`}
+            >
+              Default
+            </button>
+
+            {/* Alternative / State Pills */}
+            {screenAlternatives.map((alt) => {
+              const isSelected = activeAlt?.id === alt.id;
+              const isState = alt.kind === 'state';
+              return (
+                <button
+                  key={alt.id}
+                  onClick={() => selectScreenAlternative(alt.id)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer shrink-0 ${
+                    isSelected
+                      ? isState
+                        ? 'bg-cyan-600/30 text-cyan-100 border border-cyan-500/60'
+                        : 'bg-purple-600/30 text-purple-100 border border-purple-500/60'
+                      : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
+                  }`}
+                >
+                  {isState ? (
+                    <Activity className="w-3 h-3 text-cyan-400" />
+                  ) : (
+                    <Palette className="w-3 h-3 text-purple-400" />
+                  )}
+                  <span>{alt.name}</span>
+                </button>
+              );
+            })}
+
+            {/* + New Alternative Button */}
+            <button
+              onClick={() => {
+                setNewAltName('');
+                setNewAltOpen((v) => !v);
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium cursor-pointer shrink-0"
+            >
+              <Plus className="w-3 h-3 text-purple-400" />
+              Alternative / State
+            </button>
+          </div>
+
+          {/* Active Alternative quick actions */}
+          {activeAlt && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={() =>
+                  updateScreenAlternativeKind(
+                    activeScreen.id,
+                    activeAlt.id,
+                    activeAlt.kind === 'state' ? 'visual' : 'state'
+                  )
+                }
+                title="Switch between State and Visual Alternative"
+                className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] text-zinc-300 cursor-pointer"
+              >
+                {activeAlt.kind === 'state' ? 'State' : 'Visual'}
+              </button>
+              <button
+                onClick={() => {
+                  const next = window.prompt('Rename alternative:', activeAlt.name);
+                  if (next)
+                    renameScreenAlternative(activeScreen.id, activeAlt.id, next);
+                }}
+                title="Rename Alternative"
+                className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              <button
+                onClick={() =>
+                  duplicateScreenAlternative(activeScreen.id, activeAlt.id)
+                }
+                title="Duplicate Alternative"
+                className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
+              >
+                <Copy className="w-3 h-3" />
+              </button>
+              <button
+                onClick={() =>
+                  promoteAlternativeToDefault(activeScreen.id, activeAlt.id)
+                }
+                title="Promote to Default (keeps old default as alternative)"
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[10px] font-medium cursor-pointer"
+              >
+                <Star className="w-3 h-3" /> Set Default
+              </button>
+              <button
+                onClick={() => {
+                  if (window.confirm(`Delete "${activeAlt.name}"?`)) {
+                    deleteScreenAlternative(activeScreen.id, activeAlt.id);
+                  }
+                }}
+                title="Delete Alternative"
+                className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-red-400 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {/* Create Alternative Popover */}
+          {newAltOpen && (
+            <div className="absolute left-3 top-10 w-80 bg-[#22242c] border border-zinc-700 rounded-xl shadow-2xl p-3 z-50 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-zinc-100">
+                  New Screen / Popup Alternative
+                </span>
+                <button
+                  onClick={() => setNewAltOpen(false)}
+                  className="text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+              <input
+                type="text"
+                autoFocus
+                value={newAltName}
+                onChange={(e) => setNewAltName(e.target.value)}
+                placeholder='e.g. "Empty State", "Loading", "Visual Option B"'
+                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
+              />
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => setNewAltKind('state')}
+                  className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                    newAltKind === 'state'
+                      ? 'bg-cyan-600/25 border-cyan-500 text-cyan-200'
+                      : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" /> UI State
+                </button>
+                <button
+                  onClick={() => setNewAltKind('visual')}
+                  className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                    newAltKind === 'visual'
+                      ? 'bg-purple-600/25 border-purple-500 text-purple-200'
+                      : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                  }`}
+                >
+                  <Palette className="w-3.5 h-3.5" /> Visual Option
+                </button>
+              </div>
+              <div className="flex items-center gap-3 text-[11px] text-zinc-300">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={newAltSource === 'current'}
+                    onChange={() => setNewAltSource('current')}
+                    className="accent-blue-500"
+                  />
+                  Clone current view
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={newAltSource === 'blank'}
+                    onChange={() => setNewAltSource('blank')}
+                    className="accent-blue-500"
+                  />
+                  Start blank
+                </label>
+              </div>
+              <div className="flex justify-end gap-1.5 pt-1">
+                <button
+                  onClick={() => setNewAltOpen(false)}
+                  className="px-2.5 py-1 rounded bg-zinc-800 text-zinc-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={() => {
+                    const finalName =
+                      newAltName.trim() ||
+                      (newAltKind === 'state'
+                        ? `State ${screenAlternatives.length + 1}`
+                        : `Option ${String.fromCharCode(66 + screenAlternatives.length)}`);
+                    addScreenAlternative(
+                      activeScreen.id,
+                      finalName,
+                      newAltKind,
+                      newAltSource
+                    );
+                    setNewAltOpen(false);
+                  }}
+                  className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
+                >
+                  Create
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Context Banner: Template Isolation OR Popup Preview Bar */}
+      {editingPrefab && (
+        <div className="flex items-center justify-between px-4 py-2 bg-purple-950/70 border-b border-purple-500/40 text-xs">
+          <div className="flex items-center gap-2 text-purple-200 font-medium">
+            <Box className="w-4 h-4 text-purple-400" />
+            <span>
+              Template Isolation Mode: <strong>{editingPrefab.name}</strong>
+            </span>
+            <span className="text-purple-300/70">
+              (edits propagate to all instances automatically)
+            </span>
+          </div>
+          <button
+            onClick={exitPrefabEditing}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white font-medium cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Screen
+          </button>
+        </div>
+      )}
+
+      {!editingPrefab && activeScreen?.kind === 'popup' && (
+        <div className="flex items-center justify-between px-4 py-1.5 bg-amber-950/50 border-b border-amber-500/30 text-xs text-amber-200">
+          <div className="flex items-center gap-2">
+            <Layers className="w-3.5 h-3.5 text-amber-400" />
+            <span>
+              Editing <strong>Popup</strong> (overlay — floats above active
+              Screen, does not occupy 100% of Canvas)
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Eye className="w-3.5 h-3.5 text-amber-300" />
+            <span className="text-amber-200/80">Preview over screen:</span>
+            <select
+              value={activePopupOptions?.previewBackdropScreenId ?? ''}
+              onChange={(e) =>
+                updatePopupOptions(activeScreen.id, {
+                  previewBackdropScreenId: e.target.value || null,
+                })
+              }
+              className="bg-zinc-900 border border-amber-500/40 rounded px-2 py-0.5 text-xs text-zinc-100"
+            >
+              <option value="">Checkerboard (None)</option>
+              {availableBackdropScreens.map((sc) => (
+                <option key={sc.id} value={sc.id}>
+                  {sc.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+
+      {/* Infinite Pan/Zoom Stage */}
+      <div
+        ref={stageRef}
+        onWheel={handleStageWheel}
+        onPointerDown={handleStagePointerDown}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDragOverCanvas(true);
+        }}
+        onDragLeave={() => setDragOverCanvas(false)}
+        onDrop={handleDropOnCanvas}
+        className={`relative flex-1 overflow-hidden ${showGrid ? 'studio-canvas-bg' : 'bg-[#121316]'}`}
+        style={{
+          cursor:
+            isPanning || activeTool === 'hand' || spacePressed
+              ? 'grab'
+              : activeTool !== 'select'
+                ? 'crosshair'
+                : 'default',
+        }}
+      >
+        <div
+          className="absolute left-1/2 top-1/2"
+          style={{
+            transform: `translate(-50%, -50%) translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: 'center center',
+          }}
+        >
+          {/* Canvas Header Metadata Pill */}
+          <div
+            className="flex items-center justify-between mb-3 px-1 text-zinc-400 whitespace-nowrap"
+            style={{ fontSize: `${Math.max(12, 13 / zoom)}px` }}
+          >
+            <div className="flex items-center gap-2 font-medium text-zinc-200">
+              <span>
+                {editingPrefab
+                  ? `Template: ${editingPrefab.name}`
+                  : activeScreen
+                    ? activeAlt
+                      ? `${activeScreen.name} · ${activeAlt.name}`
+                      : activeScreen.name
+                    : 'No Screen'}
+              </span>
+              {!editingPrefab && activeAlt && (
+                <span
+                  className={`px-2 py-0.5 rounded text-[0.78em] uppercase tracking-wide font-semibold ${
+                    activeAlt.kind === 'state'
+                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                      : 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                  }`}
+                >
+                  {activeAlt.kind === 'state' ? 'State' : 'Visual Alt'}
+                </span>
+              )}
+              {!editingPrefab && activeScreen && (
+                <span
+                  className={`px-2 py-0.5 rounded text-[0.8em] uppercase tracking-wide font-semibold ${
+                    activeScreen.kind === 'screen'
+                      ? 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  }`}
+                >
+                  {activeScreen.kind === 'screen'
+                    ? 'Screen · 100% Canvas'
+                    : 'Popup · Overlay'}
+                </span>
+              )}
+            </div>
+            <div className="text-zinc-400 font-mono text-[0.85em]">
+              Canvas {Math.round(metrics.canvasWidth)}×
+              {Math.round(metrics.canvasHeight)}u · Scale{' '}
+              {metrics.scaleFactor.toFixed(3)}x ({activePreset.width}×
+              {activePreset.height}px)
+            </div>
+          </div>
+
+          {/* Simulated Unity Canvas Frame */}
+          <div
+            ref={canvasFrameRef}
+            className={`relative checkerboard-bg shadow-[0_24px_80px_rgba(0,0,0,0.65)] ${
+              dragOverCanvas
+                ? 'ring-4 ring-blue-500/80'
+                : 'ring-1 ring-zinc-600/70'
+            }`}
+            style={{
+              width: `${metrics.canvasWidth}px`,
+              height: `${metrics.canvasHeight}px`,
+              overflow: 'hidden',
+            }}
+          >
+            {/* 1. Optional Backdrop Screen behind Popup */}
+            {popupBackdrop && (
+              <div className="absolute inset-0 pointer-events-none opacity-95">
+                <NodeRenderer
+                  nodeId={popupBackdrop.screen.rootNodeId}
+                  nodes={popupBackdrop.expanded.nodes}
+                  layout={popupBackdrop.layout}
+                  sprites={project.assets.sprites}
+                  fonts={project.assets.fonts}
+                  referencePixelsPerUnit={metrics.referencePixelsPerUnit}
+                />
+              </div>
+            )}
+
+            {/* 2. Popup Dim Backdrop */}
+            {!editingPrefab &&
+              activeScreen?.kind === 'popup' &&
+              activePopupOptions && (
+                <div
+                  className="absolute inset-0 pointer-events-none"
+                  style={{
+                    backgroundColor: rgbaToCss(
+                      activePopupOptions.backdropColor
+                    ),
+                  }}
+                />
+              )}
+
+            {/* 3. Active Screen / Popup / Prefab Tree */}
+            {editableRootId && expanded && (
+              <NodeRenderer
+                nodeId={editableRootId}
+                nodes={expanded.nodes}
+                layout={layout}
+                sprites={project.assets.sprites}
+                fonts={project.assets.fonts}
+                referencePixelsPerUnit={metrics.referencePixelsPerUnit}
+                onNodePointerDown={stableNodePointerDown}
+                onNodeDoubleClick={stableNodeDoubleClick}
+              />
+            )}
+
+            {/* 4. Smart Alignment Snap Guides */}
+            {snapGuides.map((g, i) =>
+              g.orientation === 'v' ? (
+                <div
+                  key={`gv_${i}`}
+                  className="absolute top-0 bottom-0 pointer-events-none bg-pink-500"
+                  style={{
+                    left: `${g.pos}px`,
+                    width: `${Math.max(1, 1.5 / zoom)}px`,
+                  }}
+                />
+              ) : (
+                <div
+                  key={`gh_${i}`}
+                  className="absolute left-0 right-0 pointer-events-none bg-pink-500"
+                  style={{
+                    top: `${g.pos}px`,
+                    height: `${Math.max(1, 1.5 / zoom)}px`,
+                  }}
+                />
+              )
+            )}
+
+            {/* 5. Unity Anchor Pins + Pivot + Figma Selection Box & Resize Handles */}
+            {primarySelectedId &&
+              primarySelectedRect &&
+              primarySelectedNode && (() => {
+                const isPrefabInst = Boolean(
+                  expanded?.instanceOwnership[primarySelectedId]
+                );
+                const strokeColor = isPrefabInst ? '#a855f7' : '#3b82f6';
+                const invZoom = 1 / zoom;
+                const b = primarySelectedRect.canvasBounds;
+                const boxLeft = b.minX;
+                const boxTop = metrics.canvasHeight - b.maxY;
+                const boxW = b.width;
+                const boxH = b.height;
+
+                const parentRect = primarySelectedNode.parentId
+                  ? layout[primarySelectedNode.parentId]
+                  : null;
+                const pMinX = parentRect ? parentRect.canvasBounds.minX : 0;
+                const pMaxY = parentRect
+                  ? parentRect.canvasBounds.maxY
+                  : metrics.canvasHeight;
+
+                const ancLeft = pMinX + primarySelectedRect.anchorLeft;
+                const ancRight = pMinX + primarySelectedRect.anchorRight;
+                const ancTop =
+                  metrics.canvasHeight - (pMaxY - (primarySelectedRect.parentHeight - primarySelectedRect.anchorTop));
+                const ancBottom =
+                  metrics.canvasHeight - (pMaxY - (primarySelectedRect.parentHeight - primarySelectedRect.anchorBottom));
+
+                const pivotCssX = primarySelectedRect.canvasPivot.x;
+                const pivotCssY =
+                  metrics.canvasHeight - primarySelectedRect.canvasPivot.y;
+
+                return (
+                  <div className="absolute inset-0 pointer-events-none">
+                    {/* Unity Anchor Box & 4 Petals */}
+                    {showAnchors && !isLockedScreenRoot && (
+                      <svg
+                        className="absolute inset-0 w-full h-full overflow-visible"
+                        viewBox={`0 0 ${metrics.canvasWidth} ${metrics.canvasHeight}`}
+                      >
+                        <rect
+                          x={Math.min(ancLeft, ancRight)}
+                          y={Math.min(ancTop, ancBottom)}
+                          width={Math.abs(ancRight - ancLeft)}
+                          height={Math.abs(ancBottom - ancTop)}
+                          fill="none"
+                          stroke="#f59e0b"
+                          strokeDasharray={`${5 * invZoom} ${4 * invZoom}`}
+                          strokeWidth={1.25 * invZoom}
+                        />
+                        {/* 4 Anchor corner markers */}
+                        {[
+                          { x: ancLeft, y: ancTop, dx: -1, dy: -1 },
+                          { x: ancRight, y: ancTop, dx: 1, dy: -1 },
+                          { x: ancLeft, y: ancBottom, dx: -1, dy: 1 },
+                          { x: ancRight, y: ancBottom, dx: 1, dy: 1 },
+                        ].map((pt, idx) => {
+                          const s = 8 * invZoom;
+                          return (
+                            <polygon
+                              key={idx}
+                              points={`${pt.x},${pt.y} ${pt.x + pt.dx * s},${pt.y + pt.dy * s * 0.45} ${pt.x + pt.dx * s * 0.45},${pt.y + pt.dy * s}`}
+                              fill="#fbbf24"
+                              stroke="#18181b"
+                              strokeWidth={0.8 * invZoom}
+                            />
+                          );
+                        })}
+
+                        {/* Pivot Ring */}
+                        <circle
+                          cx={pivotCssX}
+                          cy={pivotCssY}
+                          r={6 * invZoom}
+                          fill="none"
+                          stroke="#38bdf8"
+                          strokeWidth={1.8 * invZoom}
+                        />
+                        <circle
+                          cx={pivotCssX}
+                          cy={pivotCssY}
+                          r={1.8 * invZoom}
+                          fill="#38bdf8"
+                        />
+                      </svg>
+                    )}
+
+                    {/* Selection Bounding Box */}
+                    <div
+                      className="absolute"
+                      style={{
+                        left: `${boxLeft}px`,
+                        top: `${boxTop}px`,
+                        width: `${boxW}px`,
+                        height: `${boxH}px`,
+                        border: `${1.8 * invZoom}px solid ${strokeColor}`,
+                      }}
+                    >
+                      {/* Advanced Mode: LayoutGroup Padding Overlay */}
+                      {advancedMode &&
+                        (() => {
+                          const lg = primarySelectedNode.components.find(
+                            (c) =>
+                              c.enabled &&
+                              (c.type === 'HorizontalLayoutGroup' ||
+                                c.type === 'VerticalLayoutGroup' ||
+                                c.type === 'GridLayoutGroup')
+                          );
+                          if (!lg || !('padding' in lg)) return null;
+                          const pad = lg.padding;
+                          return (
+                            <div
+                              className="absolute pointer-events-none"
+                              style={{
+                                left: `${pad.left}px`,
+                                right: `${pad.right}px`,
+                                top: `${pad.top}px`,
+                                bottom: `${pad.bottom}px`,
+                                border: `${1.2 * invZoom}px dashed rgba(129, 140, 248, 0.85)`,
+                                backgroundColor: 'rgba(99, 102, 241, 0.06)',
+                              }}
+                            />
+                          );
+                        })()}
+
+                      {/* Dimension badge */}
+                      <div
+                        className="absolute left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded font-mono text-white whitespace-nowrap shadow"
+                        style={{
+                          bottom: `${-24 * invZoom}px`,
+                          fontSize: `${11 * invZoom}px`,
+                          backgroundColor: strokeColor,
+                        }}
+                      >
+                        {Math.round(primarySelectedRect.width)} ×{' '}
+                        {Math.round(primarySelectedRect.height)}
+                      </div>
+
+                      {/* Rotation Handle */}
+                      {!isLockedScreenRoot && !primarySelectedNode.locked && (
+                        <>
+                          <div
+                            className="absolute left-1/2 -translate-x-1/2"
+                            style={{
+                              top: `${-26 * invZoom}px`,
+                              width: `${1.5 * invZoom}px`,
+                              height: `${24 * invZoom}px`,
+                              backgroundColor: strokeColor,
+                            }}
+                          />
+                          <div
+                            onPointerDown={(e) =>
+                              startRotate(
+                                e,
+                                primarySelectedId,
+                                primarySelectedRect
+                              )
+                            }
+                            title="Rotate (Shift for 15° snap)"
+                            className="pointer-events-auto absolute left-1/2 -translate-x-1/2 rounded-full bg-white cursor-grab shadow"
+                            style={{
+                              top: `${-32 * invZoom}px`,
+                              width: `${11 * invZoom}px`,
+                              height: `${11 * invZoom}px`,
+                              border: `${1.8 * invZoom}px solid ${strokeColor}`,
+                            }}
+                          />
+                        </>
+                      )}
+
+                      {/* 8 Resize Handles (skipping axes driven by LayoutGroup / Fitters) */}
+                      {!isLockedScreenRoot &&
+                        !primarySelectedNode.locked &&
+                        RESIZE_HANDLES.filter((h) => {
+                          const d = primarySelectedRect.drivenBy;
+                          if (!d) return true;
+                          const touchesX = h.id.includes('w') || h.id.includes('e');
+                          const touchesY = h.id.includes('n') || h.id.includes('s');
+                          if (touchesX && d.width) return false;
+                          if (touchesY && d.height) return false;
+                          return true;
+                        }).map((h) => {
+                          const pos = h.getPos(boxW, boxH);
+                          const size = 9 * invZoom;
+                          return (
+                            <div
+                              key={h.id}
+                              onPointerDown={(e) =>
+                                startResize(e, primarySelectedId, h.id)
+                              }
+                              className="pointer-events-auto absolute bg-white shadow"
+                              style={{
+                                left: `${pos.x - size / 2}px`,
+                                top: `${pos.y - size / 2}px`,
+                                width: `${size}px`,
+                                height: `${size}px`,
+                                border: `${1.6 * invZoom}px solid ${strokeColor}`,
+                                borderRadius: `${1.5 * invZoom}px`,
+                                cursor: h.cursor,
+                              }}
+                            />
+                          );
+                        })}
+                    </div>
+                  </div>
+                );
+              })()}
+          </div>
+        </div>
+
+        {/* Bottom-right Zoom & Fit Controls */}
+        <div className="absolute bottom-3 right-3 flex items-center gap-1 bg-zinc-900/90 backdrop-blur border border-zinc-700/80 rounded-lg px-2 py-1 text-xs text-zinc-300 shadow-lg">
+          <button
+            onClick={() => setZoom(zoom * 0.85)}
+            className="px-1.5 py-0.5 hover:bg-zinc-700/70 rounded cursor-pointer"
+          >
+            −
+          </button>
+          <span className="w-11 text-center font-mono">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            onClick={() => setZoom(zoom * 1.18)}
+            className="px-1.5 py-0.5 hover:bg-zinc-700/70 rounded cursor-pointer"
+          >
+            +
+          </button>
+          <div className="w-px h-3.5 bg-zinc-700 mx-1" />
+          <button
+            onClick={fitToViewport}
+            title="Fit Canvas to Viewport"
+            className="p-1 hover:bg-zinc-700/70 rounded cursor-pointer flex items-center gap-1"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span>Fit</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

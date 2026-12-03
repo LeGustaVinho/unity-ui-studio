@@ -1,0 +1,694 @@
+import http from 'node:http';
+import path from 'node:path';
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import express from 'express';
+import cors from 'cors';
+import { WebSocketServer, WebSocket } from 'ws';
+import {
+  createId,
+  createStarterProject,
+  UIStudioProject,
+  unitySyncCatalogSchema,
+} from '@unity-ui-studio/schema';
+import { LocalProjectStore } from './projectStore.js';
+import { UnityCatalogManager } from './unityDiskScanner.js';
+import {
+  isNonBrowserImageExt,
+  isPsdExt,
+  PsdRasterCache,
+} from './psdRasterizer.js';
+import {
+  buildUnityExportBundle,
+  exportDirectToUnityProject,
+} from './bundleExporter.js';
+import {
+  getDefaultWorkspaceConfigPath,
+  resolveInitialProjectsRoot,
+  saveWorkspaceConfig,
+} from './workspaceConfig.js';
+
+export {
+  getDefaultWorkspaceConfigPath,
+  loadWorkspaceConfig,
+  resolveInitialProjectsRoot,
+  saveWorkspaceConfig,
+} from './workspaceConfig.js';
+
+export interface BridgeServerOptions {
+  port: number;
+  /**
+   * Optional explicit features/projects root folder.
+   * When omitted, Bridge Server reads UISTUDIO_PROJECTS_ROOT or the saved user workspace.json.
+   * When null (or no config exists yet), the user MUST declare a folder before saving/loading features.
+   */
+  projectsRoot?: string | null;
+  /** Optional override for the user workspace config file path (primarily for tests). */
+  configFilePath?: string;
+  defaultUnityProjectPath?: string;
+  /** Optional path to compiled web-editor dist/ folder to serve UI directly from Bridge. */
+  webDistDir?: string;
+}
+
+/**
+ * Project-agnostic local Unity project auto-detection:
+ * 1) Explicit UNITY_PROJECT_PATH env var
+ * 2) Any sibling/ancestor Unity project folder containing Assets/ + ProjectSettings/ProjectVersion.txt
+ */
+export function detectLocalUnityProject(studioRoot: string): string | undefined {
+  if (
+    process.env.UNITY_PROJECT_PATH &&
+    fsSync.existsSync(path.join(process.env.UNITY_PROJECT_PATH, 'Assets'))
+  ) {
+    return path.resolve(process.env.UNITY_PROJECT_PATH);
+  }
+
+  const candidateRoots = [
+    path.resolve(studioRoot, '..'),
+    path.resolve(studioRoot, '..', '..'),
+    path.resolve(studioRoot, '..', '..', 'unity'),
+  ];
+  for (const dir of candidateRoots) {
+    if (!fsSync.existsSync(dir)) continue;
+    try {
+      for (const entry of fsSync.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const full = path.join(dir, entry.name);
+        if (
+          fsSync.existsSync(path.join(full, 'Assets')) &&
+          fsSync.existsSync(
+            path.join(full, 'ProjectSettings', 'ProjectVersion.txt')
+          )
+        ) {
+          return full;
+        }
+      }
+    } catch {
+      // ignore unreadable directories
+    }
+  }
+  return undefined;
+}
+
+export function createBridgeServer(options: BridgeServerOptions) {
+  const app = express();
+  const configFilePath = options.configFilePath ?? getDefaultWorkspaceConfigPath();
+  const unityCatalog = new UnityCatalogManager();
+
+  let activeProjectsRoot: string | null = null;
+  let activeStore: LocalProjectStore | null = null;
+  let activeRasterCache: PsdRasterCache | null = null;
+  let activeCatalogCachePath: string | null = null;
+
+  app.use(cors());
+  app.use(express.json({ limit: '512mb' }));
+
+  const server = http.createServer(app);
+  server.requestTimeout = 0;
+  server.headersTimeout = 120_000;
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  const broadcast = (event: string, payload: unknown) => {
+    const msg = JSON.stringify({ event, payload, timestamp: Date.now() });
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(msg);
+      }
+    }
+  };
+
+  const hydrateProjectAssets = (project: UIStudioProject): UIStudioProject => {
+    unityCatalog.hydrateFromProject(project, options.defaultUnityProjectPath);
+    for (const s of Object.values(project.assets?.sprites ?? {})) {
+      if (s.source === 'unity-sync' && s.unityGuid) {
+        s.url = `/api/unity/asset/${s.unityGuid}`;
+      } else if (s.source === 'local' && s.path && !s.url) {
+        s.url = `/api/projects/${encodeURIComponent(project.id)}/file/${s.path}`;
+      }
+    }
+    for (const f of Object.values(project.assets?.fonts ?? {})) {
+      if (f.source === 'unity-sync' && f.unityFontGuid) {
+        f.url = `/api/unity/asset/${f.unityFontGuid}`;
+      } else if (f.source === 'local' && f.path && !f.url) {
+        f.url = `/api/projects/${encodeURIComponent(project.id)}/file/${f.path}`;
+      }
+    }
+    return project;
+  };
+
+  const hydrateAllStoredProjects = async () => {
+    if (!activeStore) return;
+    try {
+      const summaries = await activeStore.listProjects();
+      for (const s of summaries) {
+        const loaded = await activeStore.loadProject(s.id);
+        if (loaded) {
+          unityCatalog.hydrateFromProject(loaded, options.defaultUnityProjectPath);
+        }
+      }
+    } catch {
+      // ignore startup hydration error
+    }
+  };
+
+  const applyProjectsRoot = async (nextRoot: string | null) => {
+    activeProjectsRoot = nextRoot;
+    if (!nextRoot) {
+      activeStore = null;
+      activeRasterCache = null;
+      activeCatalogCachePath = null;
+      unityCatalog.setRasterCache(undefined);
+      return;
+    }
+    activeStore = new LocalProjectStore(nextRoot);
+    activeRasterCache = new PsdRasterCache(path.join(nextRoot, '_unity-raster-cache'));
+    activeCatalogCachePath = path.join(nextRoot, '_unity-catalog-cache.json');
+    unityCatalog.setRasterCache(activeRasterCache);
+    await unityCatalog.loadCachedCatalog(activeCatalogCachePath);
+    await hydrateAllStoredProjects();
+  };
+
+  const initialRoot = resolveInitialProjectsRoot(options.projectsRoot, configFilePath);
+  if (initialRoot) {
+    activeProjectsRoot = initialRoot;
+    activeStore = new LocalProjectStore(initialRoot);
+    activeRasterCache = new PsdRasterCache(path.join(initialRoot, '_unity-raster-cache'));
+    activeCatalogCachePath = path.join(initialRoot, '_unity-catalog-cache.json');
+    unityCatalog.setRasterCache(activeRasterCache);
+    void unityCatalog.loadCachedCatalog(activeCatalogCachePath);
+    void hydrateAllStoredProjects();
+  }
+
+  const requireStore = (res: express.Response): LocalProjectStore | null => {
+    if (!activeStore) {
+      res.status(412).json({
+        error:
+          'Features root folder is not configured. Please declare a root folder where all features and projects should be saved.',
+        code: 'WORKSPACE_NOT_CONFIGURED',
+      });
+      return null;
+    }
+    return activeStore;
+  };
+
+  // Health & defaults
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'unity-ui-studio-bridge',
+      workspaceConfigured: Boolean(activeProjectsRoot),
+      projectsRoot: activeProjectsRoot,
+      unityEditorConnected: unityCatalog.isUnityEditorConnected(),
+      defaultUnityProjectPath: options.defaultUnityProjectPath ?? null,
+    });
+  });
+
+  // Workspace Root Folder Configuration (mandatory user-declared save path)
+  app.get('/api/workspace', (_req, res) => {
+    res.json({
+      configured: Boolean(activeProjectsRoot),
+      projectsRoot: activeProjectsRoot,
+    });
+  });
+
+  app.put('/api/workspace', async (req, res) => {
+    try {
+      const rawPath = req.body?.projectsRoot;
+      const createIfMissing = req.body?.createIfMissing !== false;
+      if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        res.status(400).json({ error: 'A valid absolute folder path is required.' });
+        return;
+      }
+      const trimmed = rawPath.trim();
+      if (!path.isAbsolute(trimmed)) {
+        res.status(400).json({
+          error: 'Please enter an absolute folder path (e.g. D:\\Projects\\MyUIStudio).',
+        });
+        return;
+      }
+      const resolved = path.resolve(trimmed);
+
+      let exists = false;
+      try {
+        const stat = await fs.stat(resolved);
+        if (!stat.isDirectory()) {
+          res.status(400).json({
+            error: `Path "${resolved}" exists but is a file, not a folder.`,
+          });
+          return;
+        }
+        exists = true;
+      } catch {
+        exists = false;
+      }
+
+      if (!exists) {
+        if (!createIfMissing) {
+          res.status(400).json({ error: `Folder does not exist: "${resolved}"` });
+          return;
+        }
+        await fs.mkdir(resolved, { recursive: true });
+      }
+
+      await saveWorkspaceConfig(resolved, configFilePath);
+      await applyProjectsRoot(resolved);
+      const projects = activeStore ? await activeStore.listProjects() : [];
+      broadcast('workspace:changed', {
+        configured: true,
+        projectsRoot: resolved,
+      });
+      res.json({
+        ok: true,
+        configured: true,
+        projectsRoot: resolved,
+        projects,
+      });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  // Projects CRUD
+  app.get('/api/projects', async (_req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    try {
+      const list = await store.listProjects();
+      res.json({ projects: list });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/projects', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    try {
+      const name =
+        typeof req.body?.name === 'string' && req.body.name.trim()
+          ? req.body.name.trim()
+          : 'Untitled UI Project';
+      const project = req.body?.project ?? createStarterProject(name);
+      const saved = await store.saveProject(project);
+      res.status(201).json({ project: saved });
+    } catch (err) {
+      res.status(400).json({ error: String(err) });
+    }
+  });
+
+  app.get('/api/projects/:id', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    const project = await store.loadProject(req.params.id);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+    res.json({ project: hydrateProjectAssets(project) });
+  });
+
+  app.put('/api/projects/:id', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    try {
+      const project = req.body?.project ?? req.body;
+      const saved = await store.saveProject({
+        ...project,
+        id: req.params.id,
+      });
+      res.json({ project: hydrateProjectAssets(saved) });
+    } catch (err) {
+      res.status(400).json({ error: String(err) });
+    }
+  });
+
+  // Incremental per-screen save (writes only the changed screen JSON file)
+  app.put('/api/projects/:id/screens/:screenId', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    try {
+      const screen = req.body?.screen ?? req.body;
+      const updatedAt =
+        typeof req.body?.updatedAt === 'string' ? req.body.updatedAt : undefined;
+      const result = await store.saveScreen(
+        req.params.id,
+        { ...screen, id: req.params.screenId },
+        updatedAt
+      );
+      if (!result) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: String(err) });
+    }
+  });
+
+  // Incremental per-template save (writes only the changed template JSON file)
+  app.put('/api/projects/:id/templates/:templateId', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    try {
+      const prefab = req.body?.prefab ?? req.body?.template ?? req.body;
+      const updatedAt =
+        typeof req.body?.updatedAt === 'string' ? req.body.updatedAt : undefined;
+      const result = await store.saveTemplate(
+        req.params.id,
+        { ...prefab, id: req.params.templateId },
+        updatedAt
+      );
+      if (!result) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: String(err) });
+    }
+  });
+
+  app.delete('/api/projects/:id', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    await store.deleteProject(req.params.id);
+    res.json({ ok: true });
+  });
+
+  // Local Asset Upload (base64 JSON payload for simple zero-multipart ergonomics)
+  app.post('/api/projects/:id/assets/sprite', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    try {
+      const { filename, base64 } = req.body ?? {};
+      if (typeof filename !== 'string' || typeof base64 !== 'string') {
+        res.status(400).json({ error: 'filename and base64 are required' });
+        return;
+      }
+      const cleanBase64 = base64.replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(cleanBase64, 'base64');
+      const spriteId = createId('spr');
+      const asset = await store.saveLocalSprite(
+        req.params.id,
+        filename,
+        buf,
+        spriteId
+      );
+      res.status(201).json({ sprite: asset });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/projects/:id/assets/font', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    try {
+      const { filename, base64 } = req.body ?? {};
+      if (typeof filename !== 'string' || typeof base64 !== 'string') {
+        res.status(400).json({ error: 'filename and base64 are required' });
+        return;
+      }
+      const cleanBase64 = base64.replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(cleanBase64, 'base64');
+      const fontId = createId('fnt');
+      const asset = await store.saveLocalFont(
+        req.params.id,
+        filename,
+        buf,
+        fontId
+      );
+      res.status(201).json({ font: asset });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  // Serve project-local assets
+  app.get('/api/projects/:id/file/*', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    const rawParam = (req.params as unknown as Record<string, string | string[]>)['0'];
+    const relPath = Array.isArray(rawParam) ? rawParam.join('/') : rawParam ?? '';
+    const resolved = store.resolveProjectAssetPath(req.params.id, relPath);
+    if (!resolved) {
+      res.status(403).json({ error: 'Forbidden path' });
+      return;
+    }
+    try {
+      await fs.access(resolved);
+      res.sendFile(resolved);
+    } catch {
+      res.status(404).json({ error: 'Asset file not found' });
+    }
+  });
+
+  // Unity Local Sync: Tier 1 (Disk Scan)
+  app.post('/api/unity/scan', async (req, res) => {
+    try {
+      const projectPath =
+        req.body?.projectPath || options.defaultUnityProjectPath;
+      const scanFolders: string[] = Array.isArray(req.body?.scanFolders)
+        ? req.body.scanFolders
+        : ['Assets'];
+      if (!projectPath) {
+        res.status(400).json({ error: 'projectPath is required' });
+        return;
+      }
+      const catalog = await unityCatalog.scanLocalUnityProject(
+        projectPath,
+        scanFolders
+      );
+      if (activeCatalogCachePath) {
+        void unityCatalog.saveCachedCatalog(activeCatalogCachePath);
+      }
+      broadcast('unity:catalog-updated', {
+        source: catalog.source,
+        spriteCount: catalog.sprites.length,
+        fontCount: catalog.fonts.length,
+        spriteAtlasCount: catalog.spriteAtlases?.length ?? 0,
+        prefabCount: catalog.prefabs.length,
+      });
+      res.json({
+        catalog: unityCatalog.getCatalogSummary() ?? catalog,
+      });
+    } catch (err) {
+      res.status(400).json({ error: String(err) });
+    }
+  });
+
+  // Unity Local Sync: Tier 2 (Live Push from Unity Editor Plugin)
+  app.post('/api/unity/heartbeat', (_req, res) => {
+    unityCatalog.recordEditorHeartbeat();
+    broadcast('unity:editor-status', { connected: true });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/unity/catalog', (req, res) => {
+    const parsed = unitySyncCatalogSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Invalid UnitySyncCatalog payload',
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+    const merged = unityCatalog.setEditorCatalog(parsed.data);
+    if (activeCatalogCachePath) {
+      void unityCatalog.saveCachedCatalog(activeCatalogCachePath);
+    }
+    broadcast('unity:catalog-updated', {
+      source: merged.source,
+      spriteCount: merged.sprites.length,
+      fontCount: merged.fonts.length,
+      spriteAtlasCount: merged.spriteAtlases?.length ?? 0,
+      prefabCount: merged.prefabs.length,
+    });
+    res.json({
+      ok: true,
+      source: merged.source,
+      spriteCount: merged.sprites.length,
+      fontCount: merged.fonts.length,
+      spriteAtlasCount: merged.spriteAtlases?.length ?? 0,
+      prefabCount: merged.prefabs.length,
+    });
+  });
+
+  app.get('/api/unity/catalog/summary', (_req, res) => {
+    res.json({
+      catalog: unityCatalog.getCatalogSummary(),
+      unityEditorConnected: unityCatalog.isUnityEditorConnected(),
+    });
+  });
+
+  app.get('/api/unity/catalog/prefab/:id', (req, res) => {
+    const mode = req.query.mode === 'preview' ? 'preview' : 'full';
+    const prefab = unityCatalog.getPrefabById(req.params.id, mode);
+    if (!prefab) {
+      res.status(404).json({ error: 'Unity prefab not found in catalog' });
+      return;
+    }
+    res.json({ prefab });
+  });
+
+  app.get('/api/unity/catalog', (_req, res) => {
+    res.json({
+      catalog: unityCatalog.getMergedCatalog(),
+      unityEditorConnected: unityCatalog.isUnityEditorConnected(),
+    });
+  });
+
+  // Tier A: Unity Editor uploads pre-rasterized Mosaic/Flat PNG for non-browser textures (.psd, .psb, .tga, .tif)
+  app.put(
+    '/api/unity/asset-cache/:guid',
+    express.raw({
+      type: ['image/png', 'application/octet-stream'],
+      limit: '64mb',
+    }),
+    async (req, res) => {
+      try {
+        const guid = req.params.guid;
+        if (!guid || !Buffer.isBuffer(req.body) || req.body.length < 24) {
+          res.status(400).json({ error: 'Valid PNG binary body is required' });
+          return;
+        }
+        if (!activeRasterCache) {
+          res.status(412).json({
+            error: 'Features root folder is not configured yet.',
+            code: 'WORKSPACE_NOT_CONFIGURED',
+          });
+          return;
+        }
+        const entry = unityCatalog.getAssetByGuid(guid);
+        const meta = await activeRasterCache.saveUnityRasterizedPng(
+          guid,
+          req.body,
+          entry?.absolutePath
+        );
+        res.json({ ok: true, meta });
+      } catch (err) {
+        res.status(500).json({ error: String(err) });
+      }
+    }
+  );
+
+  app.get('/api/unity/asset/:guid', async (req, res) => {
+    let entry = unityCatalog.getAssetByGuid(req.params.guid);
+    if (!entry) {
+      await hydrateAllStoredProjects();
+      entry = unityCatalog.getAssetByGuid(req.params.guid);
+    }
+    if (!entry) {
+      // Even without disk index, allow serving a Unity-uploaded rasterized cache PNG if present
+      const cachedOnly = activeRasterCache
+        ? await activeRasterCache.getCachedPngIfValid(req.params.guid)
+        : null;
+      if (cachedOnly) {
+        res.type('image/png');
+        res.sendFile(cachedOnly.pngPath);
+        return;
+      }
+      res.status(404).json({ error: 'Unity asset GUID not indexed' });
+      return;
+    }
+
+    const ext = path.extname(entry.absolutePath).toLowerCase();
+    if (isNonBrowserImageExt(ext)) {
+      const cached = activeRasterCache
+        ? isPsdExt(ext)
+          ? await activeRasterCache.getOrRasterizePsd(req.params.guid, entry.absolutePath)
+          : await activeRasterCache.getCachedPngIfValid(req.params.guid, entry.absolutePath)
+        : null;
+      if (cached) {
+        res.type('image/png');
+        res.sendFile(cached.pngPath);
+        return;
+      }
+      res.status(415).json({
+        error: `Asset "${path.basename(entry.absolutePath)}" requires rasterization via Unity Editor Sync.`,
+      });
+      return;
+    }
+
+    try {
+      await fs.access(entry.absolutePath);
+      res.type(entry.mimeType);
+      res.sendFile(entry.absolutePath);
+    } catch {
+      res.status(404).json({ error: 'Unity asset file missing on disk' });
+    }
+  });
+
+  // Export Endpoints
+  app.post('/api/projects/:id/export/zip', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    try {
+      const project =
+        req.body?.project ?? (await store.loadProject(req.params.id));
+      if (!project) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      const { zipBuffer } = await buildUnityExportBundle(project, store);
+      const safeName = project.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${safeName}.uistudio.zip"`
+      );
+      res.send(zipBuffer);
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/projects/:id/export/unity', async (req, res) => {
+    const store = requireStore(res);
+    if (!store) return;
+    try {
+      const project =
+        req.body?.project ?? (await store.loadProject(req.params.id));
+      const unityProjectPath =
+        req.body?.unityProjectPath || options.defaultUnityProjectPath;
+      if (!project || !unityProjectPath) {
+        res
+          .status(400)
+          .json({ error: 'project and unityProjectPath are required' });
+        return;
+      }
+      const result = await exportDirectToUnityProject(
+        project,
+        unityProjectPath,
+        store,
+        req.body?.targetSubfolder
+      );
+      broadcast('unity:export-ready', result);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  if (options.webDistDir && fsSync.existsSync(options.webDistDir)) {
+    const resolvedDist = path.resolve(options.webDistDir);
+    app.use(express.static(resolvedDist));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path === '/ws') {
+        next();
+        return;
+      }
+      res.sendFile(path.join(resolvedDist, 'index.html'));
+    });
+  }
+
+  return {
+    app,
+    server,
+    get store() {
+      return activeStore;
+    },
+    getProjectsRoot: () => activeProjectsRoot,
+    unityCatalog,
+  };
+}

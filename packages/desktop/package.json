@@ -1,0 +1,25 @@
+{
+  "name": "@unity-ui-studio/desktop",
+  "version": "1.0.0",
+  "description": "Standalone desktop app for Unity UI Studio (WYSIWYG uGUI/TextMeshPro editor + Bridge Server).",
+  "author": "Unity UI Studio",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.cjs",
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=cjs --external:electron --outfile=dist/main.cjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "electron .",
+    "dist:dir": "electron-builder --config electron-builder.yml --dir",
+    "dist:win": "electron-builder --config electron-builder.yml --win --x64",
+    "dist:mac": "electron-builder --config electron-builder.yml --mac --arm64 --x64"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@unity-ui-studio/bridge-server": "*",
+    "electron": "35.7.5",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2"
+  }
+}

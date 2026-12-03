@@ -1,0 +1,362 @@
+import {
+  FontAsset,
+  PrefabAsset,
+  ScreenDocument,
+  SpriteAsset,
+  SpriteAtlasAsset,
+  UIStudioProject,
+  UnitySyncCatalog,
+} from '@unity-ui-studio/schema';
+
+export interface UnityPrefabSummary {
+  id: string;
+  name: string;
+  category: string;
+  source: 'local' | 'unity-sync';
+  unityPrefabGuid?: string;
+  unityAssetPath?: string;
+  nodeCount: number;
+}
+
+export interface UnitySyncCatalogSummary {
+  projectPath: string;
+  syncedAt: string;
+  source: 'disk-scan' | 'unity-editor' | 'hybrid';
+  sprites: SpriteAsset[];
+  fonts: FontAsset[];
+  spriteAtlases?: SpriteAtlasAsset[];
+  prefabs: UnityPrefabSummary[];
+  warnings: string[];
+}
+
+export interface BridgeHealth {
+  ok: boolean;
+  workspaceConfigured: boolean;
+  projectsRoot: string | null;
+  unityEditorConnected: boolean;
+  defaultUnityProjectPath: string | null;
+}
+
+export interface WorkspaceConfigResponse {
+  ok?: boolean;
+  configured: boolean;
+  projectsRoot: string | null;
+  projects?: BridgeProjectSummary[];
+}
+
+export interface BridgeProjectSummary {
+  id: string;
+  name: string;
+  updatedAt: string;
+  featureCount: number;
+  screenCount: number;
+  prefabCount: number;
+}
+
+export class BridgeApiError extends Error {
+  status: number;
+  details: string[];
+
+  constructor(message: string, status: number, details: string[] = []) {
+    super(message);
+    this.name = 'BridgeApiError';
+    this.status = status;
+    this.details = details;
+  }
+}
+
+async function parseErrorResponse(res: Response): Promise<BridgeApiError> {
+  const raw = await res.text().catch(() => '');
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as {
+        error?: string;
+        issues?: { path?: (string | number)[]; message?: string }[];
+      };
+      if (parsed && typeof parsed.error === 'string') {
+        const details = Array.isArray(parsed.issues)
+          ? parsed.issues.slice(0, 10).map((iss) => {
+              const p = Array.isArray(iss.path) ? iss.path.join('.') : '';
+              return p ? `${p}: ${iss.message ?? 'Invalid value'}` : (iss.message ?? 'Invalid value');
+            })
+          : [];
+        return new BridgeApiError(parsed.error, res.status, details);
+      }
+    } catch {
+      // plain text response
+    }
+  }
+  if (res.status === 413) {
+    return new BridgeApiError(
+      'Payload Too Large (HTTP 413): The project or catalog exceeded the Bridge Server limit.',
+      413
+    );
+  }
+  if (res.status >= 500) {
+    return new BridgeApiError(
+      raw || `Bridge Server internal error (HTTP ${res.status}).`,
+      res.status
+    );
+  }
+  return new BridgeApiError(raw || res.statusText || `HTTP ${res.status}`, res.status);
+}
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    throw new BridgeApiError(
+      'Cannot reach Companion Bridge Server (:4173). Make sure Unity UI Studio is running locally.',
+      0,
+      [err instanceof Error ? err.message : String(err)]
+    );
+  }
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  return (await res.json()) as T;
+}
+
+export const bridgeApi = {
+  async checkHealth(): Promise<BridgeHealth | null> {
+    try {
+      return await fetchJson<BridgeHealth>('/api/health');
+    } catch {
+      return null;
+    }
+  },
+
+  async getWorkspace(): Promise<WorkspaceConfigResponse> {
+    return await fetchJson<WorkspaceConfigResponse>('/api/workspace');
+  },
+
+  async setWorkspaceRoot(
+    projectsRoot: string,
+    createIfMissing = true
+  ): Promise<WorkspaceConfigResponse> {
+    return await fetchJson<WorkspaceConfigResponse>('/api/workspace', {
+      method: 'PUT',
+      body: JSON.stringify({ projectsRoot, createIfMissing }),
+    });
+  },
+
+  async listProjects(): Promise<BridgeProjectSummary[]> {
+    const res = await fetchJson<{ projects: BridgeProjectSummary[] }>(
+      '/api/projects'
+    );
+    return res.projects;
+  },
+
+  async loadProject(id: string): Promise<UIStudioProject> {
+    const res = await fetchJson<{ project: UIStudioProject }>(
+      `/api/projects/${encodeURIComponent(id)}`
+    );
+    return res.project;
+  },
+
+  async createProject(
+    name: string,
+    project?: UIStudioProject
+  ): Promise<UIStudioProject> {
+    const res = await fetchJson<{ project: UIStudioProject }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ name, project }),
+    });
+    return res.project;
+  },
+
+  async saveProject(project: UIStudioProject): Promise<UIStudioProject> {
+    const res = await fetchJson<{ project: UIStudioProject }>(
+      `/api/projects/${encodeURIComponent(project.id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ project }),
+      }
+    );
+    return res.project;
+  },
+
+  async saveScreen(
+    projectId: string,
+    screen: ScreenDocument,
+    updatedAt?: string
+  ): Promise<{ ok: boolean; updatedAt: string; relPath: string }> {
+    return await fetchJson<{ ok: boolean; updatedAt: string; relPath: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/screens/${encodeURIComponent(screen.id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ screen, updatedAt }),
+      }
+    );
+  },
+
+  async saveTemplate(
+    projectId: string,
+    prefab: PrefabAsset,
+    updatedAt?: string
+  ): Promise<{ ok: boolean; updatedAt: string; relPath: string }> {
+    return await fetchJson<{ ok: boolean; updatedAt: string; relPath: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/templates/${encodeURIComponent(prefab.id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ prefab, updatedAt }),
+      }
+    );
+  },
+
+  async deleteProject(id: string): Promise<void> {
+    await fetchJson<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
+
+  async uploadSprite(
+    projectId: string,
+    filename: string,
+    base64: string
+  ): Promise<SpriteAsset> {
+    const res = await fetchJson<{ sprite: SpriteAsset }>(
+      `/api/projects/${encodeURIComponent(projectId)}/assets/sprite`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ filename, base64 }),
+      }
+    );
+    return res.sprite;
+  },
+
+  async uploadFont(
+    projectId: string,
+    filename: string,
+    base64: string
+  ): Promise<FontAsset> {
+    const res = await fetchJson<{ font: FontAsset }>(
+      `/api/projects/${encodeURIComponent(projectId)}/assets/font`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ filename, base64 }),
+      }
+    );
+    return res.font;
+  },
+
+  async scanUnityProject(
+    projectPath: string,
+    scanFolders: string[]
+  ): Promise<UnitySyncCatalogSummary> {
+    const res = await fetchJson<{ catalog: UnitySyncCatalogSummary }>(
+      '/api/unity/scan',
+      {
+        method: 'POST',
+        body: JSON.stringify({ projectPath, scanFolders }),
+      }
+    );
+    return res.catalog;
+  },
+
+  async getUnityCatalogSummary(): Promise<{
+    catalog: UnitySyncCatalogSummary | null;
+    unityEditorConnected: boolean;
+  }> {
+    return await fetchJson('/api/unity/catalog/summary');
+  },
+
+  async getUnityCatalogPrefab(
+    id: string,
+    mode: 'full' | 'preview' = 'full'
+  ): Promise<PrefabAsset | null> {
+    try {
+      const res = await fetchJson<{ prefab: PrefabAsset }>(
+        `/api/unity/catalog/prefab/${encodeURIComponent(id)}?mode=${mode}`
+      );
+      return res.prefab ?? null;
+    } catch {
+      return null;
+    }
+  },
+
+  async getUnityCatalog(): Promise<{
+    catalog: UnitySyncCatalog | null;
+    unityEditorConnected: boolean;
+  }> {
+    return await fetchJson('/api/unity/catalog');
+  },
+
+  async downloadZipBundle(
+    project: UIStudioProject,
+    onProgress?: (percent: number, stage: string) => void
+  ): Promise<Blob> {
+    onProgress?.(20, 'Sending project to Bridge Server...');
+    let res: Response;
+    try {
+      res = await fetch(
+        `/api/projects/${encodeURIComponent(project.id)}/export/zip`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project }),
+        }
+      );
+    } catch (err) {
+      throw new BridgeApiError(
+        'Cannot reach Companion Bridge Server (:4173) to build ZIP bundle.',
+        0,
+        [err instanceof Error ? err.message : String(err)]
+      );
+    }
+    if (!res.ok) {
+      throw await parseErrorResponse(res);
+    }
+
+    const totalBytes = Number(res.headers.get('Content-Length') ?? 0);
+    if (!res.body || !totalBytes) {
+      onProgress?.(80, 'Downloading ZIP bundle...');
+      const blob = await res.blob();
+      onProgress?.(100, 'Bundle ready');
+      return blob;
+    }
+
+    const reader = res.body.getReader();
+    const chunks: BlobPart[] = [];
+    let received = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.byteLength;
+        const pct = Math.min(98, 40 + Math.round((received / totalBytes) * 58));
+        onProgress?.(
+          pct,
+          `Downloading bundle (${(received / 1024).toFixed(0)} KB / ${(totalBytes / 1024).toFixed(0)} KB)...`
+        );
+      }
+    }
+    onProgress?.(100, 'Bundle ready');
+    return new Blob(chunks, { type: 'application/zip' });
+  },
+
+  async exportDirectToUnity(
+    project: UIStudioProject,
+    unityProjectPath: string,
+    targetSubfolder?: string
+  ): Promise<{ exportDir: string; manifestPath: string; warnings: string[] }> {
+    return await fetchJson(
+      `/api/projects/${encodeURIComponent(project.id)}/export/unity`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ project, unityProjectPath, targetSubfolder }),
+      }
+    );
+  },
+};

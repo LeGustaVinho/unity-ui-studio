@@ -1,0 +1,38 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createBridgeServer, detectLocalUnityProject } from './server.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const studioRoot = path.resolve(__dirname, '..', '..', '..');
+const webDistDir = path.join(studioRoot, 'packages', 'web-editor', 'dist');
+
+const defaultUnityProjectPath = detectLocalUnityProject(studioRoot);
+
+const port = Number(process.env.PORT ?? 4173);
+
+const { server, getProjectsRoot } = createBridgeServer({
+  port,
+  defaultUnityProjectPath,
+  webDistDir,
+});
+
+server.listen(port, () => {
+  console.log(
+    `[Unity UI Studio Bridge] Running on http://localhost:${port}`
+  );
+  const activeRoot = getProjectsRoot();
+  if (activeRoot) {
+    console.log(
+      `[Unity UI Studio Bridge] Features root folder: ${activeRoot}`
+    );
+  } else {
+    console.log(
+      '[Unity UI Studio Bridge] No features root folder configured yet — waiting for user declaration.'
+    );
+  }
+  if (defaultUnityProjectPath) {
+    console.log(
+      `[Unity UI Studio Bridge] Detected local Unity project: ${defaultUnityProjectPath}`
+    );
+  }
+});

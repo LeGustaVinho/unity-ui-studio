@@ -1,0 +1,63 @@
+import React, { useState } from 'react';
+
+interface ResizeHandleBarProps {
+  side: 'left' | 'right';
+  width: number;
+  minWidth: number;
+  maxWidth: number;
+  onResize: (nextWidth: number) => void;
+}
+
+/**
+ * Figma-like vertical panel resize splitter with smooth drag and visual hover accent.
+ */
+export const ResizeHandleBar: React.FC<ResizeHandleBarProps> = ({
+  side,
+  width,
+  minWidth,
+  maxWidth,
+  onResize,
+}) => {
+  const [dragging, setDragging] = useState(false);
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    setDragging(true);
+    const startX = e.clientX;
+    const startWidth = width;
+    document.body.style.cursor = 'col-resize';
+
+    const onMove = (ev: PointerEvent) => {
+      const delta = ev.clientX - startX;
+      const rawNext = side === 'left' ? startWidth + delta : startWidth - delta;
+      const clamped = Math.round(Math.min(maxWidth, Math.max(minWidth, rawNext)));
+      onResize(clamped);
+    };
+
+    const onUp = () => {
+      setDragging(false);
+      document.body.style.cursor = '';
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  return (
+    <div
+      onPointerDown={onPointerDown}
+      title="Drag to resize panel"
+      className={`group relative w-1.5 shrink-0 cursor-col-resize select-none z-20 transition-colors ${
+        dragging ? 'bg-blue-500/60' : 'bg-transparent hover:bg-blue-500/40'
+      }`}
+    >
+      <div
+        className={`absolute inset-y-0 left-1/2 -translate-x-1/2 w-px transition-colors ${
+          dragging ? 'bg-blue-400' : 'bg-zinc-800 group-hover:bg-blue-400'
+        }`}
+      />
+    </div>
+  );
+};

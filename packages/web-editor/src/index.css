@@ -1,0 +1,85 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+:root {
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: #16171b;
+  color: #e4e4e7;
+}
+
+/* Figma-style slim scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #3f3f46;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
+}
+
+/* Subtle dot canvas background */
+.studio-canvas-bg {
+  background-color: #121316;
+  background-image: radial-gradient(circle, #2a2c35 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* Transparency checkerboard */
+.checkerboard-bg {
+  background-color: #1e2028;
+  background-image:
+    linear-gradient(45deg, #272935 25%, transparent 25%),
+    linear-gradient(-45deg, #272935 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #272935 75%),
+    linear-gradient(-45deg, transparent 75%, #272935 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Compact numeric inputs */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+.react-flow__background {
+  background-color: #121316 !important;
+}
+.react-flow__controls {
+  background: #23252d !important;
+  border: 1px solid #353846 !important;
+  border-radius: 8px !important;
+  overflow: hidden;
+}
+.react-flow__controls-button {
+  background: #23252d !important;
+  border-bottom-color: #353846 !important;
+  fill: #d4d4d8 !important;
+}
+.react-flow__controls-button:hover {
+  background: #2f3240 !important;
+}

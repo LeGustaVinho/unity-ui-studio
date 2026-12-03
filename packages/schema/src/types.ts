@@ -1,0 +1,882 @@
+export const SCHEMA_VERSION = '1.0.0' as const;
+
+export const ADVANCED_LAYOUT_COMPONENT_TYPES = [
+  'HorizontalLayoutGroup',
+  'VerticalLayoutGroup',
+  'GridLayoutGroup',
+  'LayoutElement',
+  'ContentSizeFitter',
+  'AspectRatioFitter',
+] as const;
+
+export const ADVANCED_COMPONENT_TYPES = [
+  ...ADVANCED_LAYOUT_COMPONENT_TYPES,
+  'Canvas',
+  'GraphicRaycaster',
+] as const;
+
+export type AdvancedLayoutComponentType =
+  (typeof ADVANCED_LAYOUT_COMPONENT_TYPES)[number];
+
+export type AdvancedComponentType = (typeof ADVANCED_COMPONENT_TYPES)[number];
+
+export const LAYOUT_GROUP_COMPONENT_TYPES = [
+  'HorizontalLayoutGroup',
+  'VerticalLayoutGroup',
+  'GridLayoutGroup',
+] as const;
+
+export type TextAnchor =
+  | 'UpperLeft'
+  | 'UpperCenter'
+  | 'UpperRight'
+  | 'MiddleLeft'
+  | 'MiddleCenter'
+  | 'MiddleRight'
+  | 'LowerLeft'
+  | 'LowerCenter'
+  | 'LowerRight';
+
+export interface LayoutPadding {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+
+export interface RGBA {
+  /** 0..1 */
+  r: number;
+  /** 0..1 */
+  g: number;
+  /** 0..1 */
+  b: number;
+  /** 0..1 */
+  a: number;
+}
+
+export interface NineSliceBorder {
+  /** Unity spriteBorder.x */
+  left: number;
+  /** Unity spriteBorder.y */
+  bottom: number;
+  /** Unity spriteBorder.z */
+  right: number;
+  /** Unity spriteBorder.w */
+  top: number;
+}
+
+// ---------------------------------------------------------------------------
+// Canvas & CanvasScaler (exact UnityEngine.UI.CanvasScaler parity)
+// ---------------------------------------------------------------------------
+
+export type UiScaleMode =
+  | 'ConstantPixelSize'
+  | 'ScaleWithScreenSize'
+  | 'ConstantPhysicalSize';
+
+export type ScreenMatchMode = 'MatchWidthOrHeight' | 'Expand' | 'Shrink';
+
+export type PhysicalUnit =
+  | 'Centimeters'
+  | 'Millimeters'
+  | 'Inches'
+  | 'Points'
+  | 'Picas';
+
+export type CanvasRenderMode =
+  | 'ScreenSpaceOverlay'
+  | 'ScreenSpaceCamera'
+  | 'WorldSpace';
+
+export interface CanvasScalerConfig {
+  /** Root Canvas render mode (Advanced Mode editable) */
+  renderMode?: CanvasRenderMode;
+  /** Root Canvas pixel perfect flag (Advanced Mode editable) */
+  pixelPerfect?: boolean;
+  /** Root Canvas sorting order (Advanced Mode editable) */
+  sortingOrder?: number;
+  /** Root Canvas target display index (Advanced Mode editable) */
+  targetDisplay?: number;
+  /** Plane distance when renderMode === 'ScreenSpaceCamera' */
+  planeDistance?: number;
+  uiScaleMode: UiScaleMode;
+  scaleFactor: number;
+  referenceResolution: Vec2;
+  screenMatchMode: ScreenMatchMode;
+  matchWidthOrHeight: number;
+  physicalUnit: PhysicalUnit;
+  fallbackScreenDPI: number;
+  defaultSpriteDPI: number;
+  referencePixelsPerUnit: number;
+}
+
+export interface DevicePreset {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  dpi?: number;
+  category: 'mobile' | 'tablet' | 'desktop' | 'custom';
+}
+
+// ---------------------------------------------------------------------------
+// RectTransform (canonical Unity Y-up local canvas units)
+// ---------------------------------------------------------------------------
+
+export interface RectTransformData {
+  anchorMin: Vec2;
+  anchorMax: Vec2;
+  anchoredPosition: Vec2;
+  sizeDelta: Vec2;
+  pivot: Vec2;
+  /** Degrees counter-clockwise (Unity Z rotation) */
+  rotationZ: number;
+  scale: Vec2;
+}
+
+// ---------------------------------------------------------------------------
+// Assets (Sprites & Fonts — local uploads or Unity local sync)
+// ---------------------------------------------------------------------------
+
+export type AssetSource = 'local' | 'unity-sync';
+
+export interface SpriteRect {
+  /** Top-left X pixel coordinate inside the source texture */
+  x: number;
+  /** Top-left Y pixel coordinate inside the source texture */
+  y: number;
+  width: number;
+  height: number;
+  textureWidth: number;
+  textureHeight: number;
+}
+
+export interface SpriteAsset {
+  id: string;
+  name: string;
+  /** Relative path in project bundle (e.g. "assets/sprites/btn.png") or Unity asset path */
+  path: string;
+  /** URL resolved at runtime by web editor / bridge */
+  url?: string;
+  unityGuid?: string;
+  unityAssetPath?: string;
+  /** Sub-sprite name inside a Multi-Sprite texture or Unity built-in sprite name */
+  unitySpriteName?: string;
+  /** Sub-rectangle inside a Multi-Sprite sheet texture (top-left pixel coordinates) */
+  spriteRect?: SpriteRect;
+  width: number;
+  height: number;
+  pixelsPerUnit: number;
+  border: NineSliceBorder;
+  pivot: Vec2;
+  source: AssetSource;
+}
+
+export interface SpriteAtlasAsset {
+  id: string;
+  name: string;
+  /** Relative path in project bundle or Unity asset path (e.g. "Assets/.../MyAtlas.spriteatlas") */
+  path: string;
+  unityGuid?: string;
+  unityAssetPath?: string;
+  /** Ordered list of SpriteAsset IDs belonging to this SpriteAtlas */
+  spriteIds: string[];
+  isVariant?: boolean;
+  masterAtlasId?: string | null;
+  source: AssetSource;
+}
+
+export interface FontAsset {
+  id: string;
+  name: string;
+  familyName: string;
+  path: string;
+  url?: string;
+  format: 'ttf' | 'otf' | 'woff2';
+  unityFontGuid?: string;
+  unityTmpFontAssetGuid?: string;
+  unityAssetPath?: string;
+  source: AssetSource;
+}
+
+// ---------------------------------------------------------------------------
+// Supported uGUI Components (v1 — explicitly excluding Layout Groups)
+// ---------------------------------------------------------------------------
+
+export type ImageType = 'Simple' | 'Sliced' | 'Tiled' | 'Filled';
+export type FillMethod =
+  | 'Horizontal'
+  | 'Vertical'
+  | 'Radial90'
+  | 'Radial180'
+  | 'Radial360';
+
+export interface ImageComponent {
+  type: 'Image';
+  enabled: boolean;
+  spriteId: string | null;
+  /** Optional SpriteAtlas ID from which this sprite was selected */
+  spriteAtlasId?: string | null;
+  color: RGBA;
+  imageType: ImageType;
+  preserveAspect: boolean;
+  fillCenter: boolean;
+  pixelsPerUnitMultiplier: number;
+  fillMethod: FillMethod;
+  fillOrigin: number;
+  fillAmount: number;
+  fillClockwise: boolean;
+  raycastTarget: boolean;
+  maskable: boolean;
+}
+
+export interface UvRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface RawImageComponent {
+  type: 'RawImage';
+  enabled: boolean;
+  /** References a texture/sprite entry in project.assets.sprites by ID */
+  textureId: string | null;
+  color: RGBA;
+  uvRect: UvRect;
+  raycastTarget: boolean;
+  maskable: boolean;
+}
+
+export type TextHorizontalAlignment =
+  | 'Left'
+  | 'Center'
+  | 'Right'
+  | 'Justified'
+  | 'Flush'
+  | 'Geometry';
+
+export type TextVerticalAlignment =
+  | 'Top'
+  | 'Middle'
+  | 'Bottom'
+  | 'Baseline'
+  | 'Midline'
+  | 'Capline'
+  | 'Geometry';
+
+export type TextOverflowMode =
+  | 'Overflow'
+  | 'Ellipsis'
+  | 'Truncate'
+  | 'Masking'
+  | 'ScrollRect'
+  | 'Page'
+  | 'Linked';
+
+export type TextWrappingMode =
+  | 'NoWrap'
+  | 'Normal'
+  | 'PreserveWhitespace'
+  | 'PreserveWhitespaceNoWrap';
+
+export interface TmpFontStyleFlags {
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strikethrough: boolean;
+  upperCase: boolean;
+  lowerCase: boolean;
+  smallCaps?: boolean;
+}
+
+export interface TmpTextComponent {
+  type: 'TMP_Text';
+  enabled: boolean;
+  text: string;
+  fontId: string | null;
+  fontSize: number;
+  fontStyle: TmpFontStyleFlags;
+  color: RGBA;
+  horizontalAlignment: TextHorizontalAlignment;
+  verticalAlignment: TextVerticalAlignment;
+  wordWrapping: boolean;
+  /** Exact Unity 6 TMP TextWrappingModes enum when available */
+  textWrappingMode?: TextWrappingMode;
+  overflowMode: TextOverflowMode;
+  characterSpacing: number;
+  lineSpacing: number;
+  autoSize: boolean;
+  fontSizeMin: number;
+  fontSizeMax: number;
+  outlineWidth: number;
+  outlineColor: RGBA;
+  /** TMP_Text.margin (left, top, right, bottom) affecting layout preferred size */
+  margin?: LayoutPadding;
+  richText?: boolean;
+  raycastTarget: boolean;
+}
+
+export type SelectableTransition =
+  | 'None'
+  | 'ColorTint'
+  | 'SpriteSwap'
+  | 'Animation';
+
+export interface ColorBlockData {
+  normalColor: RGBA;
+  highlightedColor: RGBA;
+  pressedColor: RGBA;
+  selectedColor: RGBA;
+  disabledColor: RGBA;
+  colorMultiplier: number;
+  fadeDuration: number;
+}
+
+export interface SpriteStateData {
+  highlightedSpriteId: string | null;
+  pressedSpriteId: string | null;
+  selectedSpriteId: string | null;
+  disabledSpriteId: string | null;
+}
+
+export interface ButtonComponent {
+  type: 'Button';
+  enabled: boolean;
+  interactable: boolean;
+  transition: SelectableTransition;
+  targetGraphicNodeId: string | null;
+  colors: ColorBlockData;
+  spriteState: SpriteStateData;
+}
+
+export interface ToggleComponent {
+  type: 'Toggle';
+  enabled: boolean;
+  interactable: boolean;
+  isOn: boolean;
+  transition: SelectableTransition;
+  targetGraphicNodeId: string | null;
+  graphicNodeId: string | null;
+  colors: ColorBlockData;
+  spriteState: SpriteStateData;
+  /** Direct node reference to a node with a ToggleGroup component */
+  toggleGroupNodeId?: string | null;
+  /** Legacy/fallback name-based group resolution */
+  toggleGroupName?: string;
+}
+
+export interface ToggleGroupComponent {
+  type: 'ToggleGroup';
+  enabled: boolean;
+  allowSwitchOff: boolean;
+}
+
+export interface DropdownOptionData {
+  text: string;
+  imageId: string | null;
+}
+
+export interface TmpDropdownComponent {
+  type: 'TMP_Dropdown';
+  enabled: boolean;
+  interactable: boolean;
+  templateNodeId: string | null;
+  captionTextNodeId: string | null;
+  captionImageNodeId: string | null;
+  itemTextNodeId: string | null;
+  itemImageNodeId: string | null;
+  value: number;
+  options: DropdownOptionData[];
+  alphaFadeSpeed: number;
+  transition: SelectableTransition;
+  targetGraphicNodeId: string | null;
+  colors: ColorBlockData;
+  spriteState: SpriteStateData;
+}
+
+export type SliderDirection =
+  | 'LeftToRight'
+  | 'RightToLeft'
+  | 'BottomToTop'
+  | 'TopToBottom';
+
+export interface SliderComponent {
+  type: 'Slider';
+  enabled: boolean;
+  interactable: boolean;
+  direction: SliderDirection;
+  minValue: number;
+  maxValue: number;
+  value: number;
+  wholeNumbers: boolean;
+  fillRectNodeId: string | null;
+  handleRectNodeId: string | null;
+  transition: SelectableTransition;
+  targetGraphicNodeId: string | null;
+  colors: ColorBlockData;
+  spriteState: SpriteStateData;
+}
+
+export type InputContentType =
+  | 'Standard'
+  | 'Autocorrected'
+  | 'IntegerNumber'
+  | 'DecimalNumber'
+  | 'Alphanumeric'
+  | 'Name'
+  | 'EmailAddress'
+  | 'Password'
+  | 'Pin'
+  | 'Custom';
+
+export type InputLineType =
+  | 'SingleLine'
+  | 'MultiLineNewline'
+  | 'MultiLineSubmit';
+
+export interface TmpInputFieldComponent {
+  type: 'TMP_InputField';
+  enabled: boolean;
+  interactable: boolean;
+  text: string;
+  placeholderNodeId: string | null;
+  textComponentNodeId: string | null;
+  contentType: InputContentType;
+  lineType: InputLineType;
+  characterLimit: number;
+  richText?: boolean;
+  customCaretColor?: boolean;
+  caretColor: RGBA;
+  selectionColor: RGBA;
+}
+
+export type ScrollbarDirection =
+  | 'LeftToRight'
+  | 'RightToLeft'
+  | 'BottomToTop'
+  | 'TopToBottom';
+
+export interface ScrollbarComponent {
+  type: 'Scrollbar';
+  enabled: boolean;
+  interactable: boolean;
+  handleRectNodeId: string | null;
+  direction: ScrollbarDirection;
+  value: number;
+  size: number;
+  numberOfSteps: number;
+  transition: SelectableTransition;
+  targetGraphicNodeId: string | null;
+  colors: ColorBlockData;
+  spriteState: SpriteStateData;
+}
+
+export type ScrollMovementType = 'Unrestricted' | 'Elastic' | 'Clamped';
+
+export interface ScrollRectComponent {
+  type: 'ScrollRect';
+  enabled: boolean;
+  contentNodeId: string | null;
+  viewportNodeId: string | null;
+  horizontal: boolean;
+  vertical: boolean;
+  movementType: ScrollMovementType;
+  elasticity: number;
+  inertia: boolean;
+  decelerationRate: number;
+  scrollSensitivity: number;
+  horizontalScrollbarNodeId: string | null;
+  verticalScrollbarNodeId: string | null;
+}
+
+export interface RectMask2DComponent {
+  type: 'RectMask2D';
+  enabled: boolean;
+  padding: LayoutPadding;
+  softness: Vec2;
+}
+
+export interface MaskComponent {
+  type: 'Mask';
+  enabled: boolean;
+  showMaskGraphic: boolean;
+}
+
+export interface CanvasGroupComponent {
+  type: 'CanvasGroup';
+  enabled: boolean;
+  alpha: number;
+  interactable: boolean;
+  blocksRaycasts: boolean;
+  ignoreParentGroups: boolean;
+}
+
+export interface CanvasRendererComponent {
+  type: 'CanvasRenderer';
+  enabled: boolean;
+  cullTransparentMesh: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Advanced Mode: Unity uGUI Layout Components (100% Unity 6 parity)
+// ---------------------------------------------------------------------------
+
+export interface HorizontalOrVerticalLayoutBase {
+  enabled: boolean;
+  padding: LayoutPadding;
+  spacing: number;
+  childAlignment: TextAnchor;
+  reverseArrangement: boolean;
+  childControlWidth: boolean;
+  childControlHeight: boolean;
+  childScaleWidth: boolean;
+  childScaleHeight: boolean;
+  childForceExpandWidth: boolean;
+  childForceExpandHeight: boolean;
+}
+
+export interface HorizontalLayoutGroupComponent
+  extends HorizontalOrVerticalLayoutBase {
+  type: 'HorizontalLayoutGroup';
+}
+
+export interface VerticalLayoutGroupComponent
+  extends HorizontalOrVerticalLayoutBase {
+  type: 'VerticalLayoutGroup';
+}
+
+export type GridCorner =
+  | 'UpperLeft'
+  | 'UpperRight'
+  | 'LowerLeft'
+  | 'LowerRight';
+export type GridAxis = 'Horizontal' | 'Vertical';
+export type GridConstraint =
+  | 'Flexible'
+  | 'FixedColumnCount'
+  | 'FixedRowCount';
+
+export interface GridLayoutGroupComponent {
+  type: 'GridLayoutGroup';
+  enabled: boolean;
+  padding: LayoutPadding;
+  cellSize: Vec2;
+  spacing: Vec2;
+  startCorner: GridCorner;
+  startAxis: GridAxis;
+  childAlignment: TextAnchor;
+  constraint: GridConstraint;
+  constraintCount: number;
+}
+
+export interface LayoutElementComponent {
+  type: 'LayoutElement';
+  enabled: boolean;
+  ignoreLayout: boolean;
+  /** -1 means unset (matches Unity LayoutElement) */
+  minWidth: number;
+  minHeight: number;
+  preferredWidth: number;
+  preferredHeight: number;
+  flexibleWidth: number;
+  flexibleHeight: number;
+  layoutPriority: number;
+}
+
+export type ContentFitMode = 'Unconstrained' | 'MinSize' | 'PreferredSize';
+
+export interface ContentSizeFitterComponent {
+  type: 'ContentSizeFitter';
+  enabled: boolean;
+  horizontalFit: ContentFitMode;
+  verticalFit: ContentFitMode;
+}
+
+export type AspectRatioMode =
+  | 'None'
+  | 'WidthControlsHeight'
+  | 'HeightControlsWidth'
+  | 'FitInParent'
+  | 'EnvelopeParent';
+
+export interface AspectRatioFitterComponent {
+  type: 'AspectRatioFitter';
+  enabled: boolean;
+  aspectMode: AspectRatioMode;
+  aspectRatio: number;
+}
+
+export interface CanvasComponent {
+  type: 'Canvas';
+  enabled: boolean;
+  overrideSorting: boolean;
+  sortingOrder: number;
+  sortingLayerName: string;
+  overridePixelPerfect: boolean;
+  pixelPerfect: boolean;
+  additionalShaderChannels?: number;
+}
+
+export type BlockingObjectsMode = 'None' | 'TwoD' | 'ThreeD' | 'All';
+
+export interface GraphicRaycasterComponent {
+  type: 'GraphicRaycaster';
+  enabled: boolean;
+  ignoreReversedGraphics: boolean;
+  blockingObjects: BlockingObjectsMode;
+  blockingMask?: number;
+}
+
+export type UIComponent =
+  | ImageComponent
+  | RawImageComponent
+  | TmpTextComponent
+  | ButtonComponent
+  | ToggleComponent
+  | ToggleGroupComponent
+  | SliderComponent
+  | TmpInputFieldComponent
+  | TmpDropdownComponent
+  | ScrollbarComponent
+  | ScrollRectComponent
+  | RectMask2DComponent
+  | MaskComponent
+  | CanvasGroupComponent
+  | CanvasRendererComponent
+  | CanvasComponent
+  | GraphicRaycasterComponent
+  | HorizontalLayoutGroupComponent
+  | VerticalLayoutGroupComponent
+  | GridLayoutGroupComponent
+  | LayoutElementComponent
+  | ContentSizeFitterComponent
+  | AspectRatioFitterComponent;
+
+export type UIComponentType = UIComponent['type'];
+
+// ---------------------------------------------------------------------------
+// Lossless Unity Round-Trip Preservation (Project-Agnostic)
+// ---------------------------------------------------------------------------
+
+export interface UnityObjectRefBinding {
+  propertyPath: string;
+  kind: 'node' | 'asset' | 'builtin';
+  nodeId?: string;
+  componentType?: string;
+  componentIndex?: number;
+  assetGuid?: string;
+  localFileId?: string | number;
+  assetPath?: string;
+  subAssetName?: string;
+}
+
+export interface UnityPreservedComponentData {
+  typeName: string;
+  shortName: string;
+  scriptGuid?: string;
+  serializedJson: string;
+  objectRefs?: UnityObjectRefBinding[];
+}
+
+export interface UnityPreservedEventData {
+  componentType: string;
+  eventPropertyPath: string;
+  serializedJson: string;
+  objectRefs?: UnityObjectRefBinding[];
+}
+
+export interface UnitySupportedComponentExtra {
+  actualTypeName?: string;
+  scriptGuid?: string;
+  serializedJson?: string;
+  objectRefs?: UnityObjectRefBinding[];
+}
+
+export interface UnityPreservedNodeData {
+  unitySourcePath?: string;
+  isNonRectTransform?: boolean;
+  localPosition?: { x: number; y: number; z: number };
+  tag?: string;
+  layer?: number;
+  staticEditorFlags?: number;
+  localPositionZ?: number;
+  localRotationX?: number;
+  localRotationY?: number;
+  localScaleZ?: number;
+  hasCanvasRenderer?: boolean;
+  cullTransparentMesh?: boolean;
+  supportedComponentExtras?: Record<string, UnitySupportedComponentExtra>;
+  customComponents?: UnityPreservedComponentData[];
+  unityEvents?: UnityPreservedEventData[];
+}
+
+// ---------------------------------------------------------------------------
+// GameObject Tree & Reusable Templates (stored under prefabs for schema compatibility)
+// ---------------------------------------------------------------------------
+
+export interface PropertyOverride {
+  /** Target node inside template (relative sourceNodeId; root is template.rootNodeId) */
+  targetSourceNodeId: string;
+  /** Property path, e.g. "name", "active", "rectTransform.anchoredPosition", "component:TMP_Text.text" */
+  propertyPath: string;
+  value?: unknown;
+}
+
+export interface PrefabInstanceLink {
+  prefabId: string;
+  /** Only set on root of an instantiated template */
+  overrides: PropertyOverride[];
+}
+
+export interface UINode {
+  id: string;
+  name: string;
+  active: boolean;
+  locked?: boolean;
+  parentId: string | null;
+  childrenIds: string[];
+  rectTransform: RectTransformData;
+  components: UIComponent[];
+  /** When present, this node is an instance of a reusable Template (PrefabAsset) */
+  prefabInstance?: PrefabInstanceLink;
+  /** Maps an expanded/instantiated child back to its source node inside the template */
+  sourcePrefabNodeId?: string;
+  /** Project-agnostic preserved Unity metadata/scripts/events for 100% lossless round-trip */
+  unityPreservedData?: UnityPreservedNodeData;
+}
+
+export interface PrefabAsset {
+  id: string;
+  name: string;
+  category: string;
+  source: AssetSource;
+  unityPrefabGuid?: string;
+  unityAssetPath?: string;
+  rootNodeId: string;
+  nodes: Record<string, UINode>;
+  importWarnings?: string[];
+  thumbnailUrl?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Features, Screens, Popups, and Macro Screen Transitions
+// ---------------------------------------------------------------------------
+
+export type ScreenKind = 'screen' | 'popup';
+export type AlternativeKind = 'visual' | 'state';
+
+export interface PopupOptions {
+  backdropColor: RGBA;
+  closeOnBackdropClick: boolean;
+  /** Optional screen shown behind the popup during WYSIWYG editing */
+  previewBackdropScreenId: string | null;
+}
+
+export interface ScreenAlternative {
+  id: string;
+  name: string;
+  /** 'visual' = alternative look/design direction, 'state' = UI state (Empty, Loading, Error, etc.) */
+  kind: AlternativeKind;
+  description?: string;
+  popupOptions?: PopupOptions;
+  rootNodeId: string;
+  nodes: Record<string, UINode>;
+}
+
+export interface ScreenDocument {
+  id: string;
+  featureId: string;
+  name: string;
+  kind: ScreenKind;
+  popupOptions?: PopupOptions;
+  rootNodeId: string;
+  nodes: Record<string, UINode>;
+  /** Optional visual alternatives or UI states for this screen/popup */
+  alternatives?: Record<string, ScreenAlternative>;
+  alternativeOrder?: string[];
+  flowPosition: Vec2;
+}
+
+export interface FeatureGroup {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  screenIds: string[];
+  entryScreenId: string | null;
+}
+
+export type TransitionAction =
+  | 'openScreen'
+  | 'openPopup'
+  | 'closePopup'
+  | 'goBack';
+
+export interface ScreenTransition {
+  id: string;
+  featureId: string;
+  sourceScreenId: string;
+  sourceButtonNodeId: string;
+  action: TransitionAction;
+  targetScreenId: string | null;
+  label?: string;
+}
+
+export interface UnityProjectLink {
+  projectPath: string;
+  scanFolders: string[];
+  lastSyncedAt?: string;
+  unityEditorConnected?: boolean;
+}
+
+export type AssetFavoriteKind = 'template' | 'sprite' | 'atlas' | 'font';
+
+export function makeAssetFavoriteKey(kind: AssetFavoriteKind, id: string): string {
+  return `${kind}:${id}`;
+}
+
+export interface UIStudioProject {
+  schemaVersion: typeof SCHEMA_VERSION;
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  canvasConfig: CanvasScalerConfig;
+  devicePresets: DevicePreset[];
+  activeDevicePresetId: string;
+  unityLink?: UnityProjectLink;
+  assets: {
+    sprites: Record<string, SpriteAsset>;
+    fonts: Record<string, FontAsset>;
+    spriteAtlases?: Record<string, SpriteAtlasAsset>;
+    /** Tagged favorite asset keys ("template:<id>", "sprite:<id>", "atlas:<id>", "font:<id>") */
+    favorites?: string[];
+  };
+  prefabs: Record<string, PrefabAsset>;
+  features: Record<string, FeatureGroup>;
+  featureOrder: string[];
+  screens: Record<string, ScreenDocument>;
+  transitions: Record<string, ScreenTransition>;
+}
+
+// ---------------------------------------------------------------------------
+// Unity Sync Catalog Payload (Disk Scan + Unity Editor Resolved Prefabs)
+// ---------------------------------------------------------------------------
+
+export interface UnitySyncCatalog {
+  projectPath: string;
+  syncedAt: string;
+  source: 'disk-scan' | 'unity-editor' | 'hybrid';
+  sprites: SpriteAsset[];
+  fonts: FontAsset[];
+  spriteAtlases?: SpriteAtlasAsset[];
+  prefabs: PrefabAsset[];
+  warnings: string[];
+}

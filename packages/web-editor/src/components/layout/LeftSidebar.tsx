@@ -1,0 +1,2115 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  Box,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  FolderTree,
+  Image as ImageIcon,
+  Layers,
+  LayoutGrid,
+  Lock,
+  Package,
+  Palette,
+  Pencil,
+  Plus,
+  Scissors,
+  Smartphone,
+  SquareStack,
+  Star,
+  Trash2,
+  Type,
+  Unlock,
+  Upload,
+} from 'lucide-react';
+import {
+  AssetFavoriteKind,
+  FontAsset,
+  makeAssetFavoriteKey,
+  PrefabAsset,
+  SpriteAsset,
+  SpriteAtlasAsset,
+  SpriteRect,
+} from '@unity-ui-studio/schema';
+import {
+  getScreenVariantView,
+  useStudioStore,
+} from '../../store/useStudioStore';
+import { bridgeApi, UnityPrefabSummary } from '../../services/bridgeApi';
+import { PrefabThumbnail } from '../canvas/PrefabThumbnail';
+import { getCachedExpandedTree } from '../../utils/layoutCache';
+import {
+  AssetFolderNode,
+  buildAssetFolderTree,
+  collectAllFolderIds,
+  extractFolderSegments,
+} from '../../utils/assetFolders';
+
+const unityPreviewCache = new Map<string, PrefabAsset | null>();
+const unityPreviewInFlight = new Map<string, Promise<PrefabAsset | null>>();
+
+const LazyUnityPrefabThumbnail: React.FC<{
+  summary: UnityPrefabSummary;
+  width: number;
+  height: number;
+}> = ({ summary, width, height }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [preview, setPreview] = useState<PrefabAsset | null | undefined>(() =>
+    unityPreviewCache.has(summary.id)
+      ? unityPreviewCache.get(summary.id)
+      : undefined
+  );
+
+  React.useEffect(() => {
+    if (unityPreviewCache.has(summary.id)) {
+      setPreview(unityPreviewCache.get(summary.id));
+      return;
+    }
+    // Skip rendering live DOM thumbnails for giant 600+ node screens to keep scrolling 60fps
+    if (summary.nodeCount > 600) {
+      setPreview(null);
+      return;
+    }
+    const el = containerRef.current;
+    if (!el) return;
+    let cancelled = false;
+
+    const load = () => {
+      let req = unityPreviewInFlight.get(summary.id);
+      if (!req) {
+        req = bridgeApi
+          .getUnityCatalogPrefab(summary.id, 'preview')
+          .then((res) => {
+            unityPreviewCache.set(summary.id, res);
+            unityPreviewInFlight.delete(summary.id);
+            return res;
+          });
+        unityPreviewInFlight.set(summary.id, req);
+      }
+      void req.then((res) => {
+        if (!cancelled) setPreview(res);
+      });
+    };
+
+    if (typeof IntersectionObserver === 'undefined') {
+      load();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          obs.disconnect();
+          load();
+        }
+      },
+      { rootMargin: '120px' }
+    );
+    obs.observe(el);
+    return () => {
+      cancelled = true;
+      obs.disconnect();
+    };
+  }, [summary.id, summary.nodeCount]);
+
+  if (preview) {
+    return <PrefabThumbnail prefab={preview} width={width} height={height} />;
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      style={{ width: '100%', height }}
+      className="checkerboard-bg flex flex-col items-center justify-center gap-1 text-zinc-500 px-2"
+    >
+      <Package className="w-5 h-5 text-blue-400/70" />
+      <span className="text-[9px] text-zinc-400">
+        {preview === undefined ? 'Loading…' : `${summary.nodeCount} nodes`}
+      </span>
+    </div>
+  );
+};
+
+const SpritePreviewImage: React.FC<{
+  url?: string;
+  alt: string;
+  spriteRect?: SpriteRect;
+}> = ({ url, alt, spriteRect }) => {
+  const [failed, setFailed] = useState(false);
+
+  React.useEffect(() => {
+    setFailed(false);
+  }, [url]);
+
+  if (!url || failed) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-1 text-zinc-500">
+        <ImageIcon className="w-5 h-5" />
+        {failed && <span className="text-[9px] text-amber-400">Re-sync</span>}
+      </div>
+    );
+  }
+
+  if (spriteRect) {
+    return (
+      <svg
+        viewBox={`0 0 ${spriteRect.width} ${spriteRect.height}`}
+        preserveAspectRatio="xMidYMid meet"
+        className="w-full h-full pointer-events-none select-none"
+      >
+        <svg
+          x={0}
+          y={0}
+          width={spriteRect.width}
+          height={spriteRect.height}
+          overflow="hidden"
+        >
+          <image
+            href={url}
+            x={-spriteRect.x}
+            y={-spriteRect.y}
+            width={spriteRect.textureWidth}
+            height={spriteRect.textureHeight}
+            preserveAspectRatio="none"
+          />
+        </svg>
+      </svg>
+    );
+  }
+
+  return (
+    <img
+      src={url}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailed(true)}
+      className="w-full h-full object-contain pointer-events-none select-none"
+    />
+  );
+};
+
+export const LeftSidebar: React.FC = () => {
+  const project = useStudioStore((s) => s.project);
+  const unityCatalogPrefabs = useStudioStore((s) => s.unityCatalogPrefabs);
+  const leftTab = useStudioStore((s) => s.leftTab);
+  const leftPanelWidth = useStudioStore((s) => s.leftPanelWidth);
+  const activeScreenId = useStudioStore((s) => s.activeScreenId);
+  const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
+  const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
+  const selectedNodeIds = useStudioStore((s) => s.selectedNodeIds);
+
+  const setLeftTab = useStudioStore((s) => s.setLeftTab);
+  const selectScreen = useStudioStore((s) => s.selectScreen);
+  const addFeature = useStudioStore((s) => s.addFeature);
+  const deleteFeature = useStudioStore((s) => s.deleteFeature);
+  const addScreenOrPopup = useStudioStore((s) => s.addScreenOrPopup);
+  const deleteScreen = useStudioStore((s) => s.deleteScreen);
+  const addScreenAlternative = useStudioStore((s) => s.addScreenAlternative);
+  const promoteAlternativeToDefault = useStudioStore(
+    (s) => s.promoteAlternativeToDefault
+  );
+  const deleteScreenAlternative = useStudioStore(
+    (s) => s.deleteScreenAlternative
+  );
+  const selectNodes = useStudioStore((s) => s.selectNodes);
+  const updateNodeMeta = useStudioStore((s) => s.updateNodeMeta);
+  const reparentNode = useStudioStore((s) => s.reparentNode);
+  const duplicateSelectedNode = useStudioStore((s) => s.duplicateSelectedNode);
+  const deleteNodes = useStudioStore((s) => s.deleteNodes);
+  const groupNodeAsPrefab = useStudioStore((s) => s.groupNodeAsPrefab);
+  const openPrefabForEditing = useStudioStore((s) => s.openPrefabForEditing);
+  const instantiatePrefab = useStudioStore((s) => s.instantiatePrefab);
+  const importPrefabAsScreen = useStudioStore((s) => s.importPrefabAsScreen);
+  const deletePrefab = useStudioStore((s) => s.deletePrefab);
+  const uploadLocalSprite = useStudioStore((s) => s.uploadLocalSprite);
+  const uploadLocalFont = useStudioStore((s) => s.uploadLocalFont);
+  const dropSpriteAsNode = useStudioStore((s) => s.dropSpriteAsNode);
+  const applySpriteToSelectedOrCreate = useStudioStore(
+    (s) => s.applySpriteToSelectedOrCreate
+  );
+  const createLocalSpriteAtlas = useStudioStore(
+    (s) => s.createLocalSpriteAtlas
+  );
+  const deleteSpriteAtlas = useStudioStore((s) => s.deleteSpriteAtlas);
+  const toggleFavoriteAsset = useStudioStore((s) => s.toggleFavoriteAsset);
+  const setNineSliceSpriteId = useStudioStore((s) => s.setNineSliceSpriteId);
+  const openExportModalForFeatures = useStudioStore(
+    (s) => s.openExportModalForFeatures
+  );
+  const addWidgetNode = useStudioStore((s) => s.addWidgetNode);
+
+  const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
+  const [hierarchySearch, setHierarchySearch] = useState('');
+  const [collapsedFeatures, setCollapsedFeatures] = useState<Record<string, boolean>>({});
+  const [assetSubTab, setAssetSubTab] = useState<
+    'favorites' | 'prefabs' | 'sprites' | 'atlases' | 'fonts'
+  >('prefabs');
+  const [expandedAtlasIds, setExpandedAtlasIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [assetSearch, setAssetSearch] = useState('');
+  const [groupAssetsByFolder, setGroupAssetsByFolder] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('uistudio_assets_folders') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [expandedAssetFolders, setExpandedAssetFolders] = useState<
+    Record<string, boolean>
+  >({});
+  const [visibleTemplateLimit, setVisibleTemplateLimit] = useState(48);
+  const [visibleSpriteLimit, setVisibleSpriteLimit] = useState(60);
+  const [draggedNodeId, setDraggedNodeId] = useState<string | null>(null);
+
+  const toggleGroupAssetsByFolder = () => {
+    setGroupAssetsByFolder((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('uistudio_assets_folders', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  React.useEffect(() => {
+    setVisibleTemplateLimit(48);
+    setVisibleSpriteLimit(60);
+  }, [assetSearch, assetSubTab]);
+
+  const spriteInputRef = useRef<HTMLInputElement>(null);
+  const fontInputRef = useRef<HTMLInputElement>(null);
+
+  const activeScreen = activeScreenId ? project.screens[activeScreenId] : null;
+  const activeScreenView = getScreenVariantView(
+    activeScreen,
+    activeAlternativeId
+  );
+  const editingPrefab = editingPrefabId
+    ? project.prefabs[editingPrefabId]
+    : null;
+
+  const editableRootId = editingPrefab
+    ? editingPrefab.rootNodeId
+    : activeScreenView?.rootNodeId ?? null;
+  const editableSourceNodes = editingPrefab
+    ? editingPrefab.nodes
+    : activeScreenView?.nodes ?? null;
+
+  // Only expand hierarchy tree when the Hierarchy tab is active (uses shared cache!)
+  const expanded = useMemo(() => {
+    if (leftTab !== 'hierarchy' || !editableRootId || !editableSourceNodes) {
+      return null;
+    }
+    return getCachedExpandedTree(
+      editableRootId,
+      editableSourceNodes,
+      project.prefabs
+    );
+  }, [leftTab, editableRootId, editableSourceNodes, project.prefabs]);
+
+  const hierarchyNodeCount = useMemo(
+    () => (expanded ? Object.keys(expanded.nodes).length : 0),
+    [expanded]
+  );
+  const isLargeHierarchy = hierarchyNodeCount > 120;
+
+  // Reset per-node collapse overrides when switching screens/templates
+  React.useEffect(() => {
+    setCollapsedNodes({});
+    setHierarchySearch('');
+  }, [editableRootId]);
+
+  // Auto-expand ancestor chain of selected node in large hierarchies so Canvas clicks reveal it
+  React.useEffect(() => {
+    if (leftTab !== 'hierarchy' || !expanded || !isLargeHierarchy) return;
+    const sel = selectedNodeIds[0];
+    if (!sel || !expanded.nodes[sel]) return;
+    const ancestors: string[] = [];
+    let cur = expanded.nodes[sel]?.parentId;
+    let guard = 0;
+    while (cur && expanded.nodes[cur] && guard++ < 64) {
+      ancestors.push(cur);
+      cur = expanded.nodes[cur].parentId;
+    }
+    if (ancestors.length === 0) return;
+    setCollapsedNodes((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const a of ancestors) {
+        if (next[a] !== false) {
+          next[a] = false;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [leftTab, expanded, isLargeHierarchy, selectedNodeIds]);
+
+  const hierarchySearchMatches = useMemo(() => {
+    const hq = hierarchySearch.trim().toLowerCase();
+    if (!hq || !expanded) return null;
+    const matches: string[] = [];
+    for (const n of Object.values(expanded.nodes)) {
+      if (n.name.toLowerCase().includes(hq)) {
+        matches.push(n.id);
+        if (matches.length >= 120) break;
+      }
+    }
+    return matches;
+  }, [hierarchySearch, expanded]);
+
+  const handleCreateFeature = () => {
+    const name = window.prompt('Feature Name (e.g. Battle Pass, Inventory):');
+    if (name) addFeature(name);
+  };
+
+  const handleCreateScreen = (featureId: string, kind: 'screen' | 'popup') => {
+    const label = kind === 'screen' ? 'Screen' : 'Popup';
+    const name = window.prompt(`New ${label} Name:`, `New${label}`);
+    if (name) addScreenOrPopup(featureId, name, kind);
+  };
+
+  const handleQuickAddAlternative = (screenId: string) => {
+    const name = window.prompt(
+      'Alternative / State name (e.g. "Empty State", "Loading", "Visual Option B"):',
+      'Empty State'
+    );
+    if (!name) return;
+    const isState = /state|empty|load|error|disabled|locked|active|hover/i.test(
+      name
+    );
+    addScreenAlternative(screenId, name, isState ? 'state' : 'visual', 'current');
+  };
+
+  const renderHierarchyNode = (nodeId: string, depth: number) => {
+    if (!expanded) return null;
+    const node = expanded.nodes[nodeId];
+    if (!node) return null;
+    const ownership = expanded.instanceOwnership[nodeId];
+    const isPrefabRoot = Boolean(ownership?.isInstanceRoot);
+    const isPrefabInnerChild = Boolean(ownership && !ownership.isInstanceRoot);
+    const isSelected = selectedNodeIds.includes(nodeId);
+    const hasChildren = node.childrenIds.length > 0;
+    const explicitCollapse = collapsedNodes[nodeId];
+    const isCollapsed =
+      explicitCollapse !== undefined
+        ? explicitCollapse
+        : isLargeHierarchy && depth >= 2;
+    const isRoot = nodeId === editableRootId;
+
+    return (
+      <div key={nodeId}>
+        <div
+          draggable={!isRoot && !isPrefabInnerChild}
+          onDragStart={(e) => {
+            setDraggedNodeId(nodeId);
+            e.dataTransfer.setData('text/plain', nodeId);
+          }}
+          onDragOver={(e) => {
+            if (!isPrefabInnerChild) e.preventDefault();
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (isPrefabInnerChild) return;
+
+            const assetRaw = e.dataTransfer.getData(
+              'application/x-uistudio-asset'
+            );
+            if (assetRaw) {
+              const parsed = JSON.parse(assetRaw) as {
+                kind: 'sprite' | 'prefab' | 'widget';
+                id: string;
+              };
+              if (parsed.kind === 'sprite')
+                dropSpriteAsNode(parsed.id, { x: 0, y: 0 }, nodeId);
+              if (parsed.kind === 'prefab')
+                instantiatePrefab(parsed.id, { x: 0, y: 0 }, nodeId);
+              return;
+            }
+
+            if (draggedNodeId && draggedNodeId !== nodeId) {
+              reparentNode(draggedNodeId, nodeId);
+            }
+            setDraggedNodeId(null);
+          }}
+          onClick={() => selectNodes([nodeId])}
+          className={`group flex items-center gap-1 pr-2 py-1 text-xs cursor-pointer rounded mx-1 ${
+            isSelected
+              ? isPrefabRoot || isPrefabInnerChild
+                ? 'bg-purple-600/30 text-purple-100'
+                : 'bg-blue-600/30 text-blue-100'
+              : 'hover:bg-zinc-800/80 text-zinc-300'
+          }`}
+          style={{ paddingLeft: `${8 + depth * 14}px` }}
+        >
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setCollapsedNodes((prev) => ({
+                ...prev,
+                [nodeId]: !isCollapsed,
+              }));
+            }}
+            className="w-4 h-4 flex items-center justify-center text-zinc-500 hover:text-zinc-200 cursor-pointer"
+          >
+            {hasChildren ? (
+              isCollapsed ? (
+                <ChevronRight className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )
+            ) : null}
+          </button>
+
+          {isPrefabRoot ? (
+            <Box className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+          ) : isPrefabInnerChild ? (
+            <Box className="w-3 h-3 text-purple-400/60 shrink-0" />
+          ) : (
+            <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+          )}
+
+          <span
+            className={`flex-1 truncate ${
+              !node.active ? 'opacity-40 line-through' : ''
+            } ${isPrefabRoot ? 'text-purple-300 font-medium' : ''}`}
+          >
+            {node.name}
+          </span>
+
+          <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5">
+            {!isRoot && !isPrefabInnerChild && !isPrefabRoot && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  groupNodeAsPrefab(nodeId);
+                }}
+                title="Group as Reusable Template"
+                className="p-0.5 hover:text-purple-300 cursor-pointer"
+              >
+                <Package className="w-3 h-3" />
+              </button>
+            )}
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                updateNodeMeta(nodeId, { active: !node.active });
+              }}
+              title="Toggle Active"
+              className="p-0.5 hover:text-white cursor-pointer"
+            >
+              {node.active ? (
+                <Eye className="w-3 h-3" />
+              ) : (
+                <EyeOff className="w-3 h-3 text-zinc-500" />
+              )}
+            </button>
+            {!isPrefabInnerChild && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateNodeMeta(nodeId, { locked: !node.locked });
+                }}
+                title="Toggle Lock"
+                className="p-0.5 hover:text-white cursor-pointer"
+              >
+                {node.locked ? (
+                  <Lock className="w-3 h-3 text-amber-400" />
+                ) : (
+                  <Unlock className="w-3 h-3 text-zinc-500" />
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {hasChildren &&
+          !isCollapsed &&
+          node.childrenIds.map((cid) => renderHierarchyNode(cid, depth + 1))}
+      </div>
+    );
+  };
+
+  const allTemplates = useMemo(() => {
+    const projectList = Object.values(project.prefabs).map((p) => ({
+      id: p.id,
+      name: p.name,
+      category: p.category,
+      source: p.source,
+      unityAssetPath: p.unityAssetPath,
+      nodeCount: Object.keys(p.nodes).length,
+      loadedPrefab: p as PrefabAsset | null,
+      unitySummary: null as UnityPrefabSummary | null,
+    }));
+    const seen = new Set(projectList.map((p) => p.id));
+    for (const up of unityCatalogPrefabs) {
+      if (seen.has(up.id)) continue;
+      seen.add(up.id);
+      projectList.push({
+        id: up.id,
+        name: up.name,
+        category: up.category,
+        source: up.source,
+        unityAssetPath: up.unityAssetPath,
+        nodeCount: up.nodeCount,
+        loadedPrefab: null,
+        unitySummary: up,
+      });
+    }
+    return projectList;
+  }, [project.prefabs, unityCatalogPrefabs]);
+
+  const q = assetSearch.trim().toLowerCase();
+  const filteredPrefabs = useMemo(
+    () =>
+      allTemplates.filter(
+        (p) =>
+          !q ||
+          p.name.toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q) ||
+          (p.unityAssetPath?.toLowerCase().includes(q) ?? false)
+      ),
+    [allTemplates, q]
+  );
+  const filteredSprites = useMemo(
+    () =>
+      Object.values(project.assets.sprites).filter(
+        (s) =>
+          !q ||
+          s.name.toLowerCase().includes(q) ||
+          (s.unityAssetPath?.toLowerCase().includes(q) ?? false) ||
+          s.path.toLowerCase().includes(q)
+      ),
+    [project.assets.sprites, q]
+  );
+  const filteredFonts = useMemo(
+    () =>
+      Object.values(project.assets.fonts).filter(
+        (f) =>
+          !q ||
+          f.name.toLowerCase().includes(q) ||
+          (f.unityAssetPath?.toLowerCase().includes(q) ?? false) ||
+          f.path.toLowerCase().includes(q)
+      ),
+    [project.assets.fonts, q]
+  );
+
+  const allAtlases = useMemo(
+    () =>
+      Object.values(project.assets.spriteAtlases ?? {}).sort((a, b) =>
+        a.name.localeCompare(b.name)
+      ),
+    [project.assets.spriteAtlases]
+  );
+
+  const filteredAtlases = useMemo(() => {
+    return allAtlases
+      .map((atlas) => {
+        const resolvedSprites = atlas.spriteIds
+          .map((sid) => project.assets.sprites[sid])
+          .filter((sp): sp is SpriteAsset => Boolean(sp));
+        if (!q) {
+          return { atlas, sprites: resolvedSprites };
+        }
+        const atlasMatches =
+          atlas.name.toLowerCase().includes(q) ||
+          (atlas.unityAssetPath?.toLowerCase().includes(q) ?? false) ||
+          atlas.path.toLowerCase().includes(q);
+        if (atlasMatches) {
+          return { atlas, sprites: resolvedSprites };
+        }
+        const matchingSprites = resolvedSprites.filter((sp) =>
+          sp.name.toLowerCase().includes(q)
+        );
+        if (matchingSprites.length > 0) {
+          return { atlas, sprites: matchingSprites };
+        }
+        return null;
+      })
+      .filter(
+        (entry): entry is { atlas: SpriteAtlasAsset; sprites: SpriteAsset[] } =>
+          entry !== null
+      );
+  }, [allAtlases, project.assets.sprites, q]);
+
+  const atlasFolderTree = useMemo(() => {
+    if (!groupAssetsByFolder) return [];
+    return buildAssetFolderTree(filteredAtlases, (entry) =>
+      extractFolderSegments(
+        entry.atlas.unityAssetPath,
+        entry.atlas.path,
+        'Local Atlases'
+      )
+    );
+  }, [filteredAtlases, groupAssetsByFolder]);
+
+  const templateFolderTree = useMemo(() => {
+    if (!groupAssetsByFolder) return [];
+    return buildAssetFolderTree(filteredPrefabs, (item) =>
+      item.unityAssetPath
+        ? extractFolderSegments(item.unityAssetPath, undefined, 'Unity Prefabs')
+        : item.category && item.category !== 'Local'
+          ? ['Local Templates', item.category]
+          : ['Local Templates']
+    );
+  }, [filteredPrefabs, groupAssetsByFolder]);
+
+  const spriteFolderTree = useMemo(() => {
+    if (!groupAssetsByFolder) return [];
+    return buildAssetFolderTree(filteredSprites, (sp) =>
+      extractFolderSegments(sp.unityAssetPath, sp.path, 'Local Images')
+    );
+  }, [filteredSprites, groupAssetsByFolder]);
+
+  const fontFolderTree = useMemo(() => {
+    if (!groupAssetsByFolder) return [];
+    return buildAssetFolderTree(filteredFonts, (f) =>
+      extractFolderSegments(f.unityAssetPath, f.path, 'Local Fonts')
+    );
+  }, [filteredFonts, groupAssetsByFolder]);
+
+  const favoriteKeySet = useMemo(
+    () => new Set(project.assets.favorites ?? []),
+    [project.assets.favorites]
+  );
+
+  const isFavoriteAsset = (kind: AssetFavoriteKind, id: string) =>
+    favoriteKeySet.has(makeAssetFavoriteKey(kind, id));
+
+  const allAtlasesResolved = useMemo(
+    () =>
+      allAtlases.map((atlas) => ({
+        atlas,
+        sprites: atlas.spriteIds
+          .map((sid) => project.assets.sprites[sid])
+          .filter((sp): sp is SpriteAsset => Boolean(sp)),
+      })),
+    [allAtlases, project.assets.sprites]
+  );
+
+  const totalFavoriteCount = useMemo(() => {
+    let count = 0;
+    for (const t of allTemplates) {
+      if (favoriteKeySet.has(makeAssetFavoriteKey('template', t.id))) count++;
+    }
+    for (const sid of Object.keys(project.assets.sprites)) {
+      if (favoriteKeySet.has(makeAssetFavoriteKey('sprite', sid))) count++;
+    }
+    for (const a of allAtlases) {
+      if (favoriteKeySet.has(makeAssetFavoriteKey('atlas', a.id))) count++;
+    }
+    for (const fid of Object.keys(project.assets.fonts)) {
+      if (favoriteKeySet.has(makeAssetFavoriteKey('font', fid))) count++;
+    }
+    return count;
+  }, [allTemplates, project.assets.sprites, allAtlases, project.assets.fonts, favoriteKeySet]);
+
+  const favoriteTemplates = useMemo(
+    () =>
+      filteredPrefabs.filter((t) =>
+        favoriteKeySet.has(makeAssetFavoriteKey('template', t.id))
+      ),
+    [filteredPrefabs, favoriteKeySet]
+  );
+
+  const favoriteSprites = useMemo(
+    () =>
+      filteredSprites.filter((sp) =>
+        favoriteKeySet.has(makeAssetFavoriteKey('sprite', sp.id))
+      ),
+    [filteredSprites, favoriteKeySet]
+  );
+
+  const favoriteAtlases = useMemo(
+    () =>
+      allAtlasesResolved.filter(({ atlas, sprites }) => {
+        if (!favoriteKeySet.has(makeAssetFavoriteKey('atlas', atlas.id))) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          atlas.name.toLowerCase().includes(q) ||
+          (atlas.unityAssetPath?.toLowerCase().includes(q) ?? false) ||
+          atlas.path.toLowerCase().includes(q) ||
+          sprites.some((sp) => sp.name.toLowerCase().includes(q))
+        );
+      }),
+    [allAtlasesResolved, favoriteKeySet, q]
+  );
+
+  const favoriteFonts = useMemo(
+    () =>
+      filteredFonts.filter((f) =>
+        favoriteKeySet.has(makeAssetFavoriteKey('font', f.id))
+      ),
+    [filteredFonts, favoriteKeySet]
+  );
+
+  const activeFolderTreeIds = useMemo(() => {
+    if (!groupAssetsByFolder || assetSubTab === 'favorites') return [];
+    if (assetSubTab === 'prefabs') return collectAllFolderIds(templateFolderTree);
+    if (assetSubTab === 'sprites') return collectAllFolderIds(spriteFolderTree);
+    if (assetSubTab === 'atlases') return collectAllFolderIds(atlasFolderTree);
+    return collectAllFolderIds(fontFolderTree);
+  }, [
+    groupAssetsByFolder,
+    assetSubTab,
+    templateFolderTree,
+    spriteFolderTree,
+    atlasFolderTree,
+    fontFolderTree,
+  ]);
+
+  const isAssetFolderOpen = (folderKey: string) =>
+    q.length > 0 ? true : Boolean(expandedAssetFolders[folderKey]);
+
+  const toggleAssetFolder = (folderKey: string) => {
+    setExpandedAssetFolders((prev) => ({
+      ...prev,
+      [folderKey]: !prev[folderKey],
+    }));
+  };
+
+  const expandAllActiveFolders = () => {
+    const next: Record<string, boolean> = { ...expandedAssetFolders };
+    for (const id of activeFolderTreeIds) {
+      next[`${assetSubTab}:${id}`] = true;
+    }
+    setExpandedAssetFolders(next);
+  };
+
+  const collapseAllActiveFolders = () => {
+    const next: Record<string, boolean> = { ...expandedAssetFolders };
+    for (const id of activeFolderTreeIds) {
+      next[`${assetSubTab}:${id}`] = false;
+    }
+    setExpandedAssetFolders(next);
+  };
+
+  const renderTemplateCard = (item: (typeof allTemplates)[number]) => {
+    const isFav = isFavoriteAsset('template', item.id);
+    return (
+      <div
+        key={item.id}
+        draggable
+        onDragStart={(e) =>
+          e.dataTransfer.setData(
+            'application/x-uistudio-asset',
+            JSON.stringify({ kind: 'prefab', id: item.id })
+          )
+        }
+        onDoubleClick={() => openPrefabForEditing(item.id)}
+        className="group relative rounded-lg bg-zinc-900 border border-zinc-800 hover:border-purple-500/70 overflow-hidden cursor-grab flex flex-col"
+      >
+        {item.loadedPrefab ? (
+          <PrefabThumbnail prefab={item.loadedPrefab} width={116} height={78} />
+        ) : (
+          <LazyUnityPrefabThumbnail
+            summary={item.unitySummary!}
+            width={116}
+            height={78}
+          />
+        )}
+
+        <span
+          className={`absolute top-1 left-1 px-1 py-0.5 rounded text-[8px] font-bold uppercase ${
+            item.source === 'unity-sync'
+              ? 'bg-blue-600/85 text-white'
+              : 'bg-purple-600/85 text-white'
+          }`}
+        >
+          {item.source === 'unity-sync' ? 'Unity' : 'Template'}
+        </span>
+
+        <button
+          type="button"
+          data-testid={`fav-template-${item.id}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleFavoriteAsset('template', item.id);
+          }}
+          title={isFav ? 'Remover dos Favoritos' : 'Adicionar aos Favoritos'}
+          className={`absolute top-1 right-1 p-1 rounded bg-zinc-900/90 hover:bg-zinc-800 transition cursor-pointer z-10 ${
+            isFav
+              ? 'opacity-100 text-amber-400'
+              : 'opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-amber-300'
+          }`}
+        >
+          <Star className={`w-3 h-3 ${isFav ? 'fill-amber-400' : ''}`} />
+        </button>
+
+        <div className="absolute bottom-[38px] right-1 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              void importPrefabAsScreen(item.id);
+            }}
+            title="Import as Screen / Popup into active Feature"
+            className="p-1 rounded bg-zinc-900/90 hover:bg-emerald-600 text-zinc-200 cursor-pointer"
+          >
+            <Smartphone className="w-3 h-3" />
+          </button>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              instantiatePrefab(item.id);
+            }}
+            title="Insert into Canvas"
+            className="p-1 rounded bg-zinc-900/90 hover:bg-blue-600 text-zinc-200 cursor-pointer"
+          >
+            <Plus className="w-3 h-3" />
+          </button>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              openPrefabForEditing(item.id);
+            }}
+            title="Edit Source Template"
+            className="p-1 rounded bg-zinc-900/90 hover:bg-purple-600 text-zinc-200 cursor-pointer"
+          >
+            <Pencil className="w-3 h-3" />
+          </button>
+          {item.loadedPrefab && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                if (window.confirm(`Delete Template "${item.name}"?`)) {
+                  deletePrefab(item.id);
+                }
+              }}
+              title="Delete Template"
+              className="p-1 rounded bg-zinc-900/90 hover:bg-red-600 text-zinc-200 cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+
+        <div className="px-2 py-1.5 bg-zinc-900/95 border-t border-zinc-800/80">
+          <div
+            className="text-[11px] font-medium text-zinc-100 truncate"
+            title={item.name}
+          >
+            {item.name}
+          </div>
+          <div className="text-[9px] text-zinc-500 truncate">
+            {item.nodeCount} objs · {item.category}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderSpriteCard = (sp: SpriteAsset, atlasId?: string) => {
+    const is9Slice =
+      sp.border.left > 0 ||
+      sp.border.right > 0 ||
+      sp.border.top > 0 ||
+      sp.border.bottom > 0;
+    const isFav = isFavoriteAsset('sprite', sp.id);
+    return (
+      <div
+        key={atlasId ? `${atlasId}_${sp.id}` : sp.id}
+        draggable
+        onDragStart={(e) =>
+          e.dataTransfer.setData(
+            'application/x-uistudio-asset',
+            JSON.stringify({
+              kind: 'sprite',
+              id: sp.id,
+              ...(atlasId ? { atlasId } : {}),
+            })
+          )
+        }
+        onDoubleClick={() => dropSpriteAsNode(sp.id, { x: 0, y: 0 }, undefined, atlasId ?? null)}
+        className="group relative rounded-lg bg-zinc-900 border border-zinc-800 hover:border-blue-500/60 overflow-hidden cursor-grab flex flex-col"
+      >
+        <div className="h-20 w-full checkerboard-bg flex items-center justify-center p-2 overflow-hidden">
+          <SpritePreviewImage
+            url={sp.url}
+            alt={sp.name}
+            spriteRect={sp.spriteRect}
+          />
+        </div>
+        {is9Slice && (
+          <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-emerald-600/90 text-[9px] font-bold text-white">
+            9-Slice
+          </span>
+        )}
+        <div className="absolute top-1 right-1 flex items-center gap-0.5">
+          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+            {atlasId && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  applySpriteToSelectedOrCreate(sp.id, atlasId);
+                }}
+                title="Use on selected Image (or add to Canvas)"
+                className="px-1.5 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-[9px] font-semibold text-white cursor-pointer"
+              >
+                Use
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setNineSliceSpriteId(sp.id);
+              }}
+              title="Edit 9-Slice Borders"
+              className="p-1 rounded bg-zinc-900/90 hover:bg-blue-600 text-zinc-200 cursor-pointer"
+            >
+              <Scissors className="w-3 h-3" />
+            </button>
+          </div>
+          <button
+            type="button"
+            data-testid={`fav-sprite-${sp.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleFavoriteAsset('sprite', sp.id);
+            }}
+            title={isFav ? 'Remover dos Favoritos' : 'Adicionar aos Favoritos'}
+            className={`p-1 rounded bg-zinc-900/90 hover:bg-zinc-800 transition cursor-pointer ${
+              isFav
+                ? 'opacity-100 text-amber-400'
+                : 'opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-amber-300'
+            }`}
+          >
+            <Star className={`w-3 h-3 ${isFav ? 'fill-amber-400' : ''}`} />
+          </button>
+        </div>
+        <div className="px-1.5 py-1 bg-zinc-900/95 border-t border-zinc-800/80">
+          <div className="text-[11px] text-zinc-200 truncate" title={sp.name}>
+            {sp.name}
+          </div>
+          <div className="text-[9px] text-zinc-500">
+            {sp.width}×{sp.height} ·{' '}
+            {sp.source === 'unity-sync' ? 'Unity' : 'Local'}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderAtlasCard = (entry: {
+    atlas: SpriteAtlasAsset;
+    sprites: SpriteAsset[];
+  }) => {
+    const { atlas, sprites } = entry;
+    const isExpanded = q.length > 0 ? true : Boolean(expandedAtlasIds[atlas.id]);
+    const previewSprites = sprites.slice(0, 4);
+    const isPsdAtlas =
+      atlas.id.startsWith('unity_psd_') ||
+      /\.ps[db]$/i.test(atlas.unityAssetPath ?? atlas.path ?? '');
+    const isFav = isFavoriteAsset('atlas', atlas.id);
+
+    return (
+      <div
+        key={atlas.id}
+        data-testid={`sprite-atlas-card-${atlas.name}`}
+        className="rounded-lg bg-zinc-900/90 border border-zinc-800 overflow-hidden"
+      >
+        <div
+          onClick={() =>
+            setExpandedAtlasIds((prev) => ({
+              ...prev,
+              [atlas.id]: !prev[atlas.id],
+            }))
+          }
+          className="w-full flex items-center justify-between gap-2 px-2 py-2 hover:bg-zinc-800/70 cursor-pointer transition-colors"
+          title={atlas.unityAssetPath ?? atlas.path}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {isExpanded ? (
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+            )}
+            <Layers
+              className={`w-3.5 h-3.5 shrink-0 ${
+                isPsdAtlas ? 'text-sky-400' : 'text-cyan-400'
+              }`}
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-zinc-100 truncate">
+                {atlas.name}
+              </div>
+              <div className="text-[9px] text-zinc-500 flex items-center gap-1.5">
+                <span>
+                  {sprites.length} {isPsdAtlas ? 'layers' : 'sprites'}
+                </span>
+                <span>·</span>
+                <span
+                  className={`uppercase ${
+                    isPsdAtlas ? 'text-sky-300 font-semibold' : ''
+                  }`}
+                >
+                  {isPsdAtlas
+                    ? 'PSD'
+                    : atlas.isVariant
+                      ? 'Variant'
+                      : atlas.source === 'unity-sync'
+                        ? 'Unity'
+                        : 'Local'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {!isExpanded && previewSprites.length > 0 && (
+              <div className="flex items-center -space-x-1">
+                {previewSprites.map((sp) => (
+                  <div
+                    key={sp.id}
+                    className="w-5 h-5 rounded border border-zinc-700 bg-zinc-950 overflow-hidden flex items-center justify-center"
+                  >
+                    {sp.url &&
+                      (sp.spriteRect ? (
+                        <svg
+                          viewBox={`0 0 ${sp.spriteRect.width} ${sp.spriteRect.height}`}
+                          preserveAspectRatio="xMidYMid meet"
+                          className="w-full h-full pointer-events-none"
+                        >
+                          <svg
+                            x={0}
+                            y={0}
+                            width={sp.spriteRect.width}
+                            height={sp.spriteRect.height}
+                            overflow="hidden"
+                          >
+                            <image
+                              href={sp.url}
+                              x={-sp.spriteRect.x}
+                              y={-sp.spriteRect.y}
+                              width={sp.spriteRect.textureWidth}
+                              height={sp.spriteRect.textureHeight}
+                              preserveAspectRatio="none"
+                            />
+                          </svg>
+                        </svg>
+                      ) : (
+                        <img
+                          src={sp.url}
+                          alt={sp.name}
+                          loading="lazy"
+                          className="w-full h-full object-contain"
+                        />
+                      ))}
+                  </div>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              data-testid={`fav-atlas-${atlas.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleFavoriteAsset('atlas', atlas.id);
+              }}
+              title={isFav ? 'Remover dos Favoritos' : 'Adicionar aos Favoritos'}
+              className={`p-1 rounded hover:bg-zinc-700 cursor-pointer transition ${
+                isFav
+                  ? 'text-amber-400'
+                  : 'text-zinc-500 hover:text-amber-300'
+              }`}
+            >
+              <Star className={`w-3 h-3 ${isFav ? 'fill-amber-400' : ''}`} />
+            </button>
+            {atlas.source === 'local' && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (window.confirm(`Delete SpriteAtlas "${atlas.name}"?`)) {
+                    deleteSpriteAtlas(atlas.id);
+                  }
+                }}
+                title="Delete Local Atlas"
+                className="p-1 rounded hover:bg-zinc-700 text-zinc-500 hover:text-red-400 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {isExpanded && (
+          <div className="p-2 border-t border-zinc-800/80 bg-zinc-950/40">
+            {sprites.length > 0 ? (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(94px,1fr))] gap-1.5">
+                {sprites.map((sp) => renderSpriteCard(sp, atlas.id))}
+              </div>
+            ) : (
+              <div className="text-[10px] text-zinc-500 py-2 text-center">
+                No sprites indexed in this atlas yet. Run Unity Sync to populate
+                its packed sprites.
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderFontCard = (f: FontAsset) => {
+    const isFav = isFavoriteAsset('font', f.id);
+    return (
+      <div
+        key={f.id}
+        className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-1"
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-xs font-medium text-zinc-100 flex items-center gap-1.5 truncate">
+            <Type className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+            <span className="truncate">{f.name}</span>
+          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400">
+              {f.format}
+            </span>
+            <button
+              type="button"
+              data-testid={`fav-font-${f.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleFavoriteAsset('font', f.id);
+              }}
+              title={isFav ? 'Remover dos Favoritos' : 'Adicionar aos Favoritos'}
+              className={`p-1 rounded hover:bg-zinc-800 cursor-pointer transition ${
+                isFav
+                  ? 'text-amber-400'
+                  : 'text-zinc-500 hover:text-amber-300'
+              }`}
+            >
+              <Star className={`w-3 h-3 ${isFav ? 'fill-amber-400' : ''}`} />
+            </button>
+          </div>
+        </div>
+        <div
+          className="text-sm text-zinc-300 truncate"
+          style={{ fontFamily: `"${f.familyName}", sans-serif` }}
+        >
+          The quick brown monster 0123
+        </div>
+      </div>
+    );
+  };
+
+  const renderAssetFolderNodes = <T,>(
+    nodes: AssetFolderNode<T>[],
+    subTabKey: string,
+    depth: number,
+    renderItems: (items: T[]) => React.ReactNode
+  ): React.ReactNode =>
+    nodes.map((folder) => {
+      const folderKey = `${subTabKey}:${folder.id}`;
+      const isOpen = isAssetFolderOpen(folderKey);
+      return (
+        <div key={folderKey} className="space-y-1">
+          <button
+            type="button"
+            onClick={() => toggleAssetFolder(folderKey)}
+            style={{ paddingLeft: `${depth * 12 + 6}px` }}
+            title={folder.fullPath}
+            className="w-full flex items-center justify-between gap-1.5 pr-2 py-1.5 rounded-md bg-zinc-900/70 hover:bg-zinc-800/90 border border-zinc-800/80 text-left cursor-pointer transition"
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              {isOpen ? (
+                <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+              ) : (
+                <ChevronRight className="w-3 h-3 text-zinc-400 shrink-0" />
+              )}
+              {isOpen ? (
+                <FolderOpen className="w-3.5 h-3.5 text-amber-400/90 shrink-0" />
+              ) : (
+                <Folder className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
+              )}
+              <span className="text-[11px] font-medium text-zinc-200 truncate">
+                {folder.name}
+              </span>
+            </div>
+            <span className="text-[9px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-mono shrink-0">
+              {folder.totalCount}
+            </span>
+          </button>
+
+          {isOpen && (
+            <div
+              className="space-y-1.5"
+              style={{ paddingLeft: `${depth > 0 ? 8 : 4}px` }}
+            >
+              {folder.subfolders.length > 0 &&
+                renderAssetFolderNodes(
+                  folder.subfolders,
+                  subTabKey,
+                  depth + 1,
+                  renderItems
+                )}
+              {folder.items.length > 0 && renderItems(folder.items)}
+            </div>
+          )}
+        </div>
+      );
+    });
+
+  return (
+    <aside
+      style={{ width: `${leftPanelWidth}px` }}
+      className="bg-[#1c1d23] flex flex-col shrink-0 overflow-hidden"
+    >
+      {/* Tabs */}
+      <div className="grid grid-cols-3 border-b border-zinc-800 bg-[#18191e] text-[11px] font-medium shrink-0">
+        {(
+          [
+            { id: 'features', label: 'Features' },
+            { id: 'hierarchy', label: 'Hierarchy' },
+            { id: 'assets', label: 'Assets' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            onClick={() => setLeftTab(tab.id)}
+            className={`py-2.5 text-center border-b-2 transition cursor-pointer ${
+              leftTab === tab.id
+                ? 'border-blue-500 text-zinc-100 bg-[#1c1d23]'
+                : 'border-transparent text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: FEATURES -> SCREENS & POPUPS (+ ALTERNATIVES / STATES) */}
+      {leftTab === 'features' && (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex items-center justify-between px-3 py-2 border-b border-zinc-800/80 shrink-0">
+            <span className="text-[11px] font-semibold uppercase text-zinc-400">
+              Features &amp; Screens
+            </span>
+            <button
+              onClick={handleCreateFeature}
+              title="Add Feature"
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 text-[11px] font-medium cursor-pointer"
+            >
+              <FolderPlus className="w-3 h-3" />
+              Feature
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3">
+            {project.featureOrder.map((featId) => {
+              const feat = project.features[featId];
+              if (!feat) return null;
+              const isFeatCollapsed = Boolean(collapsedFeatures[feat.id]);
+              return (
+                <div
+                  key={feat.id}
+                  className="rounded-lg bg-zinc-900/60 border border-zinc-800/90 overflow-hidden"
+                >
+                  <div
+                    onClick={() =>
+                      setCollapsedFeatures((prev) => ({
+                        ...prev,
+                        [feat.id]: !prev[feat.id],
+                      }))
+                    }
+                    className={`flex items-center justify-between px-2 py-2 bg-zinc-900/90 cursor-pointer select-none hover:bg-zinc-800/70 transition ${
+                      isFeatCollapsed ? '' : 'border-b border-zinc-800/70'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="w-4 h-4 flex items-center justify-center text-zinc-400 shrink-0">
+                        {isFeatCollapsed ? (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </span>
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: feat.color }}
+                      />
+                      <span className="text-xs font-semibold text-zinc-100 truncate">
+                        {feat.name}
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 shrink-0">
+                        {feat.screenIds.length}
+                      </span>
+                    </div>
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        onClick={() => handleCreateScreen(feat.id, 'screen')}
+                        title="Add Fullscreen Screen (100% Canvas)"
+                        className="p-1 rounded hover:bg-zinc-700 text-blue-300 cursor-pointer"
+                      >
+                        <Smartphone className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleCreateScreen(feat.id, 'popup')}
+                        title="Add Overlay Popup"
+                        className="p-1 rounded hover:bg-zinc-700 text-amber-300 cursor-pointer"
+                      >
+                        <SquareStack className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => openExportModalForFeatures([feat.id])}
+                        title={`Export only "${feat.name}"`}
+                        className="p-1 rounded hover:bg-zinc-700 text-emerald-300 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+                      {project.featureOrder.length > 1 && (
+                        <button
+                          onClick={() => {
+                            if (window.confirm(`Delete feature "${feat.name}"?`)) {
+                              deleteFeature(feat.id);
+                            }
+                          }}
+                          title="Delete Feature"
+                          className="p-1 rounded hover:bg-zinc-700 text-zinc-500 hover:text-red-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {!isFeatCollapsed && (
+                  <div className="p-1.5 space-y-1">
+                    {feat.screenIds.map((sid) => {
+                      const sc = project.screens[sid];
+                      if (!sc) return null;
+                      const isActiveDefault =
+                        !editingPrefabId &&
+                        activeScreenId === sc.id &&
+                        !activeAlternativeId;
+                      const altOrder =
+                        sc.alternativeOrder ??
+                        Object.keys(sc.alternatives ?? {});
+                      const altList = altOrder
+                        .map((aid) => sc.alternatives?.[aid])
+                        .filter((a): a is NonNullable<typeof a> => Boolean(a));
+
+                      return (
+                        <div key={sc.id} className="space-y-0.5">
+                          <div
+                            onClick={() => selectScreen(sc.id, null)}
+                            className={`group flex items-center justify-between px-2 py-1.5 rounded text-xs cursor-pointer ${
+                              isActiveDefault
+                                ? 'bg-blue-600/25 text-white border border-blue-500/40'
+                                : activeScreenId === sc.id && !editingPrefabId
+                                  ? 'bg-zinc-800/90 text-zinc-100'
+                                  : 'hover:bg-zinc-800 text-zinc-300'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {sc.kind === 'screen' ? (
+                                <Smartphone className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                              ) : (
+                                <SquareStack className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                              )}
+                              <span className="truncate">{sc.name}</span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleQuickAddAlternative(sc.id);
+                                }}
+                                title="Add Visual Alternative or State"
+                                className="opacity-0 group-hover:opacity-100 px-1 py-0.5 rounded bg-zinc-700/80 hover:bg-purple-600 text-[9px] font-medium text-zinc-100 cursor-pointer"
+                              >
+                                + Alt
+                              </button>
+                              <span
+                                className={`text-[9px] px-1 rounded uppercase font-semibold ${
+                                  sc.kind === 'screen'
+                                    ? 'bg-blue-500/15 text-blue-300'
+                                    : 'bg-amber-500/15 text-amber-300'
+                                }`}
+                              >
+                                {sc.kind === 'screen' ? 'Screen' : 'Popup'}
+                              </span>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (window.confirm(`Delete "${sc.name}"?`)) {
+                                    deleteScreen(sc.id);
+                                  }
+                                }}
+                                className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-500 hover:text-red-400 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Nested Alternatives / States list */}
+                          {altList.length > 0 && (
+                            <div className="ml-4 pl-2 border-l border-zinc-800 space-y-0.5 py-0.5">
+                              {altList.map((alt) => {
+                                const isAltActive =
+                                  !editingPrefabId &&
+                                  activeScreenId === sc.id &&
+                                  activeAlternativeId === alt.id;
+                                const isState = alt.kind === 'state';
+                                return (
+                                  <div
+                                    key={alt.id}
+                                    onClick={() => selectScreen(sc.id, alt.id)}
+                                    className={`group flex items-center justify-between px-2 py-1 rounded text-[11px] cursor-pointer ${
+                                      isAltActive
+                                        ? isState
+                                          ? 'bg-cyan-600/25 text-cyan-100 border border-cyan-500/40'
+                                          : 'bg-purple-600/25 text-purple-100 border border-purple-500/40'
+                                        : 'hover:bg-zinc-800/80 text-zinc-400 hover:text-zinc-200'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      {isState ? (
+                                        <Activity className="w-3 h-3 text-cyan-400 shrink-0" />
+                                      ) : (
+                                        <Palette className="w-3 h-3 text-purple-400 shrink-0" />
+                                      )}
+                                      <span className="truncate">{alt.name}</span>
+                                    </div>
+                                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 shrink-0">
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          promoteAlternativeToDefault(
+                                            sc.id,
+                                            alt.id
+                                          );
+                                        }}
+                                        title="Promote to Default"
+                                        className="p-0.5 hover:text-amber-300 cursor-pointer"
+                                      >
+                                        <Star className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (
+                                            window.confirm(
+                                              `Delete alternative "${alt.name}"?`
+                                            )
+                                          ) {
+                                            deleteScreenAlternative(
+                                              sc.id,
+                                              alt.id
+                                            );
+                                          }
+                                        }}
+                                        title="Delete Alternative"
+                                        className="p-0.5 hover:text-red-400 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {feat.screenIds.length === 0 && (
+                      <div className="text-[11px] text-zinc-500 px-2 py-1">
+                        No screens yet. Add a Screen or Popup above.
+                      </div>
+                    )}
+                  </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: UNITY GAMEOBJECT HIERARCHY */}
+      {leftTab === 'hierarchy' && (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex items-center justify-between px-3 py-2 border-b border-zinc-800/80 shrink-0">
+            <span className="text-[11px] font-semibold uppercase text-zinc-400">
+              GameObject Tree
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => addWidgetNode('Empty')}
+                title="Add Child GameObject"
+                className="p-1 rounded hover:bg-zinc-700 text-zinc-300 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={duplicateSelectedNode}
+                title="Duplicate Selected (Ctrl+D)"
+                className="p-1 rounded hover:bg-zinc-700 text-zinc-300 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => {
+                  if (selectedNodeIds[0]) groupNodeAsPrefab(selectedNodeIds[0]);
+                }}
+                title="Group Selected as Reusable Template"
+                className="p-1 rounded hover:bg-zinc-700 text-purple-300 cursor-pointer"
+              >
+                <Package className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => deleteNodes(selectedNodeIds)}
+                title="Delete Selected (Del)"
+                className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-red-400 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="px-2 py-1.5 border-b border-zinc-800/70 shrink-0 flex items-center gap-1.5">
+            <input
+              type="text"
+              placeholder={
+                hierarchyNodeCount > 0
+                  ? `Filter ${hierarchyNodeCount} GameObjects...`
+                  : 'Filter GameObjects...'
+              }
+              value={hierarchySearch}
+              onChange={(e) => setHierarchySearch(e.target.value)}
+              className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700/80 rounded px-2 py-1 text-[11px] text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto py-1.5">
+            {hierarchySearchMatches ? (
+              hierarchySearchMatches.length > 0 ? (
+                <div className="space-y-0.5 px-1">
+                  {hierarchySearchMatches.map((nid) => {
+                    const n = expanded?.nodes[nid];
+                    if (!n) return null;
+                    const sel = selectedNodeIds.includes(nid);
+                    return (
+                      <div
+                        key={nid}
+                        onClick={() => selectNodes([nid])}
+                        className={`flex items-center justify-between px-2 py-1 rounded text-xs cursor-pointer ${
+                          sel
+                            ? 'bg-blue-600/30 text-blue-100'
+                            : 'hover:bg-zinc-800/80 text-zinc-300'
+                        }`}
+                      >
+                        <span
+                          className={`truncate ${!n.active ? 'opacity-40 line-through' : ''}`}
+                        >
+                          {n.name}
+                        </span>
+                        <span className="text-[9px] text-zinc-500 shrink-0 ml-2">
+                          {n.components.length} comp
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {hierarchySearchMatches.length >= 120 && (
+                    <div className="text-[10px] text-zinc-500 text-center py-1">
+                      Showing first 120 matches — refine search to narrow.
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="p-3 text-xs text-zinc-500">
+                  No GameObjects match &ldquo;{hierarchySearch}&rdquo;.
+                </div>
+              )
+            ) : editableRootId ? (
+              renderHierarchyNode(editableRootId, 0)
+            ) : (
+              <div className="p-3 text-xs text-zinc-500">
+                Select a Screen or Popup to inspect its Hierarchy.
+              </div>
+            )}
+          </div>
+
+          <div className="px-3 py-2 border-t border-zinc-800 text-[10px] text-zinc-500 shrink-0">
+            Drag GameObjects to reparent while keeping exact visual position.
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: ASSETS & TEMPLATES DRAWER */}
+      {leftTab === 'assets' && (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="p-2 border-b border-zinc-800 space-y-2 shrink-0">
+            <div className="flex flex-wrap gap-1 bg-zinc-900 p-1 rounded-lg text-[10px]">
+              {(
+                [
+                  {
+                    id: 'favorites',
+                    label: `Favoritos (${totalFavoriteCount})`,
+                    isFavorites: true,
+                  },
+                  {
+                    id: 'prefabs',
+                    label: `Templates (${allTemplates.length})`,
+                    isFavorites: false,
+                  },
+                  {
+                    id: 'sprites',
+                    label: `Images (${Object.keys(project.assets.sprites).length})`,
+                    isFavorites: false,
+                  },
+                  {
+                    id: 'atlases',
+                    label: `Atlases (${allAtlases.length})`,
+                    isFavorites: false,
+                  },
+                  {
+                    id: 'fonts',
+                    label: `Fonts (${Object.keys(project.assets.fonts).length})`,
+                    isFavorites: false,
+                  },
+                ] as const
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  data-testid={`asset-subtab-${sub.id}`}
+                  onClick={() => setAssetSubTab(sub.id)}
+                  className={`flex-1 min-w-[68px] py-1 px-1.5 rounded font-medium cursor-pointer truncate flex items-center justify-center gap-1 transition ${
+                    assetSubTab === sub.id
+                      ? 'bg-zinc-700 text-white'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {sub.isFavorites && (
+                    <Star
+                      className={`w-3 h-3 shrink-0 ${
+                        totalFavoriteCount > 0 || assetSubTab === 'favorites'
+                          ? 'text-amber-400 fill-amber-400'
+                          : 'text-zinc-400'
+                      }`}
+                    />
+                  )}
+                  <span className="truncate">{sub.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                placeholder={`Search ${
+                  assetSubTab === 'prefabs'
+                    ? 'templates'
+                    : assetSubTab === 'favorites'
+                      ? 'favoritos'
+                      : assetSubTab
+                }...`}
+                value={assetSearch}
+                onChange={(e) => setAssetSearch(e.target.value)}
+                className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700/80 rounded px-2.5 py-1 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-blue-500"
+              />
+              {assetSubTab !== 'favorites' && (
+                <button
+                  type="button"
+                  onClick={toggleGroupAssetsByFolder}
+                  title={
+                    groupAssetsByFolder
+                      ? 'Folder View ON — click to switch to Flat Grid'
+                      : 'Flat Grid — click to group assets into Folders'
+                  }
+                  className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium cursor-pointer shrink-0 transition ${
+                    groupAssetsByFolder
+                      ? 'bg-blue-600/25 border-blue-500/60 text-blue-200'
+                      : 'bg-zinc-900 border-zinc-700/80 text-zinc-400 hover:text-zinc-200 hover:border-zinc-600'
+                  }`}
+                >
+                  {groupAssetsByFolder ? (
+                    <FolderTree className="w-3.5 h-3.5" />
+                  ) : (
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                  )}
+                  <span>Folders</span>
+                </button>
+              )}
+            </div>
+
+            {groupAssetsByFolder && activeFolderTreeIds.length > 0 && (
+              <div className="flex items-center justify-between text-[10px] text-zinc-400 px-0.5">
+                <span>{activeFolderTreeIds.length} folders</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={expandAllActiveFolders}
+                    className="hover:text-zinc-200 underline cursor-pointer"
+                  >
+                    Expand all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={collapseAllActiveFolders}
+                    className="hover:text-zinc-200 underline cursor-pointer"
+                  >
+                    Collapse all
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* FAVORITOS — ALL FAVORITED ASSETS */}
+          {assetSubTab === 'favorites' && (
+            <div
+              data-testid="asset-favorites-panel"
+              className="flex-1 min-h-0 overflow-y-auto p-2 space-y-4"
+            >
+              {favoriteTemplates.length === 0 &&
+              favoriteSprites.length === 0 &&
+              favoriteAtlases.length === 0 &&
+              favoriteFonts.length === 0 ? (
+                <div className="flex flex-col items-center justify-center text-center py-8 px-4 space-y-2">
+                  <Star className="w-7 h-7 text-amber-400/50" />
+                  <div className="text-xs font-medium text-zinc-300">
+                    {totalFavoriteCount === 0
+                      ? 'Nenhum asset favorito ainda'
+                      : 'Nenhum favorito encontrado na busca'}
+                  </div>
+                  <p className="text-[11px] text-zinc-500 leading-relaxed">
+                    {totalFavoriteCount === 0
+                      ? 'Clique no ícone de estrela em qualquer Template, Image, Atlas/PSD ou Font para fixá-lo aqui.'
+                      : `Nenhum asset favorito corresponde a "${assetSearch}".`}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {favoriteTemplates.length > 0 && (
+                    <section className="space-y-1.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400 px-0.5 flex items-center justify-between">
+                        <span>Templates</span>
+                        <span className="text-zinc-500 font-mono">
+                          {favoriteTemplates.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2">
+                        {favoriteTemplates.map(renderTemplateCard)}
+                      </div>
+                    </section>
+                  )}
+
+                  {favoriteSprites.length > 0 && (
+                    <section className="space-y-1.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400 px-0.5 flex items-center justify-between">
+                        <span>Images</span>
+                        <span className="text-zinc-500 font-mono">
+                          {favoriteSprites.length}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(102px,1fr))] gap-2">
+                        {favoriteSprites.map((sp) => renderSpriteCard(sp))}
+                      </div>
+                    </section>
+                  )}
+
+                  {favoriteAtlases.length > 0 && (
+                    <section className="space-y-1.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400 px-0.5 flex items-center justify-between">
+                        <span>Atlases &amp; PSDs</span>
+                        <span className="text-zinc-500 font-mono">
+                          {favoriteAtlases.length}
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {favoriteAtlases.map(renderAtlasCard)}
+                      </div>
+                    </section>
+                  )}
+
+                  {favoriteFonts.length > 0 && (
+                    <section className="space-y-1.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400 px-0.5 flex items-center justify-between">
+                        <span>Fonts</span>
+                        <span className="text-zinc-500 font-mono">
+                          {favoriteFonts.length}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {favoriteFonts.map(renderFontCard)}
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* TEMPLATES VISUAL GALLERY */}
+          {assetSubTab === 'prefabs' && (
+            <div className="flex-1 min-h-0 overflow-y-auto p-2">
+              <div className="text-[10px] text-zinc-400 px-0.5 mb-2">
+                Drag any Template onto the Canvas to instantiate, or double-click to edit source.
+              </div>
+              {groupAssetsByFolder ? (
+                <div className="space-y-1.5">
+                  {renderAssetFolderNodes(
+                    templateFolderTree,
+                    'prefabs',
+                    0,
+                    (items) => (
+                      <div className="grid grid-cols-[repeat(auto-fill,minmax(108px,1fr))] gap-2 pt-1 pb-1">
+                        {items.map(renderTemplateCard)}
+                      </div>
+                    )
+                  )}
+                  {filteredPrefabs.length === 0 && (
+                    <div className="text-xs text-zinc-500 p-3 text-center">
+                      No templates match your search.
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2">
+                  {filteredPrefabs
+                    .slice(0, visibleTemplateLimit)
+                    .map(renderTemplateCard)}
+                  {filteredPrefabs.length > visibleTemplateLimit && (
+                    <button
+                      onClick={() => setVisibleTemplateLimit((n) => n + 48)}
+                      className="col-span-full py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 font-medium cursor-pointer"
+                    >
+                      Show more ({filteredPrefabs.length - visibleTemplateLimit}{' '}
+                      remaining)
+                    </button>
+                  )}
+                  {filteredPrefabs.length === 0 && (
+                    <div className="col-span-full text-xs text-zinc-500 p-3 text-center">
+                      No templates yet. Select any element in Hierarchy and click
+                      the Template icon, or Sync from Unity.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* SPRITES VISUAL GALLERY */}
+          {assetSubTab === 'sprites' && (
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="p-2 border-b border-zinc-800/70 shrink-0">
+                <input
+                  ref={spriteInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  multiple
+                  className="hidden"
+                  onChange={async (e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    for (const f of files) await uploadLocalSprite(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  onClick={() => spriteInputRef.current?.click()}
+                  className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-dashed border-zinc-600 text-xs text-zinc-200 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-blue-400" />
+                  Upload PNG / JPG / WebP
+                </button>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-2">
+                {groupAssetsByFolder ? (
+                  <div className="space-y-1.5">
+                    {renderAssetFolderNodes(
+                      spriteFolderTree,
+                      'sprites',
+                      0,
+                      (items) => (
+                        <div className="grid grid-cols-[repeat(auto-fill,minmax(98px,1fr))] gap-2 pt-1 pb-1">
+                          {items.map((sp) => renderSpriteCard(sp))}
+                        </div>
+                      )
+                    )}
+                    {filteredSprites.length === 0 && (
+                      <div className="text-xs text-zinc-500 p-4 text-center">
+                        No images match your search.
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(102px,1fr))] gap-2">
+                    {filteredSprites
+                      .slice(0, visibleSpriteLimit)
+                      .map((sp) => renderSpriteCard(sp))}
+                    {filteredSprites.length > visibleSpriteLimit && (
+                      <button
+                        onClick={() => setVisibleSpriteLimit((n) => n + 60)}
+                        className="col-span-full py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 font-medium cursor-pointer"
+                      >
+                        Show more ({filteredSprites.length - visibleSpriteLimit}{' '}
+                        remaining)
+                      </button>
+                    )}
+                    {filteredSprites.length === 0 && (
+                      <div className="col-span-full text-xs text-zinc-500 p-4 text-center">
+                        Upload images above or click <strong>Unity Sync</strong>{' '}
+                        to import sprites &amp; 9-slice borders directly from
+                        Unity.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* SPRITE ATLASES BROWSER */}
+          {assetSubTab === 'atlases' && (
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="p-2 border-b border-zinc-800/70 shrink-0 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = window.prompt(
+                      'New SpriteAtlas name:',
+                      `UIAtlas_${allAtlases.length + 1}`
+                    );
+                    if (!name?.trim()) return;
+                    const id = createLocalSpriteAtlas(
+                      name.trim(),
+                      Object.keys(project.assets.sprites).slice(0, 12)
+                    );
+                    if (id) {
+                      setExpandedAtlasIds((prev) => ({ ...prev, [id]: true }));
+                    }
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-dashed border-zinc-600 text-xs text-zinc-200 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-cyan-400" />
+                  New Local SpriteAtlas
+                </button>
+                <div className="text-[10px] text-zinc-400 px-0.5">
+                  Expand an atlas to drag, double-click, or click{' '}
+                  <strong>Use</strong> to pick a sprite from it.
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
+                {groupAssetsByFolder ? (
+                  <>
+                    {renderAssetFolderNodes(
+                      atlasFolderTree,
+                      'atlases',
+                      0,
+                      (items) => (
+                        <div className="space-y-1.5 pt-1 pb-1">
+                          {items.map(renderAtlasCard)}
+                        </div>
+                      )
+                    )}
+                    {filteredAtlases.length === 0 && (
+                      <div className="text-xs text-zinc-500 p-4 text-center">
+                        No SpriteAtlases match your search.
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {filteredAtlases.map(renderAtlasCard)}
+                    {filteredAtlases.length === 0 && (
+                      <div className="text-xs text-zinc-500 p-4 text-center">
+                        No SpriteAtlases yet. Run <strong>Unity Sync</strong> to
+                        import `.spriteatlas` assets from your Unity project, or
+                        create a local atlas above.
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* FONTS LIST */}
+          {assetSubTab === 'fonts' && (
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="p-2 border-b border-zinc-800/70 shrink-0">
+                <input
+                  ref={fontInputRef}
+                  type="file"
+                  accept=".ttf,.otf,.woff2"
+                  multiple
+                  className="hidden"
+                  onChange={async (e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    for (const f of files) await uploadLocalFont(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  onClick={() => fontInputRef.current?.click()}
+                  className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-dashed border-zinc-600 text-xs text-zinc-200 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 text-purple-400" />
+                  Import Font (.TTF / .OTF)
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
+                {groupAssetsByFolder ? (
+                  <>
+                    {renderAssetFolderNodes(
+                      fontFolderTree,
+                      'fonts',
+                      0,
+                      (items) => (
+                        <div className="space-y-1.5 pt-1 pb-1">
+                          {items.map(renderFontCard)}
+                        </div>
+                      )
+                    )}
+                    {filteredFonts.length === 0 && (
+                      <div className="text-xs text-zinc-500 p-4 text-center">
+                        No fonts match your search.
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {filteredFonts.map(renderFontCard)}
+                    {filteredFonts.length === 0 && (
+                      <div className="text-xs text-zinc-500 p-4 text-center">
+                        Import `.ttf` or `.otf` fonts or sync them from Unity.
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+};
