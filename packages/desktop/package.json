@@ -10,9 +10,9 @@
     "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=cjs --external:electron --outfile=dist/main.cjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "electron .",
-    "dist:dir": "electron-builder --config electron-builder.yml --dir",
-    "dist:win": "electron-builder --config electron-builder.yml --win --x64",
-    "dist:mac": "electron-builder --config electron-builder.yml --mac --arm64 --x64"
+    "dist:dir": "electron-builder --config electron-builder.yml --dir --publish never",
+    "dist:win": "electron-builder --config electron-builder.yml --win --x64 --publish never",
+    "dist:mac": "electron-builder --config electron-builder.yml --mac --arm64 --x64 --publish never"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",
