@@ -1,7 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { UIStudioProject } from '@unity-ui-studio/schema';
+import {
+  collectUnityPrefabExportImpact,
+  UIStudioProject,
+} from '@unity-ui-studio/schema';
 import { LocalProjectStore } from './projectStore.js';
 
 export interface ExportBundleResult {
@@ -23,6 +26,27 @@ export async function buildUnityExportBundle(
   const zip = new JSZip();
   const bundledFiles: string[] = [];
   const warnings: string[] = [];
+
+  const impact = collectUnityPrefabExportImpact(project);
+  for (const entry of impact.directScreens) {
+    const targetPath =
+      entry.link.unityAssetPath || entry.link.sourcePrefabName || '(unknown path)';
+    warnings.push(
+      `Direct Unity Prefab overwrite: "${entry.featureName}/${entry.screenName}" will modify existing Unity prefab "${targetPath}" (GUID: ${entry.link.unityPrefabGuid}) on import.`
+    );
+  }
+  for (const entry of impact.variantScreens) {
+    const targetPath =
+      entry.link.unityAssetPath || entry.link.sourcePrefabName || '(unknown path)';
+    warnings.push(
+      `Unity Prefab Variant: "${entry.featureName}/${entry.screenName}" will create/update a Prefab Variant inheriting from "${targetPath}" (GUID: ${entry.link.unityPrefabGuid}).`
+    );
+  }
+  for (const dupGuid of impact.duplicateDirectGuids) {
+    warnings.push(
+      `Conflict: multiple screens target the same Unity prefab GUID (${dupGuid}) in Direct overwrite mode.`
+    );
+  }
 
   // Clean URLs from exported manifest so the JSON is 100% deterministic & Git-friendly
   const cleanProject: UIStudioProject = JSON.parse(JSON.stringify(project));

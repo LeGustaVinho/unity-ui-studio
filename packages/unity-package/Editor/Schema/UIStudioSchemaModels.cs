@@ -340,6 +340,26 @@ namespace UnityUIStudio.Editor.Schema
     }
 
     [Serializable]
+    public class UnityPrefabNodeBindingDto
+    {
+        public string hierarchyPath;
+        public List<int> siblingIndices = new List<int>();
+        public string originalName;
+    }
+
+    [Serializable]
+    public class ScreenUnityPrefabLinkDto
+    {
+        public string mode; // "direct" | "variant"
+        public string unityPrefabGuid;
+        public string unityAssetPath;
+        public string sourcePrefabName;
+        public string sourcePrefabId;
+        public string importedAt;
+        public Dictionary<string, UnityPrefabNodeBindingDto> originalNodeMap;
+    }
+
+    [Serializable]
     public class ScreenDocumentDto
     {
         public string id;
@@ -347,6 +367,8 @@ namespace UnityUIStudio.Editor.Schema
         public string name;
         public string kind = "screen";
         public PopupOptionsDto popupOptions;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public ScreenUnityPrefabLinkDto unityPrefabLink;
         public string rootNodeId;
         public Dictionary<string, UINodeDto> nodes = new Dictionary<string, UINodeDto>();
         public Dictionary<string, ScreenAlternativeDto> alternatives;

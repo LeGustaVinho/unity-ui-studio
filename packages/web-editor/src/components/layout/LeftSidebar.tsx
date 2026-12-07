@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Box,
   ChevronDown,
   ChevronRight,
@@ -12,9 +13,11 @@ import {
   FolderOpen,
   FolderPlus,
   FolderTree,
+  GitBranch,
   Image as ImageIcon,
   Layers,
   LayoutGrid,
+  Link2,
   Lock,
   Package,
   Palette,
@@ -230,6 +233,9 @@ export const LeftSidebar: React.FC = () => {
   const openPrefabForEditing = useStudioStore((s) => s.openPrefabForEditing);
   const instantiatePrefab = useStudioStore((s) => s.instantiatePrefab);
   const importPrefabAsScreen = useStudioStore((s) => s.importPrefabAsScreen);
+  const openImportUnityPrefabModal = useStudioStore(
+    (s) => s.openImportUnityPrefabModal
+  );
   const deletePrefab = useStudioStore((s) => s.deletePrefab);
   const uploadLocalSprite = useStudioStore((s) => s.uploadLocalSprite);
   const uploadLocalFont = useStudioStore((s) => s.uploadLocalFont);
@@ -550,6 +556,7 @@ export const LeftSidebar: React.FC = () => {
       name: p.name,
       category: p.category,
       source: p.source,
+      unityPrefabGuid: p.unityPrefabGuid,
       unityAssetPath: p.unityAssetPath,
       nodeCount: Object.keys(p.nodes).length,
       loadedPrefab: p as PrefabAsset | null,
@@ -564,6 +571,7 @@ export const LeftSidebar: React.FC = () => {
         name: up.name,
         category: up.category,
         source: up.source,
+        unityPrefabGuid: up.unityPrefabGuid,
         unityAssetPath: up.unityAssetPath,
         nodeCount: up.nodeCount,
         loadedPrefab: null,
@@ -856,9 +864,17 @@ export const LeftSidebar: React.FC = () => {
           <button
             onClick={(e) => {
               e.stopPropagation();
-              void importPrefabAsScreen(item.id);
+              if (item.unityPrefabGuid) {
+                openImportUnityPrefabModal({ prefabId: item.id });
+              } else {
+                void importPrefabAsScreen(item.id);
+              }
             }}
-            title="Import as Screen / Popup into active Feature"
+            title={
+              item.unityPrefabGuid
+                ? 'Import Unity Prefab as Screen / Popup (Direct or Variant)'
+                : 'Import as Screen / Popup into active Feature'
+            }
             className="p-1 rounded bg-zinc-900/90 hover:bg-emerald-600 text-zinc-200 cursor-pointer"
           >
             <Smartphone className="w-3 h-3" />
@@ -1373,6 +1389,16 @@ export const LeftSidebar: React.FC = () => {
                         <SquareStack className="w-3.5 h-3.5" />
                       </button>
                       <button
+                        data-testid={`import-unity-prefab-feature-${feat.id}`}
+                        onClick={() =>
+                          openImportUnityPrefabModal({ featureId: feat.id })
+                        }
+                        title="Import Unity Prefab as Screen / Popup (Direct or Variant)"
+                        className="p-1 rounded hover:bg-zinc-700 text-cyan-300 cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
                         onClick={() => openExportModalForFeatures([feat.id])}
                         title={`Export only "${feat.name}"`}
                         className="p-1 rounded hover:bg-zinc-700 text-emerald-300 cursor-pointer"
@@ -1423,13 +1449,31 @@ export const LeftSidebar: React.FC = () => {
                                   : 'hover:bg-zinc-800 text-zinc-300'
                             }`}
                           >
-                            <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
                               {sc.kind === 'screen' ? (
                                 <Smartphone className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                               ) : (
                                 <SquareStack className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                               )}
                               <span className="truncate">{sc.name}</span>
+                              {sc.unityPrefabLink?.mode === 'direct' && (
+                                <span
+                                  title={`Prefab Direto da Unity — exportar alterará o prefab original!\nAsset: ${sc.unityPrefabLink.unityAssetPath ?? sc.unityPrefabLink.sourcePrefabName}\nGUID: ${sc.unityPrefabLink.unityPrefabGuid}`}
+                                  className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-red-500/20 border border-red-500/40 text-[8px] font-bold uppercase text-red-300 shrink-0"
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  Direct
+                                </span>
+                              )}
+                              {sc.unityPrefabLink?.mode === 'variant' && (
+                                <span
+                                  title={`Prefab Variant vinculado à Unity (base intacta)\nBase: ${sc.unityPrefabLink.unityAssetPath ?? sc.unityPrefabLink.sourcePrefabName}\nGUID: ${sc.unityPrefabLink.unityPrefabGuid}`}
+                                  className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-[8px] font-bold uppercase text-cyan-300 shrink-0"
+                                >
+                                  <GitBranch className="w-2.5 h-2.5" />
+                                  Variant
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
                               <button

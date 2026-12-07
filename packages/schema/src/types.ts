@@ -772,6 +772,37 @@ export interface PrefabAsset {
 
 export type ScreenKind = 'screen' | 'popup';
 export type AlternativeKind = 'visual' | 'state';
+export type UnityPrefabImportMode = 'direct' | 'variant';
+
+export interface UnityPrefabNodeBinding {
+  /** Original GameObject hierarchy path relative to prefab root ("" for root, "Header/Title" for children) */
+  hierarchyPath: string;
+  /** Child index chain from prefab root ([] for root, [0, 2] for root->child(0)->child(2)) */
+  siblingIndices: number[];
+  /** Original GameObject name at import time (used for validation and fallback lookup) */
+  originalName: string;
+}
+
+export interface ScreenUnityPrefabLink {
+  /** 'direct' = overwrite original Unity prefab in-place retaining GUID; 'variant' = generate Unity Prefab Variant inheriting from GUID */
+  mode: UnityPrefabImportMode;
+  /** Original Unity prefab asset GUID retained across export and Unity import */
+  unityPrefabGuid: string;
+  /** Original Unity prefab AssetPath at import time (for alerts and diagnostics) */
+  unityAssetPath?: string;
+  /** Original Unity prefab name at import time */
+  sourcePrefabName: string;
+  /** Source catalog/project prefab ID */
+  sourcePrefabId?: string;
+  /** ISO timestamp when this prefab was imported into the feature */
+  importedAt: string;
+  /**
+   * Maps imported UI Studio nodeId -> original Unity prefab GameObject locator.
+   * Allows deterministic reconciliation of renames, duplicates (new IDs outside map),
+   * additions, deletions, and duplicate sibling names.
+   */
+  originalNodeMap: Record<string, UnityPrefabNodeBinding>;
+}
 
 export interface PopupOptions {
   backdropColor: RGBA;
@@ -797,6 +828,8 @@ export interface ScreenDocument {
   name: string;
   kind: ScreenKind;
   popupOptions?: PopupOptions;
+  /** When present, links this Screen/Popup to an existing Unity Prefab (Direct in-place update or Prefab Variant) */
+  unityPrefabLink?: ScreenUnityPrefabLink;
   rootNodeId: string;
   nodes: Record<string, UINode>;
   /** Optional visual alternatives or UI states for this screen/popup */

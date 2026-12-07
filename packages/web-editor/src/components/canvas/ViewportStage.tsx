@@ -17,10 +17,12 @@ import {
 import { resolvePointerTargetNodeId } from '../../utils/canvasSelection';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   Box,
   Copy,
   Eye,
+  GitBranch,
   Layers,
   Maximize2,
   Palette,
@@ -609,6 +611,7 @@ export const ViewportStage: React.FC = () => {
   const isLockedScreenRoot =
     !editingPrefab &&
     activeScreen?.kind === 'screen' &&
+    !activeScreen?.unityPrefabLink &&
     primarySelectedId === editableRootId;
 
   const availableBackdropScreens = Object.values(project.screens).filter(
@@ -836,6 +839,56 @@ export const ViewportStage: React.FC = () => {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Context Banner: Unity Linked Prefab Alert */}
+      {!editingPrefab && activeScreen?.unityPrefabLink && (
+        <div
+          data-testid={`unity-link-banner-${activeScreen.unityPrefabLink.mode}`}
+          className={`flex items-center justify-between gap-3 px-4 py-1.5 border-b text-xs shrink-0 ${
+            activeScreen.unityPrefabLink.mode === 'direct'
+              ? 'bg-red-950/60 border-red-500/45 text-red-100'
+              : 'bg-cyan-950/45 border-cyan-500/35 text-cyan-100'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {activeScreen.unityPrefabLink.mode === 'direct' ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+            ) : (
+              <GitBranch className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            )}
+            <span className="truncate">
+              {activeScreen.unityPrefabLink.mode === 'direct' ? (
+                <>
+                  <strong>Prefab Direto Unity:</strong>{' '}
+                  <code className="px-1 py-0.5 rounded bg-black/30 text-[10px]">
+                    {activeScreen.unityPrefabLink.unityAssetPath ??
+                      activeScreen.unityPrefabLink.sourcePrefabName}
+                  </code>{' '}
+                  — exportar esta feature <strong>alterará este prefab original na Unity</strong>{' '}
+                  {activeAlt
+                    ? '(apenas a aba Default altera o prefab original)'
+                    : '(retendo GUID)'}
+                </>
+              ) : (
+                <>
+                  <strong>Prefab Variant Unity:</strong> herdando de{' '}
+                  <code className="px-1 py-0.5 rounded bg-black/30 text-[10px]">
+                    {activeScreen.unityPrefabLink.unityAssetPath ??
+                      activeScreen.unityPrefabLink.sourcePrefabName}
+                  </code>{' '}
+                  — exportará como Prefab Variant na pasta da Feature (original intacto)
+                </>
+              )}
+            </span>
+          </div>
+          <span
+            className="text-[10px] font-mono opacity-80 shrink-0"
+            title={`GUID: ${activeScreen.unityPrefabLink.unityPrefabGuid}`}
+          >
+            GUID: {activeScreen.unityPrefabLink.unityPrefabGuid.slice(0, 10)}…
+          </span>
         </div>
       )}
 

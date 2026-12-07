@@ -3,11 +3,14 @@ import {
   FontAsset,
   PrefabAsset,
   ScreenDocument,
+  ScreenKind,
+  ScreenUnityPrefabLink,
   SpriteAsset,
   SpriteAtlasAsset,
   SpriteStateData,
   UINode,
   UIStudioProject,
+  UnityPrefabNodeBinding,
 } from './types.js';
 
 function collectSpriteState(
@@ -211,5 +214,122 @@ export function filterProjectByFeatures(
       fonts,
       ...(Object.keys(spriteAtlases).length > 0 ? { spriteAtlases } : {}),
     },
+  };
+}
+
+/**
+ * Deterministically builds a nodeId -> original Unity GameObject locator map from a synced PrefabAsset.
+ * Captures both exact sibling index chains (disambiguating duplicate sibling names) and hierarchy paths.
+ */
+export function buildOriginalNodeMapFromPrefab(
+  prefab: Pick<PrefabAsset, 'rootNodeId' | 'nodes'>
+): Record<string, UnityPrefabNodeBinding> {
+  const map: Record<string, UnityPrefabNodeBinding> = {};
+  const visited = new Set<string>();
+
+  const walk = (
+    nodeId: string,
+    parentPath: string,
+    siblingIndices: number[]
+  ): void => {
+    if (visited.has(nodeId)) return;
+    const node = prefab.nodes[nodeId];
+    if (!node) return;
+    visited.add(nodeId);
+
+    const isRoot = nodeId === prefab.rootNodeId;
+    const hierarchyPath = isRoot
+      ? ''
+      : parentPath
+        ? `${parentPath}/${node.name}`
+        : node.name;
+
+    map[nodeId] = {
+      hierarchyPath,
+      siblingIndices: [...siblingIndices],
+      originalName: node.name,
+    };
+
+    const children = node.childrenIds ?? [];
+    for (let i = 0; i < children.length; i++) {
+      walk(children[i], hierarchyPath, [...siblingIndices, i]);
+    }
+  };
+
+  walk(prefab.rootNodeId, '', []);
+  return map;
+}
+
+export interface UnityPrefabScreenImpactEntry {
+  screenId: string;
+  screenName: string;
+  featureId: string;
+  featureName: string;
+  kind: ScreenKind;
+  link: ScreenUnityPrefabLink;
+}
+
+export interface UnityPrefabExportImpact {
+  directScreens: UnityPrefabScreenImpactEntry[];
+  variantScreens: UnityPrefabScreenImpactEntry[];
+  /** GUIDs targeted by 2+ screens in 'direct' mode within the exported project */
+  duplicateDirectGuids: string[];
+}
+
+/**
+ * Inspects a UIStudioProject (full or feature-filtered) and reports all Screens/Popups
+ * linked to Unity Prefabs in 'direct' (in-place overwrite) or 'variant' (Prefab Variant) mode.
+ */
+export function collectUnityPrefabExportImpact(
+  project: UIStudioProject
+): UnityPrefabExportImpact {
+  const directScreens: UnityPrefabScreenImpactEntry[] = [];
+  const variantScreens: UnityPrefabScreenImpactEntry[] = [];
+  const directGuidCounts = new Map<string, number>();
+
+  const featureOrder =
+    project.featureOrder && project.featureOrder.length > 0
+      ? project.featureOrder
+      : Object.keys(project.features ?? {});
+
+  const seenScreens = new Set<string>();
+
+  for (const fid of featureOrder) {
+    const feat = project.features?.[fid];
+    if (!feat) continue;
+    for (const sid of feat.screenIds ?? []) {
+      const sc = project.screens?.[sid];
+      if (!sc || seenScreens.has(sid)) continue;
+      seenScreens.add(sid);
+      if (!sc.unityPrefabLink) continue;
+
+      const entry: UnityPrefabScreenImpactEntry = {
+        screenId: sc.id,
+        screenName: sc.name,
+        featureId: feat.id,
+        featureName: feat.name,
+        kind: sc.kind,
+        link: sc.unityPrefabLink,
+      };
+
+      if (sc.unityPrefabLink.mode === 'direct') {
+        directScreens.push(entry);
+        const guid = sc.unityPrefabLink.unityPrefabGuid;
+        directGuidCounts.set(guid, (directGuidCounts.get(guid) ?? 0) + 1);
+      } else {
+        variantScreens.push(entry);
+      }
+    }
+  }
+
+  const duplicateDirectGuids: string[] = [];
+  for (const [guid, count] of directGuidCounts.entries()) {
+    if (count > 1) duplicateDirectGuids.push(guid);
+  }
+
+  return {
+    directScreens,
+    variantScreens,
+    duplicateDirectGuids,
   };
 }

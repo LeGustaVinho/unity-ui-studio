@@ -660,12 +660,31 @@ export const screenAlternativeSchema = z.object({
   nodes: z.record(z.string(), uiNodeSchema),
 });
 
+export const unityPrefabImportModeSchema = z.enum(['direct', 'variant']);
+
+export const unityPrefabNodeBindingSchema = z.object({
+  hierarchyPath: z.string(),
+  siblingIndices: z.array(z.number().int().min(0)),
+  originalName: z.string(),
+});
+
+export const screenUnityPrefabLinkSchema = z.object({
+  mode: unityPrefabImportModeSchema,
+  unityPrefabGuid: z.string().min(1),
+  unityAssetPath: z.string().optional(),
+  sourcePrefabName: z.string().min(1),
+  sourcePrefabId: z.string().optional(),
+  importedAt: z.string(),
+  originalNodeMap: z.record(z.string(), unityPrefabNodeBindingSchema),
+});
+
 export const screenDocumentSchema = z.object({
   id: z.string().min(1),
   featureId: z.string().min(1),
   name: z.string().min(1),
   kind: z.enum(['screen', 'popup']),
   popupOptions: popupOptionsSchema.optional(),
+  unityPrefabLink: screenUnityPrefabLinkSchema.optional(),
   rootNodeId: z.string().min(1),
   nodes: z.record(z.string(), uiNodeSchema),
   alternatives: z.record(z.string(), screenAlternativeSchema).optional(),

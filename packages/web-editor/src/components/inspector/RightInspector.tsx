@@ -18,9 +18,11 @@ import {
   getCachedResolvedLayout,
 } from '../../utils/layoutCache';
 import {
+  AlertTriangle,
   Box,
   ChevronDown,
   ChevronRight,
+  GitBranch,
   Package,
   Pencil,
   Plus,
@@ -126,6 +128,12 @@ export const RightInspector: React.FC = () => {
   );
   const updatePopupOptions = useStudioStore((s) => s.updatePopupOptions);
   const updateCanvasConfig = useStudioStore((s) => s.updateCanvasConfig);
+  const setScreenUnityPrefabLinkMode = useStudioStore(
+    (s) => s.setScreenUnityPrefabLinkMode
+  );
+  const unlinkScreenFromUnityPrefab = useStudioStore(
+    (s) => s.unlinkScreenFromUnityPrefab
+  );
 
   const [addCompOpen, setAddCompOpen] = useState(false);
   const [compSearch, setCompSearch] = useState('');
@@ -199,6 +207,7 @@ export const RightInspector: React.FC = () => {
   const lockedFullScreen =
     !editingPrefab &&
     activeScreen?.kind === 'screen' &&
+    !activeScreen?.unityPrefabLink &&
     selectedId === editableRootId;
 
   const isPopupRoot =
@@ -335,6 +344,98 @@ export const RightInspector: React.FC = () => {
 
       {/* Scrollable Inspector Body */}
       <div className="flex-1 overflow-y-auto">
+        {/* Unity Prefab Link Inspector Card */}
+        {!editingPrefab && activeScreen?.unityPrefabLink && (
+          <div
+            className={`border-b border-zinc-800 p-3 space-y-2 text-[11px] ${
+              activeScreen.unityPrefabLink.mode === 'direct'
+                ? 'bg-red-950/35'
+                : 'bg-cyan-950/25'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`flex items-center gap-1.5 font-semibold uppercase text-[10px] ${
+                  activeScreen.unityPrefabLink.mode === 'direct'
+                    ? 'text-red-300'
+                    : 'text-cyan-300'
+                }`}
+              >
+                {activeScreen.unityPrefabLink.mode === 'direct' ? (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                )}
+                {activeScreen.unityPrefabLink.mode === 'direct'
+                  ? 'Unity Prefab Direto'
+                  : 'Unity Prefab Variant'}
+              </span>
+              <span className="text-[9px] font-mono text-zinc-400">
+                {Object.keys(activeScreen.unityPrefabLink.originalNodeMap).length}{' '}
+                orig objs
+              </span>
+            </div>
+            <div className="font-mono text-[10px] text-zinc-300 space-y-0.5 break-all bg-black/25 p-1.5 rounded border border-zinc-800">
+              <div>
+                {activeScreen.unityPrefabLink.unityAssetPath ??
+                  activeScreen.unityPrefabLink.sourcePrefabName}
+              </div>
+              <div className="text-zinc-500">
+                GUID: {activeScreen.unityPrefabLink.unityPrefabGuid}
+              </div>
+            </div>
+            <p className="text-[10px] text-zinc-300/90 leading-snug">
+              {activeScreen.unityPrefabLink.mode === 'direct'
+                ? 'Exportar esta feature alterará diretamente o prefab original na Unity, mantendo a GUID.'
+                : 'Exportar esta feature gerará um Prefab Variant na pasta da Feature herdando da GUID original (sem alterar o original).'}
+            </p>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {activeScreen.unityPrefabLink.mode === 'direct' ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setScreenUnityPrefabLinkMode(activeScreen.id, 'variant')
+                  }
+                  className="flex items-center gap-1 px-2 py-1 rounded bg-cyan-700/40 hover:bg-cyan-600/50 text-cyan-100 text-[10px] font-medium cursor-pointer"
+                >
+                  <GitBranch className="w-3 h-3" /> Mudar para Variant
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `ATENÇÃO: Mudar "${activeScreen.name}" para Prefab Direto fará com que exportar esta feature MODIFIQUE diretamente o prefab original "${activeScreen.unityPrefabLink?.unityAssetPath ?? activeScreen.unityPrefabLink?.sourcePrefabName}" (GUID: ${activeScreen.unityPrefabLink?.unityPrefabGuid}) na Unity.\n\nDeseja continuar?`
+                      )
+                    ) {
+                      setScreenUnityPrefabLinkMode(activeScreen.id, 'direct');
+                    }
+                  }}
+                  className="flex items-center gap-1 px-2 py-1 rounded bg-red-700/40 hover:bg-red-600/50 text-red-100 text-[10px] font-medium cursor-pointer"
+                >
+                  <AlertTriangle className="w-3 h-3" /> Mudar para Direto
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Desvincular "${activeScreen.name}" do prefab da Unity? Ela se tornará uma tela independente e não afetará mais o prefab original.`
+                    )
+                  ) {
+                    unlinkScreenFromUnityPrefab(activeScreen.id);
+                  }
+                }}
+                className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[10px] cursor-pointer"
+              >
+                <Unlink className="w-3 h-3" /> Desvincular
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Root Canvas & CanvasScaler Settings (Advanced Mode only) */}
         {advancedMode && (
           <div className="border-b border-zinc-800 bg-indigo-950/15">

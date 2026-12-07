@@ -646,4 +646,64 @@ ScriptedImporter:
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('retains unityPrefabLink in exported manifest and emits warnings for direct and variant screens', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-link-exp-'));
+    try {
+      const store = new LocalProjectStore(tmpRoot);
+      const project = createStarterProject('Linked Export Warnings');
+      project.screens['screen_shop_main'].unityPrefabLink = {
+        mode: 'direct',
+        unityPrefabGuid: 'deadbeef000011112222333344445555',
+        unityAssetPath: 'Assets/UI/Screens/ShopMain.prefab',
+        sourcePrefabName: 'ShopMain',
+        importedAt: new Date().toISOString(),
+        originalNodeMap: {
+          [project.screens['screen_shop_main'].rootNodeId]: {
+            hierarchyPath: '',
+            siblingIndices: [],
+            originalName: 'ShopMain',
+          },
+        },
+      };
+      project.screens['popup_confirm_purchase'].unityPrefabLink = {
+        mode: 'variant',
+        unityPrefabGuid: 'cafebabe000011112222333344445555',
+        unityAssetPath: 'Assets/UI/Popups/ConfirmPopup.prefab',
+        sourcePrefabName: 'ConfirmPopup',
+        importedAt: new Date().toISOString(),
+        originalNodeMap: {},
+      };
+
+      const bundle = await buildUnityExportBundle(project, store);
+      const parsedManifest = JSON.parse(bundle.manifestJson);
+
+      expect(
+        parsedManifest.screens['screen_shop_main'].unityPrefabLink.unityPrefabGuid
+      ).toBe('deadbeef000011112222333344445555');
+      expect(
+        parsedManifest.screens['screen_shop_main'].unityPrefabLink.mode
+      ).toBe('direct');
+      expect(
+        parsedManifest.screens['popup_confirm_purchase'].unityPrefabLink.mode
+      ).toBe('variant');
+
+      expect(
+        bundle.warnings.some(
+          (w) =>
+            w.includes('Direct Unity Prefab overwrite') &&
+            w.includes('deadbeef000011112222333344445555')
+        )
+      ).toBe(true);
+      expect(
+        bundle.warnings.some(
+          (w) =>
+            w.includes('Unity Prefab Variant') &&
+            w.includes('cafebabe000011112222333344445555')
+        )
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

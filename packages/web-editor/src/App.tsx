@@ -10,6 +10,7 @@ import { PrototypePlayer } from './features/play/PrototypePlayer';
 import { NineSliceEditorModal } from './components/modals/NineSliceEditorModal';
 import { UnitySyncModal } from './components/modals/UnitySyncModal';
 import { ExportModal } from './components/modals/ExportModal';
+import { ImportUnityPrefabModal } from './components/modals/ImportUnityPrefabModal';
 import { WorkspaceRootModal } from './components/modals/WorkspaceRootModal';
 
 export const App: React.FC = () => {
@@ -129,6 +130,7 @@ export const App: React.FC = () => {
       <WorkspaceRootModal />
       <NineSliceEditorModal />
       <UnitySyncModal />
+      <ImportUnityPrefabModal />
       <ExportModal />
 
       {/* Toast Notification */}

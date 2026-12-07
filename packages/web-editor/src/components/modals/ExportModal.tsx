@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
-import { filterProjectByFeatures, validateProject } from '@unity-ui-studio/schema';
+import {
+  collectUnityPrefabExportImpact,
+  filterProjectByFeatures,
+  validateProject,
+} from '@unity-ui-studio/schema';
 import { useStudioStore } from '../../store/useStudioStore';
 import { BridgeApiError, bridgeApi } from '../../services/bridgeApi';
 import {
@@ -12,6 +16,7 @@ import {
   FileJson,
   FolderOpen,
   FolderOutput,
+  GitBranch,
   Loader2,
   Package,
   Upload,
@@ -66,6 +71,8 @@ export const ExportModal: React.FC = () => {
   const [showWarnings, setShowWarnings] = useState(true);
   const [copiedError, setCopiedError] = useState(false);
   const [customUnityPath, setCustomUnityPath] = useState('');
+  const [directOverwriteConfirmed, setDirectOverwriteConfirmed] =
+    useState(false);
 
   const fileImportRef = useRef<HTMLInputElement>(null);
   const startTimeRef = useRef<number>(0);
@@ -86,8 +93,10 @@ export const ExportModal: React.FC = () => {
       setProgress(0);
       setStageLabel('');
       setCopiedError(false);
+      setDirectOverwriteConfirmed(false);
       return;
     }
+    setDirectOverwriteConfirmed(false);
     if (preselectedFeatureIds && preselectedFeatureIds.length > 0) {
       setExportScope('selected');
       setSelectedFeatureIds(
@@ -103,6 +112,15 @@ export const ExportModal: React.FC = () => {
     if (exportScope === 'all') return project;
     return filterProjectByFeatures(project, selectedFeatureIds);
   }, [exportScope, project, selectedFeatureIds]);
+
+  const unityImpact = useMemo(
+    () => collectUnityPrefabExportImpact(exportProject),
+    [exportProject]
+  );
+
+  useEffect(() => {
+    setDirectOverwriteConfirmed(false);
+  }, [exportScope, selectedFeatureIds]);
 
   if (!open) return null;
 
@@ -122,8 +140,27 @@ export const ExportModal: React.FC = () => {
     return baseSlug;
   })();
 
+  const hasDirectOverwrites = unityImpact.directScreens.length > 0;
+  const hasLinkedUnityPrefabs =
+    hasDirectOverwrites || unityImpact.variantScreens.length > 0;
   const canExport =
-    exportScope === 'all' || selectedFeatureIds.length > 0;
+    (exportScope === 'all' || selectedFeatureIds.length > 0) &&
+    (!hasDirectOverwrites || directOverwriteConfirmed);
+
+  const buildImpactWarnings = (): string[] => {
+    const out: string[] = [];
+    for (const d of unityImpact.directScreens) {
+      out.push(
+        `Prefab Direto: "${d.featureName}/${d.screenName}" modificará "${d.link.unityAssetPath ?? d.link.sourcePrefabName}" (GUID: ${d.link.unityPrefabGuid}) ao importar na Unity.`
+      );
+    }
+    for (const v of unityImpact.variantScreens) {
+      out.push(
+        `Prefab Variant: "${v.featureName}/${v.screenName}" gerará Variant de "${v.link.unityAssetPath ?? v.link.sourcePrefabName}" (GUID: ${v.link.unityPrefabGuid}).`
+      );
+    }
+    return out;
+  };
   const unityPath =
     customUnityPath ||
     project.unityLink?.projectPath ||
@@ -212,12 +249,20 @@ export const ExportModal: React.FC = () => {
       setStageLabel('Download started');
       triggerDownload(blob, filename);
       const secs = ((performance.now() - t0) / 1000).toFixed(2);
+      const impactWarnings = buildImpactWarnings();
       setFeedback({
-        kind: 'success',
-        title: `Exported ${filename}`,
+        kind: hasDirectOverwrites ? 'warning' : 'success',
+        title: hasDirectOverwrites
+          ? `Exported ${filename} (includes ${unityImpact.directScreens.length} direct Unity prefab overwrite(s))`
+          : `Exported ${filename}`,
         message: `Size: ${formatBytes(blob.size)} · ${featureCount} feature(s), ${screenCount} screens, ${popupCount} popups, ${prefabCount} templates (${secs}s).`,
+        warnings: impactWarnings.length > 0 ? impactWarnings : undefined,
       });
-      showToast(`Exported ${filename} (${formatBytes(blob.size)})`);
+      showToast(
+        hasDirectOverwrites
+          ? `⚠ Exported ${filename} — importing in Unity will modify ${unityImpact.directScreens.length} existing prefab(s)!`
+          : `Exported ${filename} (${formatBytes(blob.size)})`
+      );
     } catch (err) {
       setProgress(0);
       setFeedback(formatError(err, 'JSON export'));
@@ -294,12 +339,20 @@ export const ExportModal: React.FC = () => {
       setStageLabel('Download started');
       triggerDownload(blob, filename);
       const secs = ((performance.now() - t0) / 1000).toFixed(2);
+      const impactWarnings = buildImpactWarnings();
       setFeedback({
-        kind: 'success',
-        title: `Exported portable bundle ${filename}`,
+        kind: hasDirectOverwrites ? 'warning' : 'success',
+        title: hasDirectOverwrites
+          ? `Exported ${filename} (includes ${unityImpact.directScreens.length} direct Unity prefab overwrite(s))`
+          : `Exported portable bundle ${filename}`,
         message: `Size: ${formatBytes(blob.size)} · ${featureCount} feature(s), ${screenCount} screens, ${popupCount} popups · Ready for Unity (${secs}s).`,
+        warnings: impactWarnings.length > 0 ? impactWarnings : undefined,
       });
-      showToast(`Exported ${filename} (${formatBytes(blob.size)})`);
+      showToast(
+        hasDirectOverwrites
+          ? `⚠ Exported ${filename} — importing in Unity will modify ${unityImpact.directScreens.length} existing prefab(s)!`
+          : `Exported ${filename} (${formatBytes(blob.size)})`
+      );
     } catch (err) {
       setProgress(0);
       setFeedback(formatError(err, 'ZIP bundle export'));
@@ -343,14 +396,20 @@ export const ExportModal: React.FC = () => {
 
       const hasWarnings = (res.warnings?.length ?? 0) > 0;
       setFeedback({
-        kind: hasWarnings ? 'warning' : 'success',
-        title: hasWarnings
-          ? `Exported to Unity with ${res.warnings.length} warning(s)`
-          : 'Exported directly to Unity project!',
+        kind: hasWarnings || hasDirectOverwrites ? 'warning' : 'success',
+        title: hasDirectOverwrites
+          ? `Exported to Unity (${unityImpact.directScreens.length} direct Unity prefab overwrite(s) queued)`
+          : hasWarnings
+            ? `Exported to Unity with ${res.warnings.length} warning(s)`
+            : 'Exported directly to Unity project!',
         message: `Manifest written to ${res.manifestPath} (${secs}s). Open Tools > Unity UI Studio > Import from Web Studio in Unity.`,
         warnings: res.warnings,
       });
-      showToast('Exported directly to Unity project!');
+      showToast(
+        hasDirectOverwrites
+          ? `⚠ Exported to Unity — importing will modify ${unityImpact.directScreens.length} existing prefab(s)!`
+          : 'Exported directly to Unity project!'
+      );
     } catch (err) {
       setProgress(0);
       setFeedback(formatError(err, 'Direct Unity export'));
@@ -604,6 +663,110 @@ export const ExportModal: React.FC = () => {
               </div>
             ))}
           </div>
+
+          {/* Unity Linked Prefabs Impact Alerts */}
+          {hasLinkedUnityPrefabs && (
+            <div className="space-y-2">
+              {hasDirectOverwrites && (
+                <div
+                  data-testid="export-direct-prefab-warning"
+                  className="p-3 rounded-lg bg-red-950/50 border border-red-500/55 text-red-100 space-y-2"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1 min-w-0">
+                      <div className="font-semibold text-red-200">
+                        ATENÇÃO: {unityImpact.directScreens.length} prefab(s)
+                        original(is) da Unity serão alterados ao importar este
+                        export!
+                      </div>
+                      <p className="text-[11px] text-red-100/90">
+                        As telas abaixo estão vinculadas como{' '}
+                        <strong>Prefab Direto</strong> e modificarão os prefabs
+                        originais na Unity (retendo suas GUIDs):
+                      </p>
+                      <ul className="space-y-1 pt-0.5 max-h-28 overflow-y-auto">
+                        {unityImpact.directScreens.map((entry) => (
+                          <li
+                            key={entry.screenId}
+                            className="p-1.5 rounded bg-black/35 border border-red-500/30 text-[10px] space-y-0.5"
+                          >
+                            <div className="font-semibold text-red-100">
+                              {entry.featureName} / {entry.screenName} (
+                              {entry.kind})
+                            </div>
+                            <div className="font-mono text-red-200/85 break-all">
+                              {entry.link.unityAssetPath ??
+                                entry.link.sourcePrefabName}{' '}
+                              · GUID: {entry.link.unityPrefabGuid}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+
+                  {unityImpact.duplicateDirectGuids.length > 0 && (
+                    <div className="p-2 rounded bg-amber-950/70 border border-amber-500/50 text-amber-100 text-[10px]">
+                      <strong>Conflito de GUID:</strong> mais de uma tela neste
+                      export aponta para a mesma GUID em modo Direto (
+                      {unityImpact.duplicateDirectGuids.join(', ')}). A última
+                      tela processada prevalecerá.
+                    </div>
+                  )}
+
+                  <label className="flex items-start gap-2 pt-1 border-t border-red-500/30 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      data-testid="confirm-direct-export-checkbox"
+                      checked={directOverwriteConfirmed}
+                      onChange={(e) =>
+                        setDirectOverwriteConfirmed(e.target.checked)
+                      }
+                      className="mt-0.5 accent-red-500"
+                    />
+                    <span className="text-[11px] font-medium text-red-100">
+                      Confirmo que estou ciente de que este export modificará
+                      diretamente o(s) prefab(s) original(is) listado(s) na
+                      Unity.
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              {unityImpact.variantScreens.length > 0 && (
+                <div
+                  data-testid="export-variant-prefab-warning"
+                  className="p-2.5 rounded-lg bg-cyan-950/40 border border-cyan-500/40 text-cyan-100 space-y-1.5"
+                >
+                  <div className="flex items-start gap-2">
+                    <GitBranch className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1 min-w-0">
+                      <div className="font-semibold text-cyan-200">
+                        {unityImpact.variantScreens.length} tela(s) serão
+                        geradas como Unity Prefab Variants
+                      </div>
+                      <p className="text-[10px] text-cyan-100/85">
+                        Os prefabs base abaixo permanecerão intactos — os
+                        Variants serão salvos na pasta da Feature herdando suas
+                        GUIDs:
+                      </p>
+                      <ul className="space-y-0.5 font-mono text-[10px] text-cyan-100/90 max-h-20 overflow-y-auto">
+                        {unityImpact.variantScreens.map((entry) => (
+                          <li key={entry.screenId} className="break-all">
+                            • {entry.featureName}/{entry.screenName} → base:{' '}
+                            {entry.link.unityAssetPath ??
+                              entry.link.sourcePrefabName}{' '}
+                            ({entry.link.unityPrefabGuid.slice(0, 8)}…)
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="space-y-2">
             <button

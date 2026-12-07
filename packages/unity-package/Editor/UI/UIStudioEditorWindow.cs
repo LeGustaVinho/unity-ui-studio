@@ -51,6 +51,12 @@ namespace UnityUIStudio.Editor.UI
         private string _lastManifestAssetPath;
         private string _lastPreviewScenePath;
 
+        // Cached pre-flight import impact preview
+        private string _inspectedFilePath = "";
+        private string _inspectedOutputFolder = "";
+        private UIStudioImportImpactReport _cachedImpact;
+        private string _impactInspectError = "";
+
         [MenuItem("Tools/Unity UI Studio")]
         public static void ShowWindow()
         {
@@ -234,6 +240,38 @@ namespace UnityUIStudio.Editor.UI
             }
         }
 
+        private void RefreshImportImpactPreview(bool force = false)
+        {
+            var trimmedFile = (_importFilePath ?? "").Trim();
+            var trimmedOut = (_outputFolder ?? "").Trim();
+
+            if (!force &&
+                string.Equals(trimmedFile, _inspectedFilePath, StringComparison.Ordinal) &&
+                string.Equals(trimmedOut, _inspectedOutputFolder, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _inspectedFilePath = trimmedFile;
+            _inspectedOutputFolder = trimmedOut;
+            _cachedImpact = null;
+            _impactInspectError = "";
+
+            if (string.IsNullOrEmpty(trimmedFile) || !File.Exists(trimmedFile))
+            {
+                return;
+            }
+
+            try
+            {
+                _cachedImpact = UIStudioPrefabBuilder.InspectImportImpact(trimmedFile, trimmedOut);
+            }
+            catch (Exception ex)
+            {
+                _impactInspectError = ex.Message;
+            }
+        }
+
         private void DrawImportTab()
         {
             EditorGUILayout.LabelField("Deterministic Importer (.uistudio.json / .uistudio.zip)", EditorStyles.boldLabel);
@@ -245,13 +283,69 @@ namespace UnityUIStudio.Editor.UI
                 var picked = EditorUtility.OpenFilePanel("Select Unity UI Studio Export", "", "zip,json");
                 if (!string.IsNullOrEmpty(picked)) _importFilePath = picked;
             }
+            if (GUILayout.Button("Inspect", GUILayout.Width(62)))
+            {
+                RefreshImportImpactPreview(force: true);
+            }
             EditorGUILayout.EndHorizontal();
 
             _outputFolder = EditorGUILayout.TextField("Target Assets Folder", _outputFolder);
             _generatePreviewScene = EditorGUILayout.Toggle("Generate Playable Preview Scene", _generatePreviewScene);
 
+            RefreshImportImpactPreview();
+
+            if (!string.IsNullOrEmpty(_impactInspectError))
+            {
+                EditorGUILayout.Space(4);
+                EditorGUILayout.HelpBox($"Could not inspect export manifest: {_impactInspectError}", MessageType.Warning);
+            }
+            else if (_cachedImpact != null && _cachedImpact.LinkedScreens.Count > 0)
+            {
+                var directItems = _cachedImpact.LinkedScreens
+                    .Where(s => string.Equals(s.Mode, "direct", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                var variantItems = _cachedImpact.LinkedScreens
+                    .Where(s => !string.Equals(s.Mode, "direct", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (directItems.Count > 0)
+                {
+                    EditorGUILayout.Space(6);
+                    var lines = directItems.Select(item =>
+                        item.AssetExistsInProject
+                            ? $"• {item.FeatureName}/{item.ScreenName} → {item.ResolvedAssetPath} (GUID: {item.UnityPrefabGuid})"
+                            : $"• {item.FeatureName}/{item.ScreenName} → [GUID NOT FOUND: {item.UnityPrefabGuid} / {item.RecordedAssetPath}] (will fallback to standalone prefab)");
+                    var body =
+                        $"WARNING — DIRECT UNITY PREFAB MODIFICATION ({directItems.Count}):\n" +
+                        "Importing this package will modify the following existing Unity prefab(s) in-place (retaining their GUIDs):\n" +
+                        string.Join("\n", lines);
+                    if (_cachedImpact.DuplicateDirectGuids.Count > 0)
+                    {
+                        body += $"\n\nCONFLICT: Multiple screens target the same GUID in Direct mode ({string.Join(", ", _cachedImpact.DuplicateDirectGuids)}).";
+                    }
+                    EditorGUILayout.HelpBox(body, MessageType.Warning);
+                }
+
+                if (variantItems.Count > 0)
+                {
+                    EditorGUILayout.Space(4);
+                    var lines = variantItems.Select(item =>
+                        item.AssetExistsInProject
+                            ? $"• {item.FeatureName}/{item.ScreenName} → Variant of {item.ResolvedAssetPath} (base untouched)"
+                            : $"• {item.FeatureName}/{item.ScreenName} → [BASE GUID NOT FOUND: {item.UnityPrefabGuid}] (will fallback to standalone prefab)");
+                    var body =
+                        $"Unity Prefab Variants ({variantItems.Count}):\n" +
+                        "Will create/update Prefab Variant(s) inside the Target Assets Folder inheriting from:\n" +
+                        string.Join("\n", lines);
+                    EditorGUILayout.HelpBox(body, MessageType.Info);
+                }
+            }
+
             EditorGUILayout.Space(8);
-            if (GUILayout.Button("Import UI Package Deterministically", GUILayout.Height(34)))
+            var btnLabel = _cachedImpact != null && _cachedImpact.DirectOverwriteCount > 0
+                ? $"Import Package & Modify {_cachedImpact.DirectOverwriteCount} Existing Prefab(s)"
+                : "Import UI Package Deterministically";
+            if (GUILayout.Button(btnLabel, GUILayout.Height(34)))
             {
                 RunDeterministicImport();
             }
@@ -285,6 +379,35 @@ namespace UnityUIStudio.Editor.UI
                 return;
             }
 
+            // Pre-flight check: require explicit confirmation before overwriting existing Unity prefabs in Direct mode
+            RefreshImportImpactPreview(force: true);
+            if (_cachedImpact != null && _cachedImpact.DirectOverwriteCount > 0)
+            {
+                var directExisting = _cachedImpact.LinkedScreens
+                    .Where(s => string.Equals(s.Mode, "direct", StringComparison.OrdinalIgnoreCase) && s.AssetExistsInProject)
+                    .ToList();
+                if (directExisting.Count > 0)
+                {
+                    var affectedList = string.Join("\n", directExisting.Take(12).Select(s => $"• {s.ResolvedAssetPath} ({s.FeatureName}/{s.ScreenName})"));
+                    if (directExisting.Count > 12)
+                    {
+                        affectedList += $"\n• ... and {directExisting.Count - 12} more prefab(s).";
+                    }
+                    bool confirmed = EditorUtility.DisplayDialog(
+                        "Confirm Direct Prefab Overwrite",
+                        $"This Unity UI Studio export will directly modify {directExisting.Count} existing Unity prefab(s) in-place (retaining their GUIDs):\n\n{affectedList}\n\nMake sure your Unity project is backed up or committed in version control before continuing.",
+                        "Modify Existing Prefabs",
+                        "Cancel");
+                    if (!confirmed)
+                    {
+                        SetWarning(
+                            "Import cancelled by user.",
+                            "No existing Unity prefabs were modified.");
+                        return;
+                    }
+                }
+            }
+
             _opState = OperationState.Running;
             _progress = 0.02f;
             _progressLabel = "Starting deterministic import...";
@@ -316,8 +439,14 @@ namespace UnityUIStudio.Editor.UI
 
                 var summary =
                     $"• Reusable Templates/Prefabs created: {res.PrefabsGenerated}\n" +
-                    $"• Screens created: {res.ScreensGenerated}\n" +
-                    $"• Popups created: {res.PopupsGenerated}\n" +
+                    $"• Screens created/updated: {res.ScreensGenerated}\n" +
+                    $"• Popups created/updated: {res.PopupsGenerated}\n" +
+                    (res.DirectPrefabsUpdated > 0
+                        ? $"• Existing Unity Prefabs modified directly (GUID retained): {res.DirectPrefabsUpdated}\n"
+                        : "") +
+                    (res.VariantsGenerated > 0
+                        ? $"• Unity Prefab Variants created/updated: {res.VariantsGenerated}\n"
+                        : "") +
                     $"• Alternatives / States created: {res.AlternativesGenerated}\n" +
                     $"• Button transitions wired: {res.TransitionsWired}\n" +
                     $"• Flow Manifest: {res.ManifestAssetPath}" +

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildOriginalNodeMapFromPrefab,
+  collectUnityPrefabExportImpact,
   createDefaultComponent,
+  createRectTransform,
   createStarterProject,
   createWidgetSubtree,
   filterProjectByFeatures,
@@ -290,5 +293,120 @@ describe('@unity-ui-studio/schema', () => {
     if (result.success) {
       expect(result.data.assets.favorites).toHaveLength(4);
     }
+  });
+
+  it('builds deterministic originalNodeMap with duplicate sibling disambiguation and validates unityPrefabLink', () => {
+    const prefab = {
+      rootNodeId: 'up_root',
+      nodes: {
+        up_root: {
+          id: 'up_root',
+          name: 'ShopPopup',
+          active: true,
+          parentId: null,
+          childrenIds: ['up_c0', 'up_c1'],
+          rectTransform: createRectTransform(),
+          components: [],
+        },
+        up_c0: {
+          id: 'up_c0',
+          name: 'Divider',
+          active: true,
+          parentId: 'up_root',
+          childrenIds: ['up_leaf'],
+          rectTransform: createRectTransform(),
+          components: [],
+        },
+        up_c1: {
+          id: 'up_c1',
+          name: 'Divider',
+          active: true,
+          parentId: 'up_root',
+          childrenIds: [],
+          rectTransform: createRectTransform(),
+          components: [],
+        },
+        up_leaf: {
+          id: 'up_leaf',
+          name: 'Title',
+          active: true,
+          parentId: 'up_c0',
+          childrenIds: [],
+          rectTransform: createRectTransform(),
+          components: [],
+        },
+      },
+    };
+
+    const nodeMap = buildOriginalNodeMapFromPrefab(prefab);
+    expect(nodeMap['up_root']).toEqual({
+      hierarchyPath: '',
+      siblingIndices: [],
+      originalName: 'ShopPopup',
+    });
+    expect(nodeMap['up_c0']).toEqual({
+      hierarchyPath: 'Divider',
+      siblingIndices: [0],
+      originalName: 'Divider',
+    });
+    expect(nodeMap['up_c1']).toEqual({
+      hierarchyPath: 'Divider',
+      siblingIndices: [1],
+      originalName: 'Divider',
+    });
+    expect(nodeMap['up_leaf']).toEqual({
+      hierarchyPath: 'Divider/Title',
+      siblingIndices: [0, 0],
+      originalName: 'Title',
+    });
+
+    const project = createStarterProject('Unity Link Test');
+    const mainScreen = project.screens['screen_shop_main'];
+    const popup = project.screens['popup_confirm_purchase'];
+
+    mainScreen.unityPrefabLink = {
+      mode: 'direct',
+      unityPrefabGuid: '11112222333344445555666677778888',
+      unityAssetPath: 'Assets/UI/Screens/ShopMain.prefab',
+      sourcePrefabName: 'ShopMain',
+      sourcePrefabId: 'unity_prefab_1111',
+      importedAt: new Date().toISOString(),
+      originalNodeMap: nodeMap,
+    };
+    popup.unityPrefabLink = {
+      mode: 'variant',
+      unityPrefabGuid: 'aaaa222233334444555566667777bbbb',
+      unityAssetPath: 'Assets/UI/Popups/ConfirmPopup.prefab',
+      sourcePrefabName: 'ConfirmPopup',
+      importedAt: new Date().toISOString(),
+      originalNodeMap: {},
+    };
+
+    const validation = validateProject(project);
+    expect(validation.success).toBe(true);
+
+    const filtered = filterProjectByFeatures(project, [project.featureOrder[0]]);
+    expect(filtered.screens['screen_shop_main'].unityPrefabLink?.mode).toBe('direct');
+    expect(filtered.screens['screen_shop_main'].unityPrefabLink?.unityPrefabGuid).toBe(
+      '11112222333344445555666677778888'
+    );
+    expect(filtered.screens['popup_confirm_purchase'].unityPrefabLink?.mode).toBe(
+      'variant'
+    );
+
+    const impact = collectUnityPrefabExportImpact(filtered);
+    expect(impact.directScreens).toHaveLength(1);
+    expect(impact.variantScreens).toHaveLength(1);
+    expect(impact.duplicateDirectGuids).toEqual([]);
+
+    // Adding a second direct screen targeting the same GUID triggers duplicateDirectGuids
+    project.screens['popup_confirm_purchase'].unityPrefabLink = {
+      ...mainScreen.unityPrefabLink,
+    };
+    const conflictImpact = collectUnityPrefabExportImpact(project);
+    expect(conflictImpact.directScreens).toHaveLength(2);
+    expect(conflictImpact.duplicateDirectGuids).toEqual([
+      '11112222333344445555666677778888',
+    ]);
   });
 });

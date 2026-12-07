@@ -1,0 +1,172 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  createDefaultComponent,
+  createRectTransform,
+  createStarterProject,
+  PrefabAsset,
+} from '@unity-ui-studio/schema';
+import { useStudioStore } from '../src/store/useStudioStore';
+
+function makeSyncedUnityPrefab(guid: string, name: string): PrefabAsset {
+  return {
+    id: `unity_prefab_${guid}`,
+    name,
+    category: 'Screens',
+    source: 'unity-sync',
+    unityPrefabGuid: guid,
+    unityAssetPath: `Assets/UI/Prefabs/${name}.prefab`,
+    rootNodeId: 'up_root',
+    nodes: {
+      up_root: {
+        id: 'up_root',
+        name,
+        active: true,
+        parentId: null,
+        childrenIds: ['up_header', 'up_btn'],
+        rectTransform: createRectTransform({
+          anchorMin: { x: 0.5, y: 0.5 },
+          anchorMax: { x: 0.5, y: 0.5 },
+          anchoredPosition: { x: 12, y: -24 },
+          sizeDelta: { x: 900, y: 640 },
+        }),
+        components: [createDefaultComponent('Image')],
+      },
+      up_header: {
+        id: 'up_header',
+        name: 'Title',
+        active: true,
+        parentId: 'up_root',
+        childrenIds: [],
+        rectTransform: createRectTransform({ sizeDelta: { x: 400, y: 60 } }),
+        components: [createDefaultComponent('TMP_Text')],
+      },
+      up_btn: {
+        id: 'up_btn',
+        name: 'ActionButton',
+        active: true,
+        parentId: 'up_root',
+        childrenIds: [],
+        rectTransform: createRectTransform({ sizeDelta: { x: 240, y: 80 } }),
+        components: [
+          createDefaultComponent('Image'),
+          createDefaultComponent('Button'),
+        ],
+      },
+    },
+  };
+}
+
+describe('Unity Prefab screen/popup import (Direct & Variant)', () => {
+  beforeEach(() => {
+    const project = createStarterProject('Unity Import Store Test');
+    const featureId = project.featureOrder[0];
+    const screenId = project.features[featureId].screenIds[0];
+    const unityPrefab = makeSyncedUnityPrefab(
+      'aabbccdd11223344556677889900aabb',
+      'ShopOfferPopup'
+    );
+    project.prefabs[unityPrefab.id] = unityPrefab;
+
+    useStudioStore.setState({
+      project,
+      activeFeatureId: featureId,
+      activeScreenId: screenId,
+      activeAlternativeId: null,
+      editingPrefabId: null,
+      selectedNodeIds: [project.screens[screenId].rootNodeId],
+      past: [],
+      future: [],
+      toastMessage: null,
+    });
+  });
+
+  it('imports a Unity prefab in Direct mode retaining GUID, originalNodeMap, and real root RectTransform', async () => {
+    const store = useStudioStore.getState();
+    const featId = store.project.featureOrder[0];
+    const prefabId = 'unity_prefab_aabbccdd11223344556677889900aabb';
+
+    const createdScreenId = await store.importPrefabAsScreen(prefabId, {
+      featureId: featId,
+      kind: 'screen',
+      mode: 'direct',
+      name: 'ShopOfferDirect',
+    });
+
+    expect(createdScreenId).toBeTruthy();
+    const next = useStudioStore.getState();
+    const screen = next.project.screens[createdScreenId!];
+
+    expect(screen.name).toBe('ShopOfferDirect');
+    expect(screen.kind).toBe('screen');
+    expect(screen.unityPrefabLink).toBeDefined();
+    expect(screen.unityPrefabLink!.mode).toBe('direct');
+    expect(screen.unityPrefabLink!.unityPrefabGuid).toBe(
+      'aabbccdd11223344556677889900aabb'
+    );
+    expect(screen.unityPrefabLink!.unityAssetPath).toBe(
+      'Assets/UI/Prefabs/ShopOfferPopup.prefab'
+    );
+    expect(screen.unityPrefabLink!.originalNodeMap['up_root']).toEqual({
+      hierarchyPath: '',
+      siblingIndices: [],
+      originalName: 'ShopOfferPopup',
+    });
+    expect(screen.unityPrefabLink!.originalNodeMap['up_btn']).toEqual({
+      hierarchyPath: 'ActionButton',
+      siblingIndices: [1],
+      originalName: 'ActionButton',
+    });
+
+    // Preserves the real prefab root RectTransform instead of forcing 0..1 Canvas Stretch
+    const rootNode = screen.nodes[screen.rootNodeId];
+    expect(rootNode.rectTransform.sizeDelta).toEqual({ x: 900, y: 640 });
+    expect(rootNode.rectTransform.anchoredPosition).toEqual({ x: 12, y: -24 });
+
+    // Toast warns explicitly about direct prefab modification
+    expect(next.toastMessage).toContain('modify the original Unity prefab');
+
+    // Duplicating an imported node assigns a new ID outside originalNodeMap (no collision)
+    next.selectNodes(['up_btn']);
+    useStudioStore.getState().duplicateSelectedNode();
+    const afterDup = useStudioStore.getState();
+    const dupScreen = afterDup.project.screens[createdScreenId!];
+    const dupId = afterDup.selectedNodeIds[0];
+    expect(dupId).not.toBe('up_btn');
+    expect(dupScreen.unityPrefabLink!.originalNodeMap[dupId]).toBeUndefined();
+    expect(dupScreen.unityPrefabLink!.originalNodeMap['up_btn']).toBeDefined();
+  });
+
+  it('imports in Variant mode, supports switching Direct <-> Variant, and unlinking cleanly', async () => {
+    const store = useStudioStore.getState();
+    const featId = store.project.featureOrder[0];
+    const prefabId = 'unity_prefab_aabbccdd11223344556677889900aabb';
+
+    const screenId = await store.importPrefabAsScreen(prefabId, {
+      featureId: featId,
+      kind: 'popup',
+      mode: 'variant',
+      name: 'ShopOffer_Variant',
+    });
+
+    expect(screenId).toBeTruthy();
+    let sc = useStudioStore.getState().project.screens[screenId!];
+    expect(sc.kind).toBe('popup');
+    expect(sc.unityPrefabLink?.mode).toBe('variant');
+    expect(sc.unityPrefabLink?.unityPrefabGuid).toBe(
+      'aabbccdd11223344556677889900aabb'
+    );
+
+    // Switch Variant -> Direct
+    useStudioStore.getState().setScreenUnityPrefabLinkMode(screenId!, 'direct');
+    sc = useStudioStore.getState().project.screens[screenId!];
+    expect(sc.unityPrefabLink?.mode).toBe('direct');
+    expect(sc.unityPrefabLink?.unityPrefabGuid).toBe(
+      'aabbccdd11223344556677889900aabb'
+    );
+
+    // Unlink cleanly
+    useStudioStore.getState().unlinkScreenFromUnityPrefab(screenId!);
+    sc = useStudioStore.getState().project.screens[screenId!];
+    expect(sc.unityPrefabLink).toBeUndefined();
+  });
+});

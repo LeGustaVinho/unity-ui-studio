@@ -31,8 +31,36 @@ namespace UnityUIStudio.Editor.Import
         public int PopupsGenerated;
         public int AlternativesGenerated;
         public int TransitionsWired;
+        public int DirectPrefabsUpdated;
+        public int VariantsGenerated;
+        public List<string> UpdatedDirectPrefabPaths = new List<string>();
+        public List<string> GeneratedVariantPaths = new List<string>();
         public double ElapsedSeconds;
         public List<string> Warnings = new List<string>();
+    }
+
+    public class UIStudioLinkedScreenImpact
+    {
+        public string ScreenId;
+        public string ScreenName;
+        public string FeatureName;
+        public string ScreenKind;
+        public string Mode; // "direct" or "variant"
+        public string UnityPrefabGuid;
+        public string RecordedAssetPath;
+        public string ResolvedAssetPath;
+        public bool AssetExistsInProject;
+        public string VariantOutputPath;
+    }
+
+    public class UIStudioImportImpactReport
+    {
+        public string ProjectName;
+        public List<UIStudioLinkedScreenImpact> LinkedScreens = new List<UIStudioLinkedScreenImpact>();
+        public int DirectOverwriteCount;
+        public int VariantCount;
+        public int MissingGuidCount;
+        public List<string> DuplicateDirectGuids = new List<string>();
     }
 
     /// <summary>
@@ -55,6 +83,137 @@ namespace UnityUIStudio.Editor.Import
             "m_Father",
             "m_Children"
         };
+
+        /// <summary>
+        /// Fast, read-only pre-flight inspection of an export file (.uistudio.json or .uistudio.zip)
+        /// reporting every Screen/Popup linked to an existing Unity Prefab (Direct overwrite or Variant).
+        /// </summary>
+        public static UIStudioImportImpactReport InspectImportImpact(
+            string filePath,
+            string outputAssetFolder = "Assets/UIStudioGenerated")
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            {
+                return null;
+            }
+
+            var ext = Path.GetExtension(filePath).ToLowerInvariant();
+            string json = null;
+
+            if (ext == ".zip")
+            {
+                using (var archive = ZipFile.OpenRead(filePath))
+                {
+                    var entry = archive.GetEntry("manifest.uistudio.json");
+                    if (entry == null) return null;
+                    using (var stream = entry.Open())
+                    using (var reader = new StreamReader(stream))
+                    {
+                        json = reader.ReadToEnd();
+                    }
+                }
+            }
+            else if (ext == ".json")
+            {
+                json = File.ReadAllText(filePath);
+            }
+            else
+            {
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            var project = JsonConvert.DeserializeObject<UIStudioProjectDto>(json);
+            if (project == null || string.IsNullOrEmpty(project.name)) return null;
+
+            return InspectProjectImpact(project, outputAssetFolder);
+        }
+
+        public static UIStudioImportImpactReport InspectProjectImpact(
+            UIStudioProjectDto project,
+            string outputAssetFolder = "Assets/UIStudioGenerated")
+        {
+            var report = new UIStudioImportImpactReport
+            {
+                ProjectName = project?.name ?? ""
+            };
+            if (project == null || project.screens == null) return report;
+
+            var projectSlug = UIStudioAssetResolver.SanitizeAssetName(project.name);
+            var safeOutFolder = string.IsNullOrWhiteSpace(outputAssetFolder)
+                ? "Assets/UIStudioGenerated"
+                : outputAssetFolder.TrimEnd('/');
+            var rootFolder = $"{safeOutFolder}/{projectSlug}";
+
+            var featureOrder = project.featureOrder != null && project.featureOrder.Count > 0
+                ? project.featureOrder
+                : (project.features != null ? project.features.Keys.ToList() : new List<string>());
+
+            var directGuidCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var seenScreens = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var featId in featureOrder)
+            {
+                if (project.features == null || !project.features.TryGetValue(featId, out var feat)) continue;
+                var featFolder = $"{rootFolder}/Features/{UIStudioAssetResolver.SanitizeAssetName(feat.name)}";
+
+                foreach (var screenId in feat.screenIds ?? new List<string>())
+                {
+                    if (!seenScreens.Add(screenId)) continue;
+                    if (!project.screens.TryGetValue(screenId, out var sc) || sc?.unityPrefabLink == null) continue;
+
+                    var link = sc.unityPrefabLink;
+                    var mode = string.Equals(link.mode, "direct", StringComparison.OrdinalIgnoreCase)
+                        ? "direct"
+                        : "variant";
+                    var resolvedPath = !string.IsNullOrEmpty(link.unityPrefabGuid)
+                        ? AssetDatabase.GUIDToAssetPath(link.unityPrefabGuid)
+                        : null;
+                    bool exists = !string.IsNullOrEmpty(resolvedPath) &&
+                                  AssetDatabase.LoadAssetAtPath<GameObject>(resolvedPath) != null;
+
+                    var item = new UIStudioLinkedScreenImpact
+                    {
+                        ScreenId = sc.id,
+                        ScreenName = sc.name,
+                        FeatureName = feat.name,
+                        ScreenKind = sc.kind ?? "screen",
+                        Mode = mode,
+                        UnityPrefabGuid = link.unityPrefabGuid,
+                        RecordedAssetPath = link.unityAssetPath ?? link.sourcePrefabName,
+                        ResolvedAssetPath = exists ? resolvedPath : null,
+                        AssetExistsInProject = exists,
+                        VariantOutputPath = mode == "variant"
+                            ? $"{featFolder}/{UIStudioAssetResolver.SanitizeAssetName(sc.name)}.prefab"
+                            : null
+                    };
+
+                    report.LinkedScreens.Add(item);
+                    if (!exists) report.MissingGuidCount++;
+
+                    if (mode == "direct")
+                    {
+                        report.DirectOverwriteCount++;
+                        if (!string.IsNullOrEmpty(link.unityPrefabGuid))
+                        {
+                            directGuidCounts.TryGetValue(link.unityPrefabGuid, out int c);
+                            directGuidCounts[link.unityPrefabGuid] = c + 1;
+                        }
+                    }
+                    else
+                    {
+                        report.VariantCount++;
+                    }
+                }
+            }
+
+            foreach (var kv in directGuidCounts)
+            {
+                if (kv.Value > 1) report.DuplicateDirectGuids.Add(kv.Key);
+            }
+
+            return report;
+        }
 
         public static UIStudioImportResult ImportFromFile(
             string filePath,
@@ -246,66 +405,81 @@ namespace UnityUIStudio.Editor.Import
                         $"[3/5] Building Screens & Popups ({processedScreens}/{Math.Max(1, totalScreens)}): {screenDto.name}");
 
                     var kind = screenDto.kind == "popup" ? UIStudioScreenKind.Popup : UIStudioScreenKind.Screen;
-                    var tempGo = BuildTreeRoot(
-                        screenDto.rootNodeId,
-                        screenDto.nodes,
-                        project,
-                        assetResolver,
-                        prefabAssets,
-                        result.Warnings,
-                        out var nodeMap,
-                        out var screenHolder);
-
-                    // Enforce exact Screen 100% Canvas Stretch semantics on Screen roots
-                    if (kind == UIStudioScreenKind.Screen)
-                    {
-                        var rootRt = tempGo.GetComponent<RectTransform>();
-                        if (rootRt != null)
-                        {
-                            rootRt.anchorMin = Vector2.zero;
-                            rootRt.anchorMax = Vector2.one;
-                            rootRt.anchoredPosition = Vector2.zero;
-                            rootRt.sizeDelta = Vector2.zero;
-                            rootRt.pivot = new Vector2(0.5f, 0.5f);
-                        }
-                    }
-
-                    // Wire persistent button transitions for this screen/popup
-                    if (project.transitions != null)
-                    {
-                        foreach (var tr in project.transitions.Values)
-                        {
-                            if (tr.sourceScreenId != screenDto.id) continue;
-                            if (!nodeMap.TryGetValue(tr.sourceButtonNodeId, out var btnGo)) continue;
-
-                            var button = btnGo.GetComponent<Button>();
-                            if (button == null) continue;
-
-                            var parsedAction = ParseTransitionAction(tr.action);
-                            var trigger = GetOrAddComponent<UIStudioTransitionTrigger>(btnGo);
-                            trigger.transitionId = tr.id;
-                            trigger.action = parsedAction;
-                            trigger.targetScreenId = tr.targetScreenId;
-
-                            UnityEventTools.AddPersistentListener(button.onClick, trigger.Trigger);
-
-                            manifest.transitions.Add(new UIStudioTransitionEntry
-                            {
-                                transitionId = tr.id,
-                                featureId = tr.featureId,
-                                sourceScreenId = tr.sourceScreenId,
-                                sourceButtonHierarchyPath = GetHierarchyPath(tempGo.transform, btnGo.transform),
-                                action = parsedAction,
-                                targetScreenId = tr.targetScreenId,
-                                label = tr.label
-                            });
-                            result.TransitionsWired++;
-                        }
-                    }
-
                     var prefabPath = $"{featFolder}/{UIStudioAssetResolver.SanitizeAssetName(screenDto.name)}.prefab";
-                    var savedScreenPrefab = PrefabUtility.SaveAsPrefabAsset(tempGo, prefabPath);
-                    UnityEngine.Object.DestroyImmediate(screenHolder != null ? screenHolder : tempGo);
+                    GameObject savedScreenPrefab = null;
+                    var link = screenDto.unityPrefabLink;
+
+                    if (link != null && !string.IsNullOrEmpty(link.unityPrefabGuid))
+                    {
+                        var isDirect = string.Equals(link.mode, "direct", StringComparison.OrdinalIgnoreCase);
+                        var resolvedPath = AssetDatabase.GUIDToAssetPath(link.unityPrefabGuid);
+                        var existingTarget = !string.IsNullOrEmpty(resolvedPath)
+                            ? AssetDatabase.LoadAssetAtPath<GameObject>(resolvedPath)
+                            : null;
+
+                        if (existingTarget == null)
+                        {
+                            result.Warnings.Add(
+                                $"Linked Unity prefab GUID '{link.unityPrefabGuid}' ({link.unityAssetPath ?? link.sourcePrefabName}) for '{feat.name}/{screenDto.name}' ({link.mode}) was not found in this Unity project. Falling back to generating a standalone prefab at '{prefabPath}'.");
+                        }
+                        else if (isDirect)
+                        {
+                            savedScreenPrefab = UpdateDirectUnityPrefab(
+                                resolvedPath,
+                                feat.name,
+                                screenDto,
+                                project,
+                                assetResolver,
+                                prefabAssets,
+                                manifest,
+                                result);
+                        }
+                        else
+                        {
+                            savedScreenPrefab = BuildPrefabVariantFromBase(
+                                existingTarget,
+                                resolvedPath,
+                                prefabPath,
+                                screenDto,
+                                project,
+                                assetResolver,
+                                prefabAssets,
+                                manifest,
+                                result);
+                        }
+                    }
+
+                    if (savedScreenPrefab == null)
+                    {
+                        var tempGo = BuildTreeRoot(
+                            screenDto.rootNodeId,
+                            screenDto.nodes,
+                            project,
+                            assetResolver,
+                            prefabAssets,
+                            result.Warnings,
+                            out var nodeMap,
+                            out var screenHolder);
+
+                        // Enforce exact Screen 100% Canvas Stretch semantics on standalone Studio Screen roots
+                        if (kind == UIStudioScreenKind.Screen && link == null)
+                        {
+                            var rootRt = tempGo.GetComponent<RectTransform>();
+                            if (rootRt != null)
+                            {
+                                rootRt.anchorMin = Vector2.zero;
+                                rootRt.anchorMax = Vector2.one;
+                                rootRt.anchoredPosition = Vector2.zero;
+                                rootRt.sizeDelta = Vector2.zero;
+                                rootRt.pivot = new Vector2(0.5f, 0.5f);
+                            }
+                        }
+
+                        WireScreenTransitions(tempGo, screenDto, project, nodeMap, manifest, result);
+
+                        savedScreenPrefab = PrefabUtility.SaveAsPrefabAsset(tempGo, prefabPath);
+                        UnityEngine.Object.DestroyImmediate(screenHolder != null ? screenHolder : tempGo);
+                    }
 
                     var screenEntry = new UIStudioScreenEntry
                     {
@@ -340,7 +514,7 @@ namespace UnityUIStudio.Editor.Import
                                 out _,
                                 out var altHolder);
 
-                            if (kind == UIStudioScreenKind.Screen)
+                            if (kind == UIStudioScreenKind.Screen && link == null)
                             {
                                 var altRt = altGo.GetComponent<RectTransform>();
                                 if (altRt != null)
@@ -412,6 +586,724 @@ namespace UnityUIStudio.Editor.Import
             onProgress?.Invoke(1f, $"Import complete in {result.ElapsedSeconds:F1}s.");
 
             return result;
+        }
+
+        private static void WireScreenTransitions(
+            GameObject rootGo,
+            ScreenDocumentDto screenDto,
+            UIStudioProjectDto project,
+            Dictionary<string, GameObject> nodeMap,
+            UIStudioFlowManifest manifest,
+            UIStudioImportResult result)
+        {
+            if (rootGo == null || project?.transitions == null || nodeMap == null) return;
+
+            foreach (var tr in project.transitions.Values)
+            {
+                if (tr.sourceScreenId != screenDto.id) continue;
+                if (!nodeMap.TryGetValue(tr.sourceButtonNodeId, out var btnGo) || btnGo == null) continue;
+
+                var button = btnGo.GetComponent<Button>();
+                if (button == null) continue;
+
+                var parsedAction = ParseTransitionAction(tr.action);
+                var trigger = GetOrAddComponent<UIStudioTransitionTrigger>(btnGo);
+                trigger.transitionId = tr.id;
+                trigger.action = parsedAction;
+                trigger.targetScreenId = tr.targetScreenId;
+
+                bool alreadyWired = false;
+                int existingCount = button.onClick.GetPersistentEventCount();
+                for (int i = 0; i < existingCount; i++)
+                {
+                    if (button.onClick.GetPersistentTarget(i) == trigger &&
+                        string.Equals(button.onClick.GetPersistentMethodName(i), nameof(UIStudioTransitionTrigger.Trigger), StringComparison.Ordinal))
+                    {
+                        alreadyWired = true;
+                        break;
+                    }
+                }
+                if (!alreadyWired)
+                {
+                    UnityEventTools.AddPersistentListener(button.onClick, trigger.Trigger);
+                }
+
+                manifest.transitions.Add(new UIStudioTransitionEntry
+                {
+                    transitionId = tr.id,
+                    featureId = tr.featureId,
+                    sourceScreenId = tr.sourceScreenId,
+                    sourceButtonHierarchyPath = GetHierarchyPath(rootGo.transform, btnGo.transform),
+                    action = parsedAction,
+                    targetScreenId = tr.targetScreenId,
+                    label = tr.label
+                });
+                result.TransitionsWired++;
+            }
+        }
+
+        /// <summary>
+        /// Modifies an existing Unity prefab in-place via PrefabUtility.LoadPrefabContents,
+        /// retaining its asset GUID, internal FileIDs, and any custom scripts / UnityEvents.
+        /// </summary>
+        private static GameObject UpdateDirectUnityPrefab(
+            string existingAssetPath,
+            string featureName,
+            ScreenDocumentDto screenDto,
+            UIStudioProjectDto project,
+            UIStudioAssetResolver assetResolver,
+            Dictionary<string, GameObject> prefabAssets,
+            UIStudioFlowManifest manifest,
+            UIStudioImportResult result)
+        {
+            GameObject contentsRoot = PrefabUtility.LoadPrefabContents(existingAssetPath);
+            if (contentsRoot == null)
+            {
+                result.Warnings.Add($"Could not load prefab contents for direct update: '{existingAssetPath}'.");
+                return null;
+            }
+
+            try
+            {
+                ApplyStudioTreeToExistingHierarchy(
+                    contentsRoot,
+                    screenDto.rootNodeId,
+                    screenDto.nodes,
+                    screenDto.unityPrefabLink,
+                    project,
+                    assetResolver,
+                    prefabAssets,
+                    result.Warnings,
+                    isVariantMode: false,
+                    targetLabel: existingAssetPath,
+                    out var nodeMap);
+
+                WireScreenTransitions(contentsRoot, screenDto, project, nodeMap, manifest, result);
+
+                var saved = PrefabUtility.SaveAsPrefabAsset(contentsRoot, existingAssetPath, out bool saveOk);
+                if (!saveOk || saved == null)
+                {
+                    throw new InvalidOperationException($"PrefabUtility.SaveAsPrefabAsset failed while updating direct prefab '{existingAssetPath}'.");
+                }
+
+                result.DirectPrefabsUpdated++;
+                result.UpdatedDirectPrefabPaths.Add(existingAssetPath);
+                var msg = $"Modified existing Unity prefab directly (GUID retained): '{existingAssetPath}' (from {featureName}/{screenDto.name}).";
+                result.Warnings.Add(msg);
+                Debug.LogWarning($"[Unity UI Studio] {msg}");
+                return saved;
+            }
+            finally
+            {
+                PrefabUtility.UnloadPrefabContents(contentsRoot);
+            }
+        }
+
+        /// <summary>
+        /// Instantiates an existing Unity prefab as a base, applies UI Studio modifications as
+        /// clean overrides/additions, and saves a true Unity Prefab Variant in the feature output folder
+        /// without modifying the original base prefab.
+        /// </summary>
+        private static GameObject BuildPrefabVariantFromBase(
+            GameObject basePrefab,
+            string baseAssetPath,
+            string variantOutputPath,
+            ScreenDocumentDto screenDto,
+            UIStudioProjectDto project,
+            UIStudioAssetResolver assetResolver,
+            Dictionary<string, GameObject> prefabAssets,
+            UIStudioFlowManifest manifest,
+            UIStudioImportResult result)
+        {
+            var variantHolder = new GameObject("_UIStudioVariantBuildHolder");
+            variantHolder.SetActive(false);
+
+            try
+            {
+                var instanceRoot = (GameObject)PrefabUtility.InstantiatePrefab(basePrefab);
+                if (instanceRoot == null)
+                {
+                    result.Warnings.Add($"Could not instantiate base prefab '{baseAssetPath}' for Variant '{screenDto.name}'.");
+                    return null;
+                }
+                instanceRoot.transform.SetParent(variantHolder.transform, false);
+
+                ApplyStudioTreeToExistingHierarchy(
+                    instanceRoot,
+                    screenDto.rootNodeId,
+                    screenDto.nodes,
+                    screenDto.unityPrefabLink,
+                    project,
+                    assetResolver,
+                    prefabAssets,
+                    result.Warnings,
+                    isVariantMode: true,
+                    targetLabel: screenDto.name,
+                    out var nodeMap);
+
+                instanceRoot.name = UIStudioAssetResolver.SanitizeAssetName(screenDto.name);
+                WireScreenTransitions(instanceRoot, screenDto, project, nodeMap, manifest, result);
+
+                var savedVariant = PrefabUtility.SaveAsPrefabAsset(instanceRoot, variantOutputPath, out bool saveOk);
+                if (!saveOk || savedVariant == null)
+                {
+                    throw new InvalidOperationException($"PrefabUtility.SaveAsPrefabAsset failed while creating Prefab Variant '{variantOutputPath}'.");
+                }
+
+                result.VariantsGenerated++;
+                result.GeneratedVariantPaths.Add(variantOutputPath);
+                Debug.Log($"[Unity UI Studio] Created/updated Unity Prefab Variant '{variantOutputPath}' inheriting from '{baseAssetPath}' (GUID: {screenDto.unityPrefabLink?.unityPrefabGuid}).");
+                return savedVariant;
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(variantHolder);
+            }
+        }
+
+        private static bool IsTransientEditorChild(Transform child) =>
+            child == null || (child.gameObject.hideFlags & HideFlags.DontSaveInEditor) != 0;
+
+        private static List<Transform> GetNonTransientChildren(Transform parent)
+        {
+            var list = new List<Transform>();
+            if (parent == null) return list;
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                var c = parent.GetChild(i);
+                if (!IsTransientEditorChild(c)) list.Add(c);
+            }
+            return list;
+        }
+
+        private static Transform ResolveOriginalTransform(
+            Transform root,
+            UnityPrefabNodeBindingDto binding,
+            HashSet<Transform> claimed)
+        {
+            if (root == null || binding == null) return null;
+
+            bool isRootBinding = (binding.siblingIndices == null || binding.siblingIndices.Count == 0) &&
+                                 string.IsNullOrEmpty(binding.hierarchyPath);
+            if (isRootBinding)
+            {
+                return root;
+            }
+
+            // 1. Primary lookup: exact sibling index chain (disambiguates duplicate sibling names)
+            if (binding.siblingIndices != null && binding.siblingIndices.Count > 0)
+            {
+                Transform cursor = root;
+                bool ok = true;
+                foreach (var idx in binding.siblingIndices)
+                {
+                    var children = GetNonTransientChildren(cursor);
+                    if (idx < 0 || idx >= children.Count)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    cursor = children[idx];
+                }
+                if (ok && cursor != null && !claimed.Contains(cursor) &&
+                    (string.IsNullOrEmpty(binding.originalName) || string.Equals(cursor.name, binding.originalName, StringComparison.Ordinal)))
+                {
+                    return cursor;
+                }
+            }
+
+            // 2. Fallback lookup: hierarchy path segments (handles minor child reordering in Unity since sync)
+            if (!string.IsNullOrEmpty(binding.hierarchyPath))
+            {
+                var segments = binding.hierarchyPath.Split('/');
+                Transform cursor = root;
+                bool ok = true;
+                for (int s = 0; s < segments.Length; s++)
+                {
+                    var seg = segments[s];
+                    var children = GetNonTransientChildren(cursor);
+                    Transform found = null;
+                    bool isLast = s == segments.Length - 1;
+                    foreach (var c in children)
+                    {
+                        if (string.Equals(c.name, seg, StringComparison.Ordinal) && (!isLast || !claimed.Contains(c)))
+                        {
+                            found = c;
+                            break;
+                        }
+                    }
+                    if (found == null)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    cursor = found;
+                }
+                if (ok && cursor != null && !claimed.Contains(cursor))
+                {
+                    return cursor;
+                }
+            }
+
+            return null;
+        }
+
+        private static void ApplyStudioTreeToExistingHierarchy(
+            GameObject existingRoot,
+            string rootNodeId,
+            Dictionary<string, UINodeDto> nodes,
+            ScreenUnityPrefabLinkDto link,
+            UIStudioProjectDto project,
+            UIStudioAssetResolver assets,
+            Dictionary<string, GameObject> prefabAssets,
+            List<string> warnings,
+            bool isVariantMode,
+            string targetLabel,
+            out Dictionary<string, GameObject> nodeMap)
+        {
+            var map = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            var existingMatchedIds = new HashSet<string>(StringComparer.Ordinal);
+            var newlyCreatedIds = new HashSet<string>(StringComparer.Ordinal);
+            var claimedTransforms = new HashSet<Transform>();
+
+            map[rootNodeId] = existingRoot;
+            existingMatchedIds.Add(rootNodeId);
+            claimedTransforms.Add(existingRoot.transform);
+
+            var origMap = link?.originalNodeMap ?? new Dictionary<string, UnityPrefabNodeBindingDto>();
+
+            // Step 1: Match all surviving original nodes BEFORE mutating hierarchy so sibling indices stay exact
+            if (nodes != null)
+            {
+                foreach (var kv in origMap)
+                {
+                    var nodeId = kv.Key;
+                    if (nodeId == rootNodeId) continue;
+                    if (!nodes.ContainsKey(nodeId)) continue;
+
+                    var matchedTr = ResolveOriginalTransform(existingRoot.transform, kv.Value, claimedTransforms);
+                    if (matchedTr != null)
+                    {
+                        map[nodeId] = matchedTr.gameObject;
+                        existingMatchedIds.Add(nodeId);
+                        claimedTransforms.Add(matchedTr);
+                    }
+                    else
+                    {
+                        warnings?.Add($"Could not locate original GameObject '{kv.Value?.hierarchyPath ?? nodeId}' in '{targetLabel}'; it will be recreated.");
+                    }
+                }
+            }
+
+            // Step 2: Locate all deleted original nodes BEFORE mutating hierarchy, then handle deepest-first
+            var removedEntries = new List<(int depth, GameObject go, string label)>();
+            foreach (var kv in origMap)
+            {
+                var origId = kv.Key;
+                if (origId == rootNodeId) continue;
+                if (nodes != null && nodes.ContainsKey(origId)) continue;
+
+                var removedTr = ResolveOriginalTransform(existingRoot.transform, kv.Value, claimedTransforms);
+                if (removedTr != null && removedTr != existingRoot.transform)
+                {
+                    claimedTransforms.Add(removedTr);
+                    int depth = kv.Value?.siblingIndices?.Count ?? 0;
+                    removedEntries.Add((depth, removedTr.gameObject, kv.Value?.hierarchyPath ?? removedTr.name));
+                }
+            }
+
+            removedEntries.Sort((a, b) => b.depth.CompareTo(a.depth));
+            foreach (var rem in removedEntries)
+            {
+                if (rem.go == null) continue;
+                if (isVariantMode)
+                {
+                    if (rem.go.activeSelf)
+                    {
+                        rem.go.SetActive(false);
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(rem.go);
+                    }
+                    warnings?.Add(
+                        $"Prefab Variant '{targetLabel}': inherited GameObject '{rem.label}' cannot be deleted in a Unity Variant and was deactivated (SetActive(false)) instead.");
+                }
+                else
+                {
+                    bool isNestedInner = PrefabUtility.IsPartOfPrefabInstance(rem.go) &&
+                                         !PrefabUtility.IsOutermostPrefabInstanceRoot(rem.go);
+                    if (isNestedInner)
+                    {
+                        if (rem.go.activeSelf) rem.go.SetActive(false);
+                        warnings?.Add(
+                            $"Direct prefab '{targetLabel}': nested prefab child '{rem.label}' cannot be destroyed directly and was deactivated instead.");
+                    }
+                    else
+                    {
+                        UnityEngine.Object.DestroyImmediate(rem.go);
+                    }
+                }
+            }
+
+            // Step 3: Create newly added GameObjects top-down
+            void CreateAddedNodes(string nodeId)
+            {
+                if (nodes == null || !nodes.TryGetValue(nodeId, out var dto)) return;
+
+                if (!map.ContainsKey(nodeId))
+                {
+                    Transform parentTr = existingRoot.transform;
+                    if (!string.IsNullOrEmpty(dto.parentId) && map.TryGetValue(dto.parentId, out var parentGo) && parentGo != null)
+                    {
+                        parentTr = parentGo.transform;
+                    }
+
+                    var preserved = dto.unityPreservedData;
+                    bool isNonRect = preserved?.isNonRectTransform == true;
+                    GameObject go;
+
+                    if (dto.prefabInstance != null &&
+                        !string.IsNullOrEmpty(dto.prefabInstance.prefabId) &&
+                        prefabAssets.TryGetValue(dto.prefabInstance.prefabId, out var sourcePrefab))
+                    {
+                        go = (GameObject)PrefabUtility.InstantiatePrefab(sourcePrefab);
+                        go.transform.SetParent(parentTr, false);
+                        go.name = dto.name;
+                        go.SetActive(dto.active);
+                        ApplyTransformOrRectTransform(go, dto.rectTransform, preserved);
+
+                        if (dto.prefabInstance.overrides != null &&
+                            project.prefabs != null &&
+                            project.prefabs.TryGetValue(dto.prefabInstance.prefabId, out var prefabDto))
+                        {
+                            ApplyPrefabOverrides(go, prefabDto, dto.prefabInstance.overrides, assets);
+                        }
+                    }
+                    else
+                    {
+                        go = isNonRect
+                            ? new GameObject(dto.name)
+                            : new GameObject(dto.name, typeof(RectTransform));
+                        go.layer = preserved?.layer ?? 5;
+                        if (!string.IsNullOrEmpty(preserved?.tag))
+                        {
+                            try { go.tag = preserved.tag; }
+                            catch { warnings?.Add($"Tag '{preserved.tag}' on '{dto.name}' is not defined in TagManager."); }
+                        }
+                        if (preserved?.staticEditorFlags != null)
+                        {
+                            GameObjectUtility.SetStaticEditorFlags(go, (StaticEditorFlags)preserved.staticEditorFlags.Value);
+                        }
+                        go.transform.SetParent(parentTr, false);
+                        go.SetActive(dto.active);
+                        ApplyTransformOrRectTransform(go, dto.rectTransform, preserved);
+                    }
+
+                    map[nodeId] = go;
+                    newlyCreatedIds.Add(nodeId);
+                }
+
+                foreach (var childId in dto.childrenIds ?? new List<string>())
+                {
+                    CreateAddedNodes(childId);
+                }
+            }
+            CreateAddedNodes(rootNodeId);
+
+            // Step 4: Reconcile parenting, sibling order, name, active, and Transform/RectTransform
+            void ReconcileHierarchyAndTransforms(string nodeId)
+            {
+                if (nodes == null || !nodes.TryGetValue(nodeId, out var dto)) return;
+                if (!map.TryGetValue(nodeId, out var go) || go == null) return;
+
+                if (nodeId == rootNodeId)
+                {
+                    if (go.activeSelf != dto.active) go.SetActive(dto.active);
+                    if (!isVariantMode &&
+                        origMap.TryGetValue(rootNodeId, out var rootBinding) &&
+                        !string.IsNullOrEmpty(dto.name) &&
+                        !string.Equals(dto.name, rootBinding.originalName, StringComparison.Ordinal) &&
+                        go.name != dto.name)
+                    {
+                        go.name = dto.name;
+                    }
+                    ApplyTransformOrRectTransform(go, dto.rectTransform, dto.unityPreservedData, onlyIfChanged: true);
+                }
+                else if (existingMatchedIds.Contains(nodeId))
+                {
+                    if (!string.IsNullOrEmpty(dto.parentId) && map.TryGetValue(dto.parentId, out var desiredParent) && desiredParent != null)
+                    {
+                        if (go.transform.parent != desiredParent.transform)
+                        {
+                            if (isVariantMode)
+                            {
+                                warnings?.Add(
+                                    $"Prefab Variant '{targetLabel}': inherited GameObject '{go.name}' cannot be reparented in a Unity Variant; kept under its original parent.");
+                            }
+                            else if (PrefabUtility.IsPartOfPrefabInstance(go) && !PrefabUtility.IsOutermostPrefabInstanceRoot(go))
+                            {
+                                warnings?.Add(
+                                    $"Direct prefab '{targetLabel}': nested prefab child '{go.name}' cannot be reparented.");
+                            }
+                            else
+                            {
+                                go.transform.SetParent(desiredParent.transform, false);
+                            }
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(dto.name) && go.name != dto.name) go.name = dto.name;
+                    if (go.activeSelf != dto.active) go.SetActive(dto.active);
+                    ApplyTransformOrRectTransform(go, dto.rectTransform, dto.unityPreservedData, onlyIfChanged: true);
+                }
+
+                // Reorder siblings in Direct mode (Unity Variants disallow reordering inherited siblings)
+                if (!isVariantMode && dto.childrenIds != null)
+                {
+                    int targetSiblingIdx = 0;
+                    foreach (var childId in dto.childrenIds)
+                    {
+                        if (map.TryGetValue(childId, out var childGo) && childGo != null && childGo.transform.parent == go.transform)
+                        {
+                            bool canReorder = !PrefabUtility.IsPartOfPrefabInstance(childGo) ||
+                                              PrefabUtility.IsOutermostPrefabInstanceRoot(childGo);
+                            if (canReorder)
+                            {
+                                childGo.transform.SetSiblingIndex(targetSiblingIdx);
+                            }
+                            targetSiblingIdx++;
+                        }
+                    }
+                }
+
+                foreach (var childId in dto.childrenIds ?? new List<string>())
+                {
+                    ReconcileHierarchyAndTransforms(childId);
+                }
+            }
+            ReconcileHierarchyAndTransforms(rootNodeId);
+
+            // Step 5: Reconcile components
+            // 5A. Newly added nodes get full component + preserved custom component build
+            var newSupportedInstances = new Dictionary<(string nodeId, string compType), Component>();
+            var newCustomInstances = new List<PreservedCustomBinding>();
+
+            foreach (var nodeId in newlyCreatedIds)
+            {
+                if (!nodes.TryGetValue(nodeId, out var dto) || !map.TryGetValue(nodeId, out var go) || go == null) continue;
+                var preserved = dto.unityPreservedData;
+                var usedCountByType = new Dictionary<Type, int>();
+
+                if (dto.components != null)
+                {
+                    foreach (var compObj in dto.components)
+                    {
+                        var compType = compObj.Value<string>("type");
+                        if (string.IsNullOrEmpty(compType)) continue;
+                        UnitySupportedComponentExtraDto extra = null;
+                        preserved?.supportedComponentExtras?.TryGetValue(compType, out extra);
+                        var instance = CreateOrGetSupportedShell(go, compType, extra);
+                        if (instance != null)
+                        {
+                            newSupportedInstances[(nodeId, compType)] = instance;
+                            var instType = instance.GetType();
+                            usedCountByType.TryGetValue(instType, out int existingUsed);
+                            usedCountByType[instType] = existingUsed + 1;
+                        }
+                    }
+                }
+
+                if (preserved?.customComponents != null && preserved.customComponents.Count > 0)
+                {
+                    foreach (var customDto in preserved.customComponents)
+                    {
+                        var resolvedType = UIStudioAssetResolver.ResolveType(customDto.typeName, customDto.scriptGuid);
+                        if (resolvedType == null || !typeof(Component).IsAssignableFrom(resolvedType))
+                        {
+                            warnings?.Add($"Could not resolve preserved component '{customDto.shortName}' ({customDto.typeName}) on '{dto.name}'.");
+                            continue;
+                        }
+                        usedCountByType.TryGetValue(resolvedType, out int used);
+                        var existingOfType = go.GetComponents(resolvedType);
+                        Component compInstance = (existingOfType != null && existingOfType.Length > used)
+                            ? existingOfType[used]
+                            : go.AddComponent(resolvedType);
+                        usedCountByType[resolvedType] = used + 1;
+                        if (compInstance != null)
+                        {
+                            newCustomInstances.Add(new PreservedCustomBinding { Instance = compInstance, Dto = customDto });
+                        }
+                    }
+                }
+
+                if (preserved?.hasCanvasRenderer == true)
+                {
+                    GetOrAddComponent<CanvasRenderer>(go);
+                }
+            }
+
+            // 5B. Existing matched nodes: handle removed standard Studio-managed components without touching custom scripts
+            foreach (var nodeId in existingMatchedIds)
+            {
+                if (!nodes.TryGetValue(nodeId, out var dto) || !map.TryGetValue(nodeId, out var go) || go == null) continue;
+                var desiredTypes = new HashSet<string>(StringComparer.Ordinal);
+                if (dto.components != null)
+                {
+                    foreach (var c in dto.components)
+                    {
+                        var t = c?.Value<string>("type");
+                        if (!string.IsNullOrEmpty(t)) desiredTypes.Add(t);
+                    }
+                }
+
+                RemoveDeletedSupportedComponents(go, desiredTypes, isVariantMode, targetLabel, warnings);
+            }
+
+            // 5C. Apply non-referencing supported components across all nodes
+            foreach (var kv in map)
+            {
+                if (!nodes.TryGetValue(kv.Key, out var dto) || kv.Value == null) continue;
+                if (dto.components == null || dto.components.Count == 0) continue;
+                bool isNew = newlyCreatedIds.Contains(kv.Key);
+                var extras = dto.unityPreservedData?.supportedComponentExtras;
+
+                foreach (var compObj in dto.components)
+                {
+                    var compType = compObj.Value<string>("type");
+                    if (string.IsNullOrEmpty(compType) || IsReferencingControlComponent(compType)) continue;
+
+                    if (isNew &&
+                        extras != null &&
+                        extras.TryGetValue(compType, out var extra) &&
+                        newSupportedInstances.TryGetValue((kv.Key, compType), out var compInstance))
+                    {
+                        RestoreComponentSnapshot(compInstance, extra.serializedJson, extra.objectRefs, map);
+                    }
+
+                    ApplyComponent(kv.Value, compObj, map, assets, preserveMissingAssets: !isNew, warnings: warnings);
+                }
+            }
+
+            // 5D. Apply referencing control components across all nodes
+            foreach (var kv in map)
+            {
+                if (!nodes.TryGetValue(kv.Key, out var dto) || kv.Value == null) continue;
+                if (dto.components == null || dto.components.Count == 0) continue;
+                bool isNew = newlyCreatedIds.Contains(kv.Key);
+                var extras = dto.unityPreservedData?.supportedComponentExtras;
+
+                foreach (var compObj in dto.components)
+                {
+                    var compType = compObj.Value<string>("type");
+                    if (string.IsNullOrEmpty(compType) || !IsReferencingControlComponent(compType)) continue;
+
+                    if (isNew &&
+                        extras != null &&
+                        extras.TryGetValue(compType, out var extra) &&
+                        newSupportedInstances.TryGetValue((kv.Key, compType), out var compInstance))
+                    {
+                        RestoreComponentSnapshot(compInstance, extra.serializedJson, extra.objectRefs, map);
+                    }
+
+                    ApplyComponent(kv.Value, compObj, map, assets, preserveMissingAssets: !isNew, warnings: warnings);
+                }
+            }
+
+            // 5E. Restore preserved custom components on newly created nodes
+            foreach (var binding in newCustomInstances)
+            {
+                RestoreComponentSnapshot(binding.Instance, binding.Dto.serializedJson, binding.Dto.objectRefs, map);
+                if (binding.Instance != null) binding.Instance.hideFlags = HideFlags.None;
+            }
+
+            // 5F. Re-apply RectTransform after components (in case Canvas was added) & record Variant/Nested overrides
+            foreach (var kv in map)
+            {
+                if (!nodes.TryGetValue(kv.Key, out var dto) || kv.Value == null) continue;
+                if (dto.prefabInstance == null)
+                {
+                    ApplyTransformOrRectTransform(kv.Value, dto.rectTransform, dto.unityPreservedData, onlyIfChanged: true);
+                }
+                if (existingMatchedIds.Contains(kv.Key) && (isVariantMode || PrefabUtility.IsPartOfPrefabInstance(kv.Value)))
+                {
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(kv.Value);
+                    foreach (var comp in kv.Value.GetComponents<Component>())
+                    {
+                        if (comp != null) PrefabUtility.RecordPrefabInstancePropertyModifications(comp);
+                    }
+                }
+            }
+
+            nodeMap = map;
+        }
+
+        private static readonly (string studioType, Type exactUnityType)[] RemovableSupportedComponentTypes =
+        {
+            ("Image", typeof(Image)),
+            ("RawImage", typeof(RawImage)),
+            ("TMP_Text", typeof(TextMeshProUGUI)),
+            ("Button", typeof(Button)),
+            ("Toggle", typeof(Toggle)),
+            ("ToggleGroup", typeof(ToggleGroup)),
+            ("Slider", typeof(Slider)),
+            ("TMP_InputField", typeof(TMP_InputField)),
+            ("TMP_Dropdown", typeof(TMP_Dropdown)),
+            ("Scrollbar", typeof(Scrollbar)),
+            ("ScrollRect", typeof(ScrollRect)),
+            ("RectMask2D", typeof(RectMask2D)),
+            ("Mask", typeof(Mask)),
+            ("CanvasGroup", typeof(CanvasGroup)),
+            ("Canvas", typeof(Canvas)),
+            ("GraphicRaycaster", typeof(GraphicRaycaster)),
+            ("HorizontalLayoutGroup", typeof(HorizontalLayoutGroup)),
+            ("VerticalLayoutGroup", typeof(VerticalLayoutGroup)),
+            ("GridLayoutGroup", typeof(GridLayoutGroup)),
+            ("LayoutElement", typeof(LayoutElement)),
+            ("ContentSizeFitter", typeof(ContentSizeFitter)),
+            ("AspectRatioFitter", typeof(AspectRatioFitter)),
+        };
+
+        private static void RemoveDeletedSupportedComponents(
+            GameObject go,
+            HashSet<string> desiredStudioTypes,
+            bool isVariantMode,
+            string targetLabel,
+            List<string> warnings)
+        {
+            foreach (var (studioType, exactType) in RemovableSupportedComponentTypes)
+            {
+                if (desiredStudioTypes.Contains(studioType)) continue;
+
+                var existing = go.GetComponent(exactType);
+                if (existing == null) continue;
+                // Never accidentally remove a custom user subclass (e.g. CustomButton : Button)
+                if (existing.GetType() != exactType) continue;
+
+                if (isVariantMode && !PrefabUtility.IsAddedComponentOverride(existing))
+                {
+                    if (existing is Behaviour beh && beh.enabled)
+                    {
+                        beh.enabled = false;
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(existing);
+                        warnings?.Add(
+                            $"Prefab Variant '{targetLabel}': inherited component '{studioType}' on '{go.name}' cannot be removed in a Unity Variant and was disabled instead.");
+                    }
+                    continue;
+                }
+
+                if (PrefabUtility.IsPartOfPrefabInstance(existing) && !PrefabUtility.IsAddedComponentOverride(existing))
+                {
+                    if (existing is Behaviour beh && beh.enabled) beh.enabled = false;
+                    continue;
+                }
+
+                try
+                {
+                    UnityEngine.Object.DestroyImmediate(existing);
+                }
+                catch
+                {
+                    // Guard against [RequireComponent] constraints (e.g. GraphicRaycaster requiring Canvas)
+                }
+            }
         }
 
         private sealed class PreservedCustomBinding
@@ -815,7 +1707,8 @@ namespace UnityUIStudio.Editor.Import
         private static void ApplyTransformOrRectTransform(
             GameObject go,
             RectTransformDto dto,
-            UnityPreservedNodeDataDto preserved)
+            UnityPreservedNodeDataDto preserved,
+            bool onlyIfChanged = false)
         {
             if (go == null || dto == null) return;
 
@@ -826,32 +1719,58 @@ namespace UnityUIStudio.Editor.Import
             var rt = go.GetComponent<RectTransform>();
             if (rt != null)
             {
-                rt.anchorMin = dto.anchorMin.ToVector2();
-                rt.anchorMax = dto.anchorMax.ToVector2();
-                rt.pivot = dto.pivot.ToVector2();
-                rt.sizeDelta = dto.sizeDelta.ToVector2();
+                var targetAnchorMin = dto.anchorMin.ToVector2();
+                var targetAnchorMax = dto.anchorMax.ToVector2();
+                var targetPivot = dto.pivot.ToVector2();
+                var targetSizeDelta = dto.sizeDelta.ToVector2();
+                var targetRot = Quaternion.Euler(rotX, rotY, dto.rotationZ);
+                var targetScale = new Vector3(dto.scale.x, dto.scale.y, scaleZ);
+
+                if (!onlyIfChanged || (rt.anchorMin - targetAnchorMin).sqrMagnitude > 1e-8f)
+                    rt.anchorMin = targetAnchorMin;
+                if (!onlyIfChanged || (rt.anchorMax - targetAnchorMax).sqrMagnitude > 1e-8f)
+                    rt.anchorMax = targetAnchorMax;
+                if (!onlyIfChanged || (rt.pivot - targetPivot).sqrMagnitude > 1e-8f)
+                    rt.pivot = targetPivot;
+                if (!onlyIfChanged || (rt.sizeDelta - targetSizeDelta).sqrMagnitude > 1e-6f)
+                    rt.sizeDelta = targetSizeDelta;
+
                 if (preserved?.localPositionZ != null)
                 {
-                    rt.anchoredPosition3D = new Vector3(
+                    var targetPos3D = new Vector3(
                         dto.anchoredPosition.x,
                         dto.anchoredPosition.y,
                         preserved.localPositionZ.Value);
+                    if (!onlyIfChanged || (rt.anchoredPosition3D - targetPos3D).sqrMagnitude > 1e-6f)
+                        rt.anchoredPosition3D = targetPos3D;
                 }
                 else
                 {
-                    rt.anchoredPosition = dto.anchoredPosition.ToVector2();
+                    var targetPos = dto.anchoredPosition.ToVector2();
+                    if (!onlyIfChanged || (rt.anchoredPosition - targetPos).sqrMagnitude > 1e-6f)
+                        rt.anchoredPosition = targetPos;
                 }
-                rt.localRotation = Quaternion.Euler(rotX, rotY, dto.rotationZ);
-                rt.localScale = new Vector3(dto.scale.x, dto.scale.y, scaleZ);
+
+                if (!onlyIfChanged || Quaternion.Angle(rt.localRotation, targetRot) > 0.001f)
+                    rt.localRotation = targetRot;
+                if (!onlyIfChanged || (rt.localScale - targetScale).sqrMagnitude > 1e-8f)
+                    rt.localScale = targetScale;
             }
             else
             {
                 var tr = go.transform;
-                tr.localPosition = preserved?.localPosition != null
+                var targetLocalPos = preserved?.localPosition != null
                     ? preserved.localPosition.ToVector3()
                     : new Vector3(dto.anchoredPosition.x, dto.anchoredPosition.y, preserved?.localPositionZ ?? 0f);
-                tr.localRotation = Quaternion.Euler(rotX, rotY, dto.rotationZ);
-                tr.localScale = new Vector3(dto.scale.x, dto.scale.y, scaleZ);
+                var targetRot = Quaternion.Euler(rotX, rotY, dto.rotationZ);
+                var targetScale = new Vector3(dto.scale.x, dto.scale.y, scaleZ);
+
+                if (!onlyIfChanged || (tr.localPosition - targetLocalPos).sqrMagnitude > 1e-6f)
+                    tr.localPosition = targetLocalPos;
+                if (!onlyIfChanged || Quaternion.Angle(tr.localRotation, targetRot) > 0.001f)
+                    tr.localRotation = targetRot;
+                if (!onlyIfChanged || (tr.localScale - targetScale).sqrMagnitude > 1e-8f)
+                    tr.localScale = targetScale;
             }
         }
 
@@ -859,7 +1778,9 @@ namespace UnityUIStudio.Editor.Import
             GameObject go,
             JObject compObj,
             Dictionary<string, GameObject> nodeMap,
-            UIStudioAssetResolver assets)
+            UIStudioAssetResolver assets,
+            bool preserveMissingAssets = false,
+            List<string> warnings = null)
         {
             var type = compObj.Value<string>("type");
             var enabled = compObj.Value<bool?>("enabled") ?? true;
@@ -877,7 +1798,23 @@ namespace UnityUIStudio.Editor.Import
                     img.enabled = enabled;
                     var spriteId = compObj.Value<string>("spriteId");
                     var spriteAtlasId = compObj.Value<string>("spriteAtlasId");
-                    img.sprite = assets.GetSprite(spriteId) ?? assets.GetSpriteFromAtlas(spriteAtlasId, spriteId);
+                    var resolvedSprite = assets.GetSprite(spriteId) ?? assets.GetSpriteFromAtlas(spriteAtlasId, spriteId);
+                    if (string.IsNullOrEmpty(spriteId))
+                    {
+                        img.sprite = null;
+                    }
+                    else if (resolvedSprite != null)
+                    {
+                        img.sprite = resolvedSprite;
+                    }
+                    else if (!preserveMissingAssets)
+                    {
+                        img.sprite = null;
+                    }
+                    else
+                    {
+                        warnings?.Add($"Could not resolve Sprite '{spriteId}' on '{go.name}'; kept existing prefab sprite.");
+                    }
                     img.color = ReadRgba(compObj["color"]);
                     if (Enum.TryParse<Image.Type>(compObj.Value<string>("imageType"), out var imgType))
                         img.type = imgType;
@@ -902,7 +1839,24 @@ namespace UnityUIStudio.Editor.Import
                 {
                     var ri = GetOrAddComponent<RawImage>(go);
                     ri.enabled = enabled;
-                    ri.texture = assets.GetTexture(compObj.Value<string>("textureId"));
+                    var textureId = compObj.Value<string>("textureId");
+                    var resolvedTex = assets.GetTexture(textureId);
+                    if (string.IsNullOrEmpty(textureId))
+                    {
+                        ri.texture = null;
+                    }
+                    else if (resolvedTex != null)
+                    {
+                        ri.texture = resolvedTex;
+                    }
+                    else if (!preserveMissingAssets)
+                    {
+                        ri.texture = null;
+                    }
+                    else
+                    {
+                        warnings?.Add($"Could not resolve Texture '{textureId}' on '{go.name}'; kept existing prefab texture.");
+                    }
                     ri.color = ReadRgba(compObj["color"]);
                     var uvObj = compObj["uvRect"] as JObject;
                     if (uvObj != null)

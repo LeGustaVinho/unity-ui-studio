@@ -15,7 +15,9 @@ import { rgbaToCss } from '../../utils/color';
 import { measureBrowserText } from '../../utils/textMeasure';
 import {
   Activity,
+  AlertTriangle,
   CornerDownLeft,
+  GitBranch,
   Palette,
   Pencil,
   Plus,
@@ -165,6 +167,24 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
             >
               {screen.kind === 'screen' ? '100%' : 'Popup'}
             </span>
+            {screen.unityPrefabLink?.mode === 'direct' && (
+              <span
+                title={`Prefab Direto Unity: ${screen.unityPrefabLink.unityAssetPath ?? screen.unityPrefabLink.sourcePrefabName} (GUID: ${screen.unityPrefabLink.unityPrefabGuid})`}
+                className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[8px] font-bold uppercase bg-red-500/25 text-red-200 border border-red-500/50 shrink-0"
+              >
+                <AlertTriangle className="w-2.5 h-2.5" />
+                Direct
+              </span>
+            )}
+            {screen.unityPrefabLink?.mode === 'variant' && (
+              <span
+                title={`Prefab Variant Unity: ${screen.unityPrefabLink.unityAssetPath ?? screen.unityPrefabLink.sourcePrefabName} (GUID: ${screen.unityPrefabLink.unityPrefabGuid})`}
+                className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[8px] font-bold uppercase bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 shrink-0"
+              >
+                <GitBranch className="w-2.5 h-2.5" />
+                Variant
+              </span>
+            )}
           </div>
           <div className="text-xs font-semibold text-zinc-100 truncate flex items-center gap-1.5 mt-0.5">
             {screen.kind === 'screen' ? (

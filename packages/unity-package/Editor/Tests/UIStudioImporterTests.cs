@@ -327,5 +327,321 @@ namespace UnityUIStudio.Editor.Tests
             Assert.AreEqual(GridLayoutGroup.Constraint.FixedColumnCount, glg.constraint);
             Assert.AreEqual(3, glg.constraintCount);
         }
+
+        [Test]
+        public void ImportProject_DirectLinkedPrefab_ModifiesOriginalInPlaceAndRetainsGuid()
+        {
+            UIStudioAssetResolver.EnsureUnityFolder($"{TestOutputRoot}/Originals");
+            var originalPrefabPath = $"{TestOutputRoot}/Originals/ShopDirectScreen.prefab";
+
+            // Build an existing Unity prefab with a preserved Shadow component, title, and removable child
+            var origRoot = new GameObject("ShopDirectScreen", typeof(RectTransform));
+            var origRt = origRoot.GetComponent<RectTransform>();
+            origRt.anchorMin = new Vector2(0.5f, 0.5f);
+            origRt.anchorMax = new Vector2(0.5f, 0.5f);
+            origRt.sizeDelta = new Vector2(720f, 1280f);
+            var origImg = origRoot.AddComponent<Image>();
+            origImg.color = Color.white;
+            var origShadow = origRoot.AddComponent<Shadow>();
+            origShadow.effectDistance = new Vector2(5f, -5f);
+
+            var titleGo = new GameObject("Title", typeof(RectTransform));
+            titleGo.transform.SetParent(origRoot.transform, false);
+            var titleTmp = titleGo.AddComponent<TextMeshProUGUI>();
+            titleTmp.text = "Old Title";
+            titleTmp.fontSize = 32f;
+
+            var obsoleteGo = new GameObject("ObsoleteBanner", typeof(RectTransform));
+            obsoleteGo.transform.SetParent(origRoot.transform, false);
+            obsoleteGo.AddComponent<Image>();
+
+            PrefabUtility.SaveAsPrefabAsset(origRoot, originalPrefabPath);
+            UnityEngine.Object.DestroyImmediate(origRoot);
+
+            var originalGuid = AssetDatabase.AssetPathToGUID(originalPrefabPath);
+            Assert.IsFalse(string.IsNullOrEmpty(originalGuid));
+
+            var project = new UIStudioProjectDto
+            {
+                schemaVersion = "1.0.0",
+                id = "test_direct",
+                name = "DirectPrefabTest",
+                featureOrder = new List<string> { "feat_shop" },
+                features = new Dictionary<string, FeatureGroupDto>
+                {
+                    ["feat_shop"] = new FeatureGroupDto
+                    {
+                        id = "feat_shop",
+                        name = "Shop",
+                        screenIds = new List<string> { "scr_direct" },
+                        entryScreenId = "scr_direct"
+                    }
+                },
+                screens = new Dictionary<string, ScreenDocumentDto>
+                {
+                    ["scr_direct"] = new ScreenDocumentDto
+                    {
+                        id = "scr_direct",
+                        featureId = "feat_shop",
+                        name = "ShopDirectScreen",
+                        kind = "screen",
+                        unityPrefabLink = new ScreenUnityPrefabLinkDto
+                        {
+                            mode = "direct",
+                            unityPrefabGuid = originalGuid,
+                            unityAssetPath = originalPrefabPath,
+                            sourcePrefabName = "ShopDirectScreen",
+                            originalNodeMap = new Dictionary<string, UnityPrefabNodeBindingDto>
+                            {
+                                ["up_root"] = new UnityPrefabNodeBindingDto
+                                {
+                                    hierarchyPath = "",
+                                    siblingIndices = new List<int>(),
+                                    originalName = "ShopDirectScreen"
+                                },
+                                ["up_title"] = new UnityPrefabNodeBindingDto
+                                {
+                                    hierarchyPath = "Title",
+                                    siblingIndices = new List<int> { 0 },
+                                    originalName = "Title"
+                                },
+                                ["up_obsolete"] = new UnityPrefabNodeBindingDto
+                                {
+                                    hierarchyPath = "ObsoleteBanner",
+                                    siblingIndices = new List<int> { 1 },
+                                    originalName = "ObsoleteBanner"
+                                }
+                            }
+                        },
+                        rootNodeId = "up_root",
+                        nodes = new Dictionary<string, UINodeDto>
+                        {
+                            ["up_root"] = new UINodeDto
+                            {
+                                id = "up_root",
+                                name = "ShopDirectScreen",
+                                active = true,
+                                childrenIds = new List<string> { "up_title", "node_badge" },
+                                rectTransform = new RectTransformDto
+                                {
+                                    anchorMin = new Vec2Dto { x = 0.5f, y = 0.5f },
+                                    anchorMax = new Vec2Dto { x = 0.5f, y = 0.5f },
+                                    sizeDelta = new Vec2Dto { x = 800f, y = 1280f }
+                                },
+                                components = new List<JObject>
+                                {
+                                    JObject.FromObject(new { type = "Image", enabled = true, imageType = "Simple", color = new { r = 0.1f, g = 0.2f, b = 0.3f, a = 1f } })
+                                }
+                            },
+                            ["up_title"] = new UINodeDto
+                            {
+                                id = "up_title",
+                                name = "HeaderTitle",
+                                active = true,
+                                parentId = "up_root",
+                                components = new List<JObject>
+                                {
+                                    JObject.FromObject(new { type = "TMP_Text", enabled = true, text = "Updated Title", fontSize = 48f })
+                                }
+                            },
+                            ["node_badge"] = new UINodeDto
+                            {
+                                id = "node_badge",
+                                name = "NewBadge",
+                                active = true,
+                                parentId = "up_root",
+                                rectTransform = new RectTransformDto { sizeDelta = new Vec2Dto { x = 120f, y = 40f } },
+                                components = new List<JObject>
+                                {
+                                    JObject.FromObject(new { type = "Image", enabled = true, imageType = "Simple", color = new { r = 1f, g = 0.8f, b = 0f, a = 1f } })
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            // Verify pre-flight impact inspection
+            var impact = UIStudioPrefabBuilder.InspectProjectImpact(project, TestOutputRoot);
+            Assert.AreEqual(1, impact.DirectOverwriteCount);
+            Assert.AreEqual(0, impact.VariantCount);
+            Assert.IsTrue(impact.LinkedScreens[0].AssetExistsInProject);
+            Assert.AreEqual(originalPrefabPath, impact.LinkedScreens[0].ResolvedAssetPath);
+
+            var res = UIStudioPrefabBuilder.ImportProject(project, null, new UIStudioImportOptions
+            {
+                OutputAssetFolder = TestOutputRoot,
+                GeneratePreviewScene = false
+            });
+
+            Assert.AreEqual(1, res.DirectPrefabsUpdated);
+            Assert.AreEqual(0, res.VariantsGenerated);
+            Assert.AreEqual(originalGuid, AssetDatabase.AssetPathToGUID(originalPrefabPath));
+
+            var updated = AssetDatabase.LoadAssetAtPath<GameObject>(originalPrefabPath);
+            Assert.IsNotNull(updated);
+            // Root sizeDelta updated (not forced to 0..1 stretch)
+            Assert.AreEqual(new Vector2(800f, 1280f), updated.GetComponent<RectTransform>().sizeDelta);
+            // Custom/extra Shadow component preserved untouched
+            var preservedShadow = updated.GetComponent<Shadow>();
+            Assert.IsNotNull(preservedShadow);
+            Assert.AreEqual(new Vector2(5f, -5f), preservedShadow.effectDistance);
+            // Title renamed and text updated
+            var renamedTitle = updated.transform.Find("HeaderTitle");
+            Assert.IsNotNull(renamedTitle);
+            Assert.AreEqual("Updated Title", renamedTitle.GetComponent<TMP_Text>().text);
+            Assert.AreEqual(48f, renamedTitle.GetComponent<TMP_Text>().fontSize);
+            // Obsolete child deleted
+            Assert.IsNull(updated.transform.Find("ObsoleteBanner"));
+            // New child added
+            var badge = updated.transform.Find("NewBadge");
+            Assert.IsNotNull(badge);
+            Assert.AreEqual(new Vector2(120f, 40f), badge.GetComponent<RectTransform>().sizeDelta);
+        }
+
+        [Test]
+        public void ImportProject_VariantLinkedPrefab_CreatesTruePrefabVariantWithoutModifyingBase()
+        {
+            UIStudioAssetResolver.EnsureUnityFolder($"{TestOutputRoot}/Base");
+            var basePrefabPath = $"{TestOutputRoot}/Base/BasePromoPopup.prefab";
+
+            var baseRoot = new GameObject("BasePromoPopup", typeof(RectTransform));
+            baseRoot.GetComponent<RectTransform>().sizeDelta = new Vector2(600f, 400f);
+            baseRoot.AddComponent<Image>().color = Color.white;
+
+            var labelGo = new GameObject("Label", typeof(RectTransform));
+            labelGo.transform.SetParent(baseRoot.transform, false);
+            labelGo.AddComponent<TextMeshProUGUI>().text = "Base Copy";
+
+            var optionalGo = new GameObject("OptionalTag", typeof(RectTransform));
+            optionalGo.transform.SetParent(baseRoot.transform, false);
+            optionalGo.AddComponent<Image>();
+
+            PrefabUtility.SaveAsPrefabAsset(baseRoot, basePrefabPath);
+            UnityEngine.Object.DestroyImmediate(baseRoot);
+
+            var baseGuid = AssetDatabase.AssetPathToGUID(basePrefabPath);
+            var baseAsset = AssetDatabase.LoadAssetAtPath<GameObject>(basePrefabPath);
+
+            var project = new UIStudioProjectDto
+            {
+                schemaVersion = "1.0.0",
+                id = "test_variant",
+                name = "VariantPrefabTest",
+                featureOrder = new List<string> { "feat_events" },
+                features = new Dictionary<string, FeatureGroupDto>
+                {
+                    ["feat_events"] = new FeatureGroupDto
+                    {
+                        id = "feat_events",
+                        name = "Events",
+                        screenIds = new List<string> { "pop_holiday" },
+                        entryScreenId = "pop_holiday"
+                    }
+                },
+                screens = new Dictionary<string, ScreenDocumentDto>
+                {
+                    ["pop_holiday"] = new ScreenDocumentDto
+                    {
+                        id = "pop_holiday",
+                        featureId = "feat_events",
+                        name = "HolidayPromoPopup",
+                        kind = "popup",
+                        unityPrefabLink = new ScreenUnityPrefabLinkDto
+                        {
+                            mode = "variant",
+                            unityPrefabGuid = baseGuid,
+                            unityAssetPath = basePrefabPath,
+                            sourcePrefabName = "BasePromoPopup",
+                            originalNodeMap = new Dictionary<string, UnityPrefabNodeBindingDto>
+                            {
+                                ["up_root"] = new UnityPrefabNodeBindingDto
+                                {
+                                    hierarchyPath = "",
+                                    siblingIndices = new List<int>(),
+                                    originalName = "BasePromoPopup"
+                                },
+                                ["up_label"] = new UnityPrefabNodeBindingDto
+                                {
+                                    hierarchyPath = "Label",
+                                    siblingIndices = new List<int> { 0 },
+                                    originalName = "Label"
+                                },
+                                ["up_opt"] = new UnityPrefabNodeBindingDto
+                                {
+                                    hierarchyPath = "OptionalTag",
+                                    siblingIndices = new List<int> { 1 },
+                                    originalName = "OptionalTag"
+                                }
+                            }
+                        },
+                        rootNodeId = "up_root",
+                        nodes = new Dictionary<string, UINodeDto>
+                        {
+                            ["up_root"] = new UINodeDto
+                            {
+                                id = "up_root",
+                                name = "BasePromoPopup",
+                                active = true,
+                                childrenIds = new List<string> { "up_label", "node_extra" },
+                                rectTransform = new RectTransformDto { sizeDelta = new Vec2Dto { x = 640f, y = 420f } },
+                                components = new List<JObject>
+                                {
+                                    JObject.FromObject(new { type = "Image", enabled = true, imageType = "Simple", color = new { r = 0.9f, g = 0.2f, b = 0.2f, a = 1f } })
+                                }
+                            },
+                            ["up_label"] = new UINodeDto
+                            {
+                                id = "up_label",
+                                name = "Label",
+                                active = true,
+                                parentId = "up_root",
+                                components = new List<JObject>
+                                {
+                                    JObject.FromObject(new { type = "TMP_Text", enabled = true, text = "Holiday Sale!", fontSize = 42f })
+                                }
+                            },
+                            ["node_extra"] = new UINodeDto
+                            {
+                                id = "node_extra",
+                                name = "SnowflakeIcon",
+                                active = true,
+                                parentId = "up_root",
+                                rectTransform = new RectTransformDto { sizeDelta = new Vec2Dto { x = 64f, y = 64f } },
+                                components = new List<JObject>
+                                {
+                                    JObject.FromObject(new { type = "Image", enabled = true, imageType = "Simple", color = new { r = 1f, g = 1f, b = 1f, a = 1f } })
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            var res = UIStudioPrefabBuilder.ImportProject(project, null, new UIStudioImportOptions
+            {
+                OutputAssetFolder = TestOutputRoot,
+                GeneratePreviewScene = false
+            });
+
+            Assert.AreEqual(0, res.DirectPrefabsUpdated);
+            Assert.AreEqual(1, res.VariantsGenerated);
+
+            // Base prefab MUST remain 100% untouched
+            var reloadedBase = AssetDatabase.LoadAssetAtPath<GameObject>(basePrefabPath);
+            Assert.AreEqual("Base Copy", reloadedBase.transform.Find("Label").GetComponent<TMP_Text>().text);
+            Assert.IsTrue(reloadedBase.transform.Find("OptionalTag").gameObject.activeSelf);
+            Assert.IsNull(reloadedBase.transform.Find("SnowflakeIcon"));
+
+            // Generated asset MUST be a true Unity Prefab Variant inheriting from baseAsset
+            var variant = res.Manifest.FindScreen("pop_holiday").prefab;
+            Assert.IsNotNull(variant);
+            Assert.AreEqual(PrefabAssetType.Variant, PrefabUtility.GetPrefabAssetType(variant));
+            Assert.AreEqual(baseAsset, PrefabUtility.GetCorrespondingObjectFromSource(variant));
+            Assert.AreEqual("Holiday Sale!", variant.transform.Find("Label").GetComponent<TMP_Text>().text);
+            Assert.IsFalse(variant.transform.Find("OptionalTag").gameObject.activeSelf);
+            Assert.IsNotNull(variant.transform.Find("SnowflakeIcon"));
+            Assert.IsTrue(res.Warnings.Exists(w => w.Contains("OptionalTag") && w.Contains("deactivated")));
+        }
     }
 }

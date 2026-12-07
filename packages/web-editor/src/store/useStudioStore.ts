@@ -3,6 +3,7 @@ import { produce } from 'immer';
 import {
   AlternativeKind,
   AssetFavoriteKind,
+  buildOriginalNodeMapFromPrefab,
   CanvasScalerConfig,
   createDefaultComponent,
   createId,
@@ -25,12 +26,14 @@ import {
   ScreenDocument,
   ScreenKind,
   ScreenTransition,
+  ScreenUnityPrefabLink,
   SpriteAsset,
   TransitionAction,
   UIComponent,
   UIComponentType,
   UINode,
   UIStudioProject,
+  UnityPrefabImportMode,
   UnitySyncCatalog,
   validateProject,
   Vec2,
@@ -349,6 +352,11 @@ export interface StudioState {
   unitySyncModalOpen: boolean;
   exportModalOpen: boolean;
   exportPreselectedFeatureIds: string[] | null;
+  importUnityPrefabModal: {
+    open: boolean;
+    preselectedPrefabId: string | null;
+    preselectedFeatureId: string | null;
+  };
   nineSliceSpriteId: string | null;
   toastMessage: string | null;
 
@@ -400,6 +408,11 @@ export interface StudioState {
   setUnityScanFolders: (projectPath: string, scanFolders: string[]) => void;
   setExportModalOpen: (open: boolean) => void;
   openExportModalForFeatures: (featureIds: string[] | null) => void;
+  openImportUnityPrefabModal: (opts?: {
+    prefabId?: string | null;
+    featureId?: string | null;
+  }) => void;
+  closeImportUnityPrefabModal: () => void;
   setNineSliceSpriteId: (spriteId: string | null) => void;
   showToast: (msg: string) => void;
 
@@ -410,9 +423,18 @@ export interface StudioState {
   addScreenOrPopup: (featureId: string, name: string, kind: ScreenKind) => void;
   importPrefabAsScreen: (
     prefabId: string,
-    featureId?: string | null,
-    kind?: ScreenKind
+    options?: {
+      featureId?: string | null;
+      kind?: ScreenKind;
+      mode?: UnityPrefabImportMode;
+      name?: string;
+    }
   ) => Promise<string | null>;
+  setScreenUnityPrefabLinkMode: (
+    screenId: string,
+    mode: UnityPrefabImportMode
+  ) => void;
+  unlinkScreenFromUnityPrefab: (screenId: string) => void;
   renameScreen: (screenId: string, name: string) => void;
   moveScreenToFeature: (screenId: string, targetFeatureId: string) => void;
   deleteScreen: (screenId: string) => void;
@@ -733,14 +755,20 @@ export const useStudioStore = create<StudioState>((set, get) => {
     unitySyncModalOpen: false,
     exportModalOpen: false,
     exportPreselectedFeatureIds: null,
+    importUnityPrefabModal: {
+      open: false,
+      preselectedPrefabId: null,
+      preselectedFeatureId: null,
+    },
     nineSliceSpriteId: null,
     toastMessage: null,
 
     showToast: (msg) => {
       set({ toastMessage: msg });
+      const duration = msg.length > 75 ? 4800 : 3200;
       setTimeout(() => {
         if (get().toastMessage === msg) set({ toastMessage: null });
-      }, 3200);
+      }, duration);
     },
 
     setWorkspaceModalOpen: (open) => {
@@ -2715,10 +2743,58 @@ export const useStudioStore = create<StudioState>((set, get) => {
       return loaded;
     },
 
-    importPrefabAsScreen: async (prefabId, explicitFeatureId, explicitKind) => {
+    openImportUnityPrefabModal: (opts) =>
+      set({
+        importUnityPrefabModal: {
+          open: true,
+          preselectedPrefabId: opts?.prefabId ?? null,
+          preselectedFeatureId: opts?.featureId ?? null,
+        },
+      }),
+
+    closeImportUnityPrefabModal: () =>
+      set({
+        importUnityPrefabModal: {
+          open: false,
+          preselectedPrefabId: null,
+          preselectedFeatureId: null,
+        },
+      }),
+
+    setScreenUnityPrefabLinkMode: (screenId, mode) => {
+      const existing = get().project.screens[screenId];
+      if (!existing?.unityPrefabLink) return;
+      get().commitProject((draft) => {
+        const sc = draft.screens[screenId];
+        if (sc?.unityPrefabLink) {
+          sc.unityPrefabLink.mode = mode;
+        }
+      });
+      get().showToast(
+        mode === 'direct'
+          ? `⚠ "${existing.name}" switched to Direct Prefab mode — exporting will modify the original Unity prefab.`
+          : `"${existing.name}" switched to Prefab Variant mode — original Unity prefab will stay intact.`
+      );
+    },
+
+    unlinkScreenFromUnityPrefab: (screenId) => {
+      const existing = get().project.screens[screenId];
+      if (!existing?.unityPrefabLink) return;
+      get().commitProject((draft) => {
+        const sc = draft.screens[screenId];
+        if (sc) {
+          delete sc.unityPrefabLink;
+        }
+      });
+      get().showToast(
+        `Unlinked "${existing.name}" from Unity prefab (now a standalone Studio ${existing.kind}).`
+      );
+    },
+
+    importPrefabAsScreen: async (prefabId, options) => {
       const state = get();
       const targetFeatureId =
-        explicitFeatureId ??
+        options?.featureId ??
         state.activeFeatureId ??
         state.project.featureOrder[0] ??
         null;
@@ -2736,14 +2812,30 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }
 
       const kind: ScreenKind =
-        explicitKind ??
+        options?.kind ??
         (/popup|modal|dialog/i.test(prefab.name) ? 'popup' : 'screen');
       const screenId = createId(kind === 'popup' ? 'pop' : 'scr');
       const clonedNodes = clone(prefab.nodes);
 
-      // Ensure Screen roots stretch 100% Canvas in Web Editor
+      const linkMode =
+        prefab.unityPrefabGuid && options?.mode ? options.mode : undefined;
+      const unityPrefabLink: ScreenUnityPrefabLink | undefined =
+        linkMode && prefab.unityPrefabGuid
+          ? {
+              mode: linkMode,
+              unityPrefabGuid: prefab.unityPrefabGuid,
+              unityAssetPath: prefab.unityAssetPath,
+              sourcePrefabName: prefab.name,
+              sourcePrefabId: prefab.id,
+              importedAt: new Date().toISOString(),
+              originalNodeMap: buildOriginalNodeMapFromPrefab(prefab),
+            }
+          : undefined;
+
+      // Preserve the real root RectTransform for Unity-linked prefabs;
+      // only force 100% Canvas Stretch for standalone Studio screens.
       const rootNode = clonedNodes[prefab.rootNodeId];
-      if (rootNode && kind === 'screen') {
+      if (rootNode && kind === 'screen' && !unityPrefabLink) {
         rootNode.rectTransform = {
           ...rootNode.rectTransform,
           anchorMin: { x: 0, y: 0 },
@@ -2756,10 +2848,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
       const feat = state.project.features[targetFeatureId];
       const screenCount = feat.screenIds.length;
+      const finalName = options?.name?.trim() || prefab.name;
       const newScreen: ScreenDocument = {
         id: screenId,
         featureId: targetFeatureId,
-        name: prefab.name,
+        name: finalName,
         kind,
         ...(kind === 'popup'
           ? {
@@ -2770,6 +2863,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
               },
             }
           : {}),
+        ...(unityPrefabLink ? { unityPrefabLink } : {}),
         rootNodeId: prefab.rootNodeId,
         nodes: clonedNodes,
         flowPosition: {
@@ -2794,7 +2888,18 @@ export const useStudioStore = create<StudioState>((set, get) => {
         selectedNodeIds: [prefab.rootNodeId],
         leftTab: 'features',
       });
-      get().showToast(`Imported "${prefab.name}" as ${kind} into "${feat.name}"`);
+
+      if (unityPrefabLink?.mode === 'direct') {
+        get().showToast(
+          `⚠ "${finalName}" linked directly to Unity prefab (GUID ${unityPrefabLink.unityPrefabGuid.slice(0, 8)}…) — exporting "${feat.name}" will modify the original Unity prefab!`
+        );
+      } else if (unityPrefabLink?.mode === 'variant') {
+        get().showToast(
+          `Imported "${finalName}" as Unity Prefab Variant (base GUID ${unityPrefabLink.unityPrefabGuid.slice(0, 8)}…) into "${feat.name}".`
+        );
+      } else {
+        get().showToast(`Imported "${finalName}" as ${kind} into "${feat.name}"`);
+      }
       return screenId;
     },
 
