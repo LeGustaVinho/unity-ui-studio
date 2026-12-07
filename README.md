@@ -38,8 +38,9 @@ The desktop app starts the local companion bridge. Install the [Unity package](#
 | **Unity components** | Add images, TextMesh Pro text and inputs, buttons, toggles, sliders, dropdowns, scroll views, and masks. **Advanced** mode exposes `CanvasScaler`, nested canvases, and layout groups. |
 | **Reusable templates** | Turn a hierarchy into a template, edit it in isolation, and apply, revert, or unpack instance overrides. |
 | **Assets and 9-slicing** | Upload images and fonts, fine-tune 9-slice borders with a live preview, and sync Unity sprites, fonts, and prefabs. |
+| **Linked Unity prefabs** | Import existing Unity screen/popup prefabs into a feature as a **Direct Prefab** (in-place update retaining GUID) or a **Prefab Variant**, with safety alerts at import, edit, and export. |
 | **Flow map and interactive preview** | Wire buttons to screens or popups in **Flow** and test the navigation in **Play**. |
-| **Unity handoff** | Export a JSON manifest or a portable ZIP. The Unity package generates uGUI prefabs, a flow manifest, and an optional preview scene. |
+| **Unity handoff** | Export a JSON manifest or a portable ZIP. The Unity package generates uGUI prefabs, updates direct-linked prefabs or variants, and builds a flow manifest and optional preview scene. |
 
 ## Workflow
 
@@ -140,6 +141,8 @@ Open **Export** and choose **Entire Project** or **Selected Features**. A featur
 
 Unity-synced assets carry their original GUIDs. The ZIP bundles local uploads, so keep the referenced Unity assets and their `.meta` files available in the target project.
 
+When the export scope includes screens or popups linked to Unity prefabs, **Export** displays an impact summary listing every **Direct Prefab** (asset path, GUID, and duplicate-GUID conflict check) and every **Prefab Variant**. Exports containing one or more **Direct Prefab** overwrites require checking an explicit confirmation box before downloading or sending directly to Unity.
+
 ## Unity integration
 
 ### Install the Unity package
@@ -168,26 +171,51 @@ Unity UI Studio uses a single automatic, incremental **Sync with Unity** workflo
    - Runs Unity **headless in the background** when the project is closed — or reuses your **already-open Unity Editor** automatically without conflicts.
    - Syncs **incrementally** (only added, modified, or removed sprites, 9-slice borders, SpriteAtlases, fonts, nested prefabs, prefab variants, non-browser `.psd`/`.tga`/`.tif` previews, and round-trip `unityPreservedData`). When nothing changed, Sync finishes in under a second without launching Unity.
 
-To reuse a synced prefab in Design, insert it from **Templates**. To use it as the basis of a full screen or popup, use **Import as Screen / Popup into active Feature** on the template. Use **Force full resync** inside the Sync modal if you ever want to rebuild the entire catalog from scratch.
+To reuse a synced prefab as a component inside a screen, insert it from **Assets → Templates**. To edit an existing Unity screen or popup as part of a feature while retaining its GUID, use the [Direct & Variant prefab import workflow](#import-unity-prefabs-as-screens-or-popups-direct--variant). Use **Force full resync** inside the Sync modal if you ever want to rebuild the entire catalog from scratch.
+
+### Import Unity prefabs as screens or popups (Direct & Variant)
+
+You can import any synced Unity prefab (such as an existing screen or popup) into a feature while retaining its original `unityPrefabGuid`:
+
+1. Click the **Import Unity Prefab** (`Link`) icon on a feature row in **Design → Features**, or click **Import as Screen / Popup** on any Unity prefab card in **Assets → Templates**.
+2. Search and select the synced Unity prefab, pick the target feature, choose **Screen** or **Popup**, and select one of the two GUID-retaining link modes:
+
+| Mode | What happens when imported into Unity | Original Unity prefab |
+| --- | --- | --- |
+| **Prefab Variant** *(recommended)* | Instantiates the original prefab by GUID, applies your Studio changes as clean overrides and added GameObjects, and saves a true Unity **Prefab Variant** under `<Target Assets Folder>/<Project>/Features/<Feature>/<Screen>.prefab`. | **Untouched** |
+| **Direct Prefab** *(in-place update)* | Loads the original prefab by GUID (`PrefabUtility.LoadPrefabContents`), reconciles edits in-place while preserving custom scripts, `UnityEvent`s, internal FileIDs, and base variant inheritance, and saves back to the original asset path. | **Modified in-place (GUID retained)** |
+
+#### Built-in safety warnings and confirmations
+
+Because **Direct Prefab** mode modifies existing assets in your Unity project, Unity UI Studio surfaces warnings and confirmation gates at every stage:
+
+- **When importing into a feature**: Direct mode displays a red impact warning showing the exact Unity asset path and GUID (plus a conflict alert if another screen already directly targets the same GUID) and disables confirmation until you check the acknowledgment box. Variant mode displays an informational notice explaining the output path and Unity's variant rules.
+- **While editing**: Linked screens show `DIRECT` or `VARIANT` badges in **Features** and **Flow**, a persistent alert banner above the canvas, and a **Unity Prefab Link** card in the inspector where you can switch between **Direct** and **Variant** or **Unlink** the screen into a standalone asset. Linked screens preserve the prefab's real root `RectTransform` instead of locking it to full-screen stretch.
+- **When exporting**: **Export** highlights all Direct overwrites and Prefab Variants in the selected scope, appends warnings to the export bundle, and requires explicit checkbox confirmation when Direct overwrites are present.
+- **When importing in Unity**: **Tools → Unity UI Studio → Import from Web Studio** runs a fast pre-flight inspection (`Inspect`) showing `HelpBox` warnings for every affected prefab and requires confirming a **Confirm Direct Prefab Overwrite** dialog before writing any existing prefab.
+
+> **Notes on Unity Variant & Nested Prefab rules:** Unity does not allow destroying or reparenting inherited GameObjects or removing inherited components inside a Prefab Variant or nested prefab instance. If you delete an inherited object or component in Studio, the Unity importer safely deactivates (`SetActive(false)`) or disables it and records an explicit warning in **Progress & Diagnostics**. Any **Alternatives / States** created on a linked screen are always exported as separate prefabs under `Features/<Feature>/Alternatives/` and never overwrite the original prefab.
 
 ### Import the prototype into Unity
 
 1. In Unity, open **Tools → Unity UI Studio → Import from Web Studio**.
 2. Browse to the exported `.uistudio.json` or `.uistudio.zip`. For a direct export, select the manifest inside `Assets/UIStudioExports/`. Set **Target Assets Folder** to a path under `Assets/` such as `Assets/UIStudioGenerated`.
-3. Select **Import UI Package Deterministically**. Review **Progress & Diagnostics** for missing references or other import warnings.
+3. Review the pre-flight impact boxes (if the export contains **Direct Prefab** overwrites or **Prefab Variants**) and click **Import UI Package Deterministically** (or **Import Package & Modify N Existing Prefab(s)**). Confirm the overwrite dialog if prompted, then review **Progress & Diagnostics** for updated paths or warnings.
 4. With **Generate Playable Preview Scene** enabled, choose **Open Preview Scene** and enter Play mode. Repeat the shop, details, and confirmation journey from the browser prototype.
 
 | Output | What Unity generates |
 | --- | --- |
-| **Prefabs** | GameObject hierarchies for screens, popups, and alternatives, with uGUI and TextMesh Pro components. Templates are generated in dependency order or reused when their source prefab resolves by GUID. |
+| **Prefabs** | Standalone uGUI/TMP prefabs for new screens, popups, and alternatives; true **Prefab Variants** for variant-linked screens; and **in-place GUID-preserving updates** for direct-linked screens. Reusable templates are built in dependency order or reused by GUID. |
 | **Flow manifest** | A `*_FlowManifest.asset` ScriptableObject containing the feature entry screens, prefab references, and button transitions. |
 | **Preview scene** | An optional `*_Preview.unity` scene that runs the imported flow with the package's preview runner. |
 
-The importer creates a subfolder named for the Studio project under **Target Assets Folder**. Reimporting the same project to the same folder writes the generated prefabs and flow manifest at their existing paths. Keep game-specific changes in your own scene or in prefabs that reference the generated output, and use a separate target folder when comparing two exports side by side.
+The importer creates a subfolder named for the Studio project under **Target Assets Folder**. Reimporting the same project to the same folder updates the generated prefabs and flow manifest at their existing paths (and updates direct-linked prefabs in-place at their original paths). Keep game-specific changes in your own scene or in prefabs that reference the generated output, and use a separate target folder when comparing two exports side by side.
 
 ### What carries through a round trip
 
 The Editor sync records Unity-specific data alongside the editable layout. The importer can restore serialized custom components, persistent UnityEvents, material references, navigation, tags, layers, and non-UI child transforms when their dependencies are available in the target project. Test gameplay scripts and UnityEvent behavior in Unity Play mode.
+
+For **Direct Prefab** updates, the importer patches the loaded prefab in-place (`PrefabUtility.LoadPrefabContents`), retaining its original asset GUID, internal FileIDs, custom `MonoBehaviour`s, serialized references, nested prefabs, and parent Prefab Variant inheritance — leaving untouched GameObjects and components with zero unintended YAML diff.
 
 If a synced template resolves to an existing Unity prefab by GUID, Unity uses that source prefab and applies supported overrides to its instances. Use **Unpack** in Studio when you want to export an edited instance as its own hierarchy. For a cross-project handoff, bring over the referenced scripts and assets with their `.meta` files and review the import diagnostics in the destination project.
 
@@ -211,6 +239,7 @@ The **Features Root Folder** holds Studio's editable project data. Each project 
 | A prefab or asset is missing from **Assets** | Run **Sync with Unity** and verify that the asset's folder is listed in **Asset Folders to Sync** (or enable **Force full resync**). |
 | An imported sprite or font is missing | Use the ZIP for Studio uploads. For assets synced from Unity, check that the target project has the referenced assets and GUIDs, then review **Progress & Diagnostics**. |
 | A button leads to a missing screen after a feature export | Include both the source and destination features in **Selected Features**, or export the entire project. |
+| A linked Unity prefab's GUID is missing on import | Ensure the original `.prefab` and `.prefab.meta` exist in the target Unity project. When a GUID cannot be resolved, the importer safely falls back to generating a standalone prefab in the target folder and logs a warning. |
 | A connection disappears when filtering Flow | Select **All Features** to see connections across features. The filtered view shows edges whose source and destination are both visible. |
 | A button responds visually but leaves the current screen unchanged | Check the **Interaction Log** in Play and verify that the button GameObject has a connection in Flow. |
 
