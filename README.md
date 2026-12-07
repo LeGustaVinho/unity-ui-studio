@@ -158,11 +158,17 @@ The package ID is `com.cozyorchards.unity-ui-studio`. Its manifest declares uGUI
 
 ### Bring assets into Studio
 
-**Disk scan.** In Studio, open **Sync**, enter the project root that contains `Assets/`, and list asset folders such as `Assets/UI` and `Assets/Fonts`, one per line. Choose **Scan Unity Project**. The bridge can read the catalog with Unity closed, including standalone UI prefabs and sprite metadata such as GUIDs, pixels per unit, and 9-slice borders.
+Unity UI Studio uses a single automatic, incremental **Sync with Unity** workflow powered by the **Unity CLI** on Windows and macOS — you do not need to open the Unity Editor manually.
 
-**Unity Editor sync.** Keep Studio or the bridge running at `http://localhost:4173`. In Unity, open **Tools → Unity UI Studio → Sync to Web Studio**, specify the asset folders, and click **Sync Resolved Prefabs, Sprites (9-Slice) & Fonts to Web Studio**. Use this path for nested prefabs and prefab variants, which Unity resolves before sending the catalog. In Studio, browse the synced items under **Assets** or refresh the catalog with **Sync → Pull Live Editor Catalog**.
+1. In Studio, open **Sync**, pick your local Unity 6 project folder (or select one of the automatically detected Unity projects), and list asset folders such as `Assets` or `Assets/UI`, one per line.
+2. Click **Sync with Unity**. Studio automatically handles the full pipeline and reports live progress at every step:
+   - Installs the **Unity CLI** automatically if it is not yet on your machine.
+   - Checks `ProjectSettings/ProjectVersion.txt` against installed Unity Editors. If the exact version is missing, Studio pauses to ask whether you want to **use an already-installed Unity 6+ version** or **confirm downloading and installing** the exact version.
+   - Ensures the `com.cozyorchards.unity-ui-studio` package is installed in `Packages/manifest.json` using the copy bundled with the app.
+   - Runs Unity **headless in the background** when the project is closed — or reuses your **already-open Unity Editor** automatically without conflicts.
+   - Syncs **incrementally** (only added, modified, or removed sprites, 9-slice borders, SpriteAtlases, fonts, nested prefabs, prefab variants, non-browser `.psd`/`.tga`/`.tif` previews, and round-trip `unityPreservedData`). When nothing changed, Sync finishes in under a second without launching Unity.
 
-To reuse a synced prefab in Design, insert it from **Templates**. To use it as the basis of a full screen or popup, use **Import as Screen / Popup into active Feature** on the template.
+To reuse a synced prefab in Design, insert it from **Templates**. To use it as the basis of a full screen or popup, use **Import as Screen / Popup into active Feature** on the template. Use **Force full resync** inside the Sync modal if you ever want to rebuild the entire catalog from scratch.
 
 ### Import the prototype into Unity
 
@@ -202,7 +208,7 @@ The **Features Root Folder** holds Studio's editable project data. Each project 
 | Symptom | What to check |
 | --- | --- |
 | Edits show **Local IDB** | Check that the desktop app or the companion bridge is running. Open the [bridge health endpoint](http://localhost:4173/api/health), reopen the editor, and save again. **Saved** confirms the bridge write. |
-| A nested prefab or variant is missing from **Assets** | Sync it from the Unity Editor and include the folder that contains the prefab in the sync list. |
+| A prefab or asset is missing from **Assets** | Run **Sync with Unity** and verify that the asset's folder is listed in **Asset Folders to Sync** (or enable **Force full resync**). |
 | An imported sprite or font is missing | Use the ZIP for Studio uploads. For assets synced from Unity, check that the target project has the referenced assets and GUIDs, then review **Progress & Diagnostics**. |
 | A button leads to a missing screen after a feature export | Include both the source and destination features in **Selected Features**, or export the entire project. |
 | A connection disappears when filtering Flow | Select **All Features** to see connections across features. The filtered view shows edges whose source and destination are both visible. |

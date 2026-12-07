@@ -96,6 +96,7 @@ export const TopBar: React.FC = () => {
   const bridgeOnline = useStudioStore((s) => s.bridgeOnline);
   const workspaceRootPath = useStudioStore((s) => s.workspaceRootPath);
   const unityEditorConnected = useStudioStore((s) => s.unityEditorConnected);
+  const activeUnitySyncJob = useStudioStore((s) => s.activeUnitySyncJob);
   const projectList = useStudioStore((s) => s.projectList);
 
   const setMode = useStudioStore((s) => s.setMode);
@@ -421,22 +422,51 @@ export const TopBar: React.FC = () => {
           <span>Advanced</span>
         </button>
 
-        {/* Sync Unity Button */}
+        {/* Unified Sync Unity Button */}
         <button
           onClick={() => setUnitySyncModalOpen(true)}
-          className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-100 cursor-pointer whitespace-nowrap"
+          title={
+            activeUnitySyncJob?.status === 'running'
+              ? `Syncing with Unity (${activeUnitySyncJob.progress}%): ${activeUnitySyncJob.stageLabel}`
+              : activeUnitySyncJob?.status === 'awaiting-action'
+                ? 'Unity Sync needs your confirmation'
+                : 'Sync with Unity Project'
+          }
+          className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap transition ${
+            activeUnitySyncJob?.status === 'awaiting-action'
+              ? 'bg-amber-600/25 hover:bg-amber-600/35 border-amber-400/60 text-amber-200'
+              : activeUnitySyncJob?.status === 'running'
+                ? 'bg-blue-600/25 hover:bg-blue-600/35 border-blue-400/60 text-blue-200'
+                : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-100'
+          }`}
         >
           <span
             className={`w-2 h-2 rounded-full ${
-              unityEditorConnected
-                ? 'bg-emerald-400'
-                : bridgeOnline
-                  ? 'bg-blue-400'
-                  : 'bg-zinc-500'
+              activeUnitySyncJob?.status === 'awaiting-action'
+                ? 'bg-amber-400 animate-pulse'
+                : activeUnitySyncJob?.status === 'running'
+                  ? 'bg-blue-400 animate-pulse'
+                  : unityEditorConnected
+                    ? 'bg-emerald-400'
+                    : bridgeOnline
+                      ? 'bg-blue-400'
+                      : 'bg-zinc-500'
             }`}
           />
-          <RefreshCw className="w-3.5 h-3.5 text-zinc-300" />
-          <span>Sync</span>
+          <RefreshCw
+            className={`w-3.5 h-3.5 ${
+              activeUnitySyncJob?.status === 'running'
+                ? 'text-blue-300 animate-spin'
+                : 'text-zinc-300'
+            }`}
+          />
+          <span>
+            {activeUnitySyncJob?.status === 'running'
+              ? `Syncing ${activeUnitySyncJob.progress}%`
+              : activeUnitySyncJob?.status === 'awaiting-action'
+                ? 'Sync Action'
+                : 'Sync'}
+          </span>
         </button>
 
         {/* Export Button */}

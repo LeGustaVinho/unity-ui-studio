@@ -16,6 +16,8 @@ extraResources:
     to: web-editor
   - from: assets
     to: assets
+  - from: ../unity-package
+    to: unity-package
 
 win:
   icon: assets/icon.ico

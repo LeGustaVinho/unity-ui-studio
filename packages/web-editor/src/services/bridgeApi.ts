@@ -3,31 +3,22 @@ import {
   PrefabAsset,
   ScreenDocument,
   SpriteAsset,
-  SpriteAtlasAsset,
   UIStudioProject,
+  UnityEnvironmentStatus,
+  UnityPrefabSummary,
   UnitySyncCatalog,
+  UnitySyncCatalogSummary,
+  UnitySyncEditorResolution,
+  UnitySyncJobSnapshot,
 } from '@unity-ui-studio/schema';
 
-export interface UnityPrefabSummary {
-  id: string;
-  name: string;
-  category: string;
-  source: 'local' | 'unity-sync';
-  unityPrefabGuid?: string;
-  unityAssetPath?: string;
-  nodeCount: number;
-}
-
-export interface UnitySyncCatalogSummary {
-  projectPath: string;
-  syncedAt: string;
-  source: 'disk-scan' | 'unity-editor' | 'hybrid';
-  sprites: SpriteAsset[];
-  fonts: FontAsset[];
-  spriteAtlases?: SpriteAtlasAsset[];
-  prefabs: UnityPrefabSummary[];
-  warnings: string[];
-}
+export type {
+  UnityEnvironmentStatus,
+  UnityPrefabSummary,
+  UnitySyncCatalogSummary,
+  UnitySyncEditorResolution,
+  UnitySyncJobSnapshot,
+};
 
 export interface BridgeHealth {
   ok: boolean;
@@ -250,18 +241,88 @@ export const bridgeApi = {
     return res.font;
   },
 
-  async scanUnityProject(
+  async getUnityEnvironment(): Promise<UnityEnvironmentStatus> {
+    return await fetchJson<UnityEnvironmentStatus>('/api/unity/environment');
+  },
+
+  async getActiveUnitySyncJob(): Promise<{ job: UnitySyncJobSnapshot | null }> {
+    return await fetchJson<{ job: UnitySyncJobSnapshot | null }>(
+      '/api/unity/sync/active'
+    );
+  },
+
+  async startUnitySync(
     projectPath: string,
-    scanFolders: string[]
-  ): Promise<UnitySyncCatalogSummary> {
-    const res = await fetchJson<{ catalog: UnitySyncCatalogSummary }>(
-      '/api/unity/scan',
+    scanFolders: string[],
+    options?: { forceFull?: boolean; editorVersionOverride?: string }
+  ): Promise<UnitySyncJobSnapshot> {
+    const res = await fetchJson<{ job: UnitySyncJobSnapshot }>(
+      '/api/unity/sync',
       {
         method: 'POST',
-        body: JSON.stringify({ projectPath, scanFolders }),
+        body: JSON.stringify({
+          projectPath,
+          scanFolders,
+          forceFull: Boolean(options?.forceFull),
+          editorVersionOverride: options?.editorVersionOverride,
+        }),
       }
     );
-    return res.catalog;
+    return res.job;
+  },
+
+  async getUnitySyncJob(jobId: string): Promise<UnitySyncJobSnapshot> {
+    const res = await fetchJson<{ job: UnitySyncJobSnapshot }>(
+      `/api/unity/sync/jobs/${encodeURIComponent(jobId)}`
+    );
+    return res.job;
+  },
+
+  async cancelUnitySyncJob(jobId: string): Promise<boolean> {
+    const res = await fetchJson<{ ok: boolean }>(
+      `/api/unity/sync/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: 'POST' }
+    );
+    return res.ok;
+  },
+
+  async resolveUnitySyncEditor(
+    jobId: string,
+    choice: UnitySyncEditorResolution
+  ): Promise<UnitySyncJobSnapshot> {
+    const res = await fetchJson<{ job: UnitySyncJobSnapshot }>(
+      `/api/unity/sync/jobs/${encodeURIComponent(jobId)}/resolve-editor`,
+      {
+        method: 'POST',
+        body: JSON.stringify(choice),
+      }
+    );
+    return res.job;
+  },
+
+  async resumeUnitySyncJob(jobId: string): Promise<UnitySyncJobSnapshot> {
+    const res = await fetchJson<{ job: UnitySyncJobSnapshot }>(
+      `/api/unity/sync/jobs/${encodeURIComponent(jobId)}/resume`,
+      { method: 'POST' }
+    );
+    return res.job;
+  },
+
+  async startUnityAuthLogin(): Promise<{
+    ok: boolean;
+    authUrl?: string;
+    message?: string;
+  }> {
+    return await fetchJson('/api/unity/auth/login', { method: 'POST' });
+  },
+
+  async activateUnityLicense(
+    mode: 'entitlement' | 'personal' = 'entitlement'
+  ): Promise<{ ok: boolean; message?: string }> {
+    return await fetchJson('/api/unity/license/activate', {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    });
   },
 
   async getUnityCatalogSummary(): Promise<{

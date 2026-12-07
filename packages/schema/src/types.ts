@@ -1,4 +1,5 @@
 export const SCHEMA_VERSION = '1.0.0' as const;
+export const UNITY_SYNC_PROTOCOL_VERSION = '1.1.0' as const;
 
 export const ADVANCED_LAYOUT_COMPONENT_TYPES = [
   'HorizontalLayoutGroup',
@@ -834,6 +835,7 @@ export interface UnityProjectLink {
   scanFolders: string[];
   lastSyncedAt?: string;
   unityEditorConnected?: boolean;
+  preferredEditorVersion?: string;
 }
 
 export type AssetFavoriteKind = 'template' | 'sprite' | 'atlas' | 'font';
@@ -867,16 +869,238 @@ export interface UIStudioProject {
 }
 
 // ---------------------------------------------------------------------------
-// Unity Sync Catalog Payload (Disk Scan + Unity Editor Resolved Prefabs)
+// Unified Incremental Unity Sync Contracts (Unity CLI + Live Editor)
 // ---------------------------------------------------------------------------
+
+export type SyncedAssetKind =
+  | 'sprite'
+  | 'font'
+  | 'tmpFont'
+  | 'atlas'
+  | 'prefab'
+  | 'other';
+
+export interface SyncedAssetRecord {
+  guid: string;
+  assetPath: string;
+  kind: SyncedAssetKind;
+  /** Unity AssetDatabase.GetAssetDependencyHash(path) */
+  unityDependencyHash?: string;
+  /** Fast disk stat fingerprints for Stage 1 pre-flight change detection */
+  fileMtimeMs?: number;
+  fileSize?: number;
+  metaMtimeMs?: number;
+  metaSize?: number;
+  /** Direct/transitive Unity asset GUIDs this asset depends on */
+  dependencyGuids: string[];
+  /** Catalog output IDs produced by this source GUID */
+  producedSpriteIds?: string[];
+  producedFontIds?: string[];
+  producedAtlasIds?: string[];
+  producedPrefabIds?: string[];
+}
+
+export interface UnityIncrementalSyncState {
+  schemaVersion: 2;
+  exporterVersion: string;
+  projectPath: string;
+  scanFolders: string[];
+  lastSyncedAt: string;
+  assetsByGuid: Record<string, SyncedAssetRecord>;
+  /** Tracked C# script mtime/size fingerprint to catch custom component serialization changes */
+  scriptSignature?: string;
+}
+
+export interface UnitySyncStats {
+  added: number;
+  modified: number;
+  removed: number;
+  unchanged: number;
+  rasterized?: number;
+}
 
 export interface UnitySyncCatalog {
   projectPath: string;
   syncedAt: string;
-  source: 'disk-scan' | 'unity-editor' | 'hybrid';
+  source: 'unity-editor' | 'disk-scan' | 'hybrid';
   sprites: SpriteAsset[];
   fonts: FontAsset[];
   spriteAtlases?: SpriteAtlasAsset[];
   prefabs: PrefabAsset[];
   warnings: string[];
+  lastSyncStats?: UnitySyncStats;
 }
+
+export interface UnityPrefabSummary {
+  id: string;
+  name: string;
+  category: string;
+  source: AssetSource;
+  unityPrefabGuid?: string;
+  unityAssetPath?: string;
+  nodeCount: number;
+  /** Deterministic content hash so Web Editor can invalidate modified cached templates */
+  contentHash?: string;
+}
+
+export interface UnitySyncCatalogSummary {
+  projectPath: string;
+  syncedAt: string;
+  source: 'unity-editor' | 'disk-scan' | 'hybrid';
+  sprites: SpriteAsset[];
+  fonts: FontAsset[];
+  spriteAtlases: SpriteAtlasAsset[];
+  prefabs: UnityPrefabSummary[];
+  warnings: string[];
+  lastSyncStats?: UnitySyncStats;
+}
+
+export interface UnitySyncDeltaPayload {
+  jobId?: string;
+  projectPath: string;
+  syncedAt: string;
+  exporterVersion: string;
+  scanFolders: string[];
+  fullReplace: boolean;
+  upsertedSprites: SpriteAsset[];
+  upsertedFonts: FontAsset[];
+  upsertedSpriteAtlases?: SpriteAtlasAsset[];
+  upsertedPrefabs: PrefabAsset[];
+  removedGuids: string[];
+  assetRecords: SyncedAssetRecord[];
+  stats: UnitySyncStats;
+  warnings: string[];
+}
+
+export interface UnityInstalledEditorInfo {
+  version: string;
+  architecture: string;
+  location: string;
+  isDefault?: boolean;
+}
+
+export interface UnityRunningEditorInfo {
+  pid: number;
+  projectPath: string;
+  projectName?: string;
+  editorVersion: string | null;
+  port?: number | null;
+  hasPipeline: boolean;
+  reachable: boolean;
+}
+
+export interface UnityRegisteredProjectInfo {
+  name: string;
+  path: string;
+  editorVersion?: string | null;
+}
+
+export interface UnityEnvironmentStatus {
+  platform: 'win32' | 'darwin' | 'linux' | string;
+  cliInstalled: boolean;
+  cliVersion?: string | null;
+  cliPath?: string | null;
+  installedEditors: UnityInstalledEditorInfo[];
+  runningEditors: UnityRunningEditorInfo[];
+  registeredProjects: UnityRegisteredProjectInfo[];
+  authLoggedIn?: boolean | null;
+  authUser?: string | null;
+  licenseActive?: boolean | null;
+}
+
+export type UnitySyncStepId =
+  | 'cli'
+  | 'project'
+  | 'diff'
+  | 'editor'
+  | 'license'
+  | 'package'
+  | 'unity-sync'
+  | 'apply';
+
+export type UnitySyncStepStatus =
+  | 'pending'
+  | 'running'
+  | 'done'
+  | 'skipped'
+  | 'warning'
+  | 'error';
+
+export interface UnitySyncStepState {
+  id: UnitySyncStepId;
+  label: string;
+  status: UnitySyncStepStatus;
+  detail?: string;
+  progress?: number;
+}
+
+export type UnitySyncActionRequiredKind =
+  | 'auth-login'
+  | 'license-activate'
+  | 'missing-editor-version'
+  | 'focus-unity-editor'
+  | 'compile-errors'
+  | 'unsupported-unity-version';
+
+export interface UnitySyncActionRequired {
+  kind: UnitySyncActionRequiredKind;
+  title: string;
+  message: string;
+  details?: string[];
+  canAutoFix?: boolean;
+  requiredEditorVersion?: string;
+  installedEditors?: UnityInstalledEditorInfo[];
+}
+
+export type UnitySyncMode =
+  | 'fast-noop'
+  | 'fast-prune'
+  | 'headless-cli'
+  | 'live-pipeline'
+  | 'live-bridge';
+
+export type UnitySyncJobStatus =
+  | 'running'
+  | 'awaiting-action'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface UnitySyncJobSummary {
+  sprites: number;
+  nineSlice: number;
+  atlases: number;
+  fonts: number;
+  prefabs: number;
+  warnings: string[];
+}
+
+export interface UnitySyncJobSnapshot {
+  jobId: string;
+  projectPath: string;
+  scanFolders: string[];
+  forceFull: boolean;
+  editorVersion?: string;
+  status: UnitySyncJobStatus;
+  mode?: UnitySyncMode;
+  progress: number;
+  stageLabel: string;
+  steps: UnitySyncStepState[];
+  logs: string[];
+  startedAt: string;
+  finishedAt?: string;
+  elapsedMs: number;
+  stats?: UnitySyncStats;
+  summary?: UnitySyncJobSummary;
+  actionRequired?: UnitySyncActionRequired;
+  error?: {
+    title: string;
+    message: string;
+    hint?: string;
+    details?: string[];
+  };
+}
+
+export type UnitySyncEditorResolution =
+  | { action: 'install' }
+  | { action: 'use-installed'; editorVersion: string };

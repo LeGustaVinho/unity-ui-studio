@@ -412,4 +412,70 @@ namespace UnityUIStudio.Editor.Schema
         public List<PrefabAssetDto> prefabs = new List<PrefabAssetDto>();
         public List<string> warnings = new List<string>();
     }
+
+    [Serializable]
+    public class SyncedAssetRecordDto
+    {
+        public string guid;
+        public string assetPath;
+        public string kind;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string unityDependencyHash;
+        public List<string> dependencyGuids = new List<string>();
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<string> producedSpriteIds;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<string> producedFontIds;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<string> producedAtlasIds;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<string> producedPrefabIds;
+    }
+
+    [Serializable]
+    public class UnitySyncStatsDto
+    {
+        public int added;
+        public int modified;
+        public int removed;
+        public int unchanged;
+        public int rasterized;
+    }
+
+    [Serializable]
+    public class UnitySyncDeltaDto
+    {
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string jobId;
+        public string projectPath;
+        public string syncedAt;
+        public string exporterVersion = "1.1.0";
+        public List<string> scanFolders = new List<string>();
+        public bool fullReplace;
+        public List<SpriteAssetDto> upsertedSprites = new List<SpriteAssetDto>();
+        public List<FontAssetDto> upsertedFonts = new List<FontAssetDto>();
+        public List<SpriteAtlasAssetDto> upsertedSpriteAtlases = new List<SpriteAtlasAssetDto>();
+        public List<PrefabAssetDto> upsertedPrefabs = new List<PrefabAssetDto>();
+        public List<string> removedGuids = new List<string>();
+        public List<SyncedAssetRecordDto> assetRecords = new List<SyncedAssetRecordDto>();
+        public UnitySyncStatsDto stats = new UnitySyncStatsDto();
+        public List<string> warnings = new List<string>();
+    }
+
+    [Serializable]
+    public class IncrementalSyncRequestDto
+    {
+        public string jobId;
+        public string bridgeUrl;
+        public List<string> scanFolders = new List<string>();
+        public bool forceFull;
+        public Dictionary<string, string> previousHashesByGuid = new Dictionary<string, string>();
+        public Dictionary<string, string> previousPathsByGuid = new Dictionary<string, string>();
+        public List<string> existingRasterGuids = new List<string>();
+        public Dictionary<string, List<string>> knownSpriteIdsByGuid = new Dictionary<string, List<string>>();
+        public Dictionary<string, List<string>> knownFontIdsByGuid = new Dictionary<string, List<string>>();
+        public Dictionary<string, List<string>> knownAtlasIdsByGuid = new Dictionary<string, List<string>>();
+        public Dictionary<string, List<string>> knownPrefabIdsByGuid = new Dictionary<string, List<string>>();
+        public Dictionary<string, string> knownFontIdByTmpGuid = new Dictionary<string, string>();
+    }
 }

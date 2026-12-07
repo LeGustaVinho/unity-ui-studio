@@ -10,9 +10,13 @@ import {
   createStarterProject,
   UIStudioProject,
   unitySyncCatalogSchema,
+  unitySyncDeltaSchema,
+  type UnitySyncEditorResolution,
 } from '@unity-ui-studio/schema';
 import { LocalProjectStore } from './projectStore.js';
-import { UnityCatalogManager } from './unityDiskScanner.js';
+import { UnityCatalogManager } from './unityCatalogManager.js';
+import { UnitySyncOrchestrator } from './unitySyncOrchestrator.js';
+import type { UnityCliClient } from './unityCli.js';
 import {
   isNonBrowserImageExt,
   isPsdExt,
@@ -48,6 +52,12 @@ export interface BridgeServerOptions {
   defaultUnityProjectPath?: string;
   /** Optional path to compiled web-editor dist/ folder to serve UI directly from Bridge. */
   webDistDir?: string;
+  /** Path to bundled packages/unity-package directory (dev repo or Electron extraResources). */
+  bundledUnityPackageDir?: string;
+  /** Optional custom Unity CLI client (primarily for automated tests). */
+  unityCliClient?: UnityCliClient;
+  /** Optional override for local Unity package staging cache dir (primarily for tests). */
+  unityPackageCacheDir?: string;
 }
 
 /**
@@ -98,7 +108,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
   let activeProjectsRoot: string | null = null;
   let activeStore: LocalProjectStore | null = null;
   let activeRasterCache: PsdRasterCache | null = null;
-  let activeCatalogCachePath: string | null = null;
+  let activeLegacyCatalogCachePath: string | null = null;
 
   app.use(cors());
   app.use(express.json({ limit: '512mb' }));
@@ -116,6 +126,27 @@ export function createBridgeServer(options: BridgeServerOptions) {
       }
     }
   };
+
+  const getBridgeBaseUrl = () => {
+    const addr = server.address();
+    if (addr && typeof addr === 'object' && addr.port) {
+      return `http://127.0.0.1:${addr.port}`;
+    }
+    return `http://127.0.0.1:${options.port || 4173}`;
+  };
+
+  const defaultBundledUnityPackageDir =
+    options.bundledUnityPackageDir ??
+    path.resolve(process.cwd(), 'packages', 'unity-package');
+
+  const syncOrchestrator = new UnitySyncOrchestrator({
+    catalogManager: unityCatalog,
+    bundledUnityPackageDir: defaultBundledUnityPackageDir,
+    getBridgeBaseUrl,
+    broadcast,
+    cliClient: options.unityCliClient,
+    packageCacheDir: options.unityPackageCacheDir,
+  });
 
   const hydrateProjectAssets = (project: UIStudioProject): UIStudioProject => {
     unityCatalog.hydrateFromProject(project, options.defaultUnityProjectPath);
@@ -156,15 +187,17 @@ export function createBridgeServer(options: BridgeServerOptions) {
     if (!nextRoot) {
       activeStore = null;
       activeRasterCache = null;
-      activeCatalogCachePath = null;
+      activeLegacyCatalogCachePath = null;
       unityCatalog.setRasterCache(undefined);
+      unityCatalog.setSyncStorageRoot(undefined);
       return;
     }
     activeStore = new LocalProjectStore(nextRoot);
     activeRasterCache = new PsdRasterCache(path.join(nextRoot, '_unity-raster-cache'));
-    activeCatalogCachePath = path.join(nextRoot, '_unity-catalog-cache.json');
+    activeLegacyCatalogCachePath = path.join(nextRoot, '_unity-catalog-cache.json');
     unityCatalog.setRasterCache(activeRasterCache);
-    await unityCatalog.loadCachedCatalog(activeCatalogCachePath);
+    unityCatalog.setSyncStorageRoot(path.join(nextRoot, '_unity-sync'));
+    await unityCatalog.loadMostRecentCachedCatalog(activeLegacyCatalogCachePath);
     await hydrateAllStoredProjects();
   };
 
@@ -173,9 +206,10 @@ export function createBridgeServer(options: BridgeServerOptions) {
     activeProjectsRoot = initialRoot;
     activeStore = new LocalProjectStore(initialRoot);
     activeRasterCache = new PsdRasterCache(path.join(initialRoot, '_unity-raster-cache'));
-    activeCatalogCachePath = path.join(initialRoot, '_unity-catalog-cache.json');
+    activeLegacyCatalogCachePath = path.join(initialRoot, '_unity-catalog-cache.json');
     unityCatalog.setRasterCache(activeRasterCache);
-    void unityCatalog.loadCachedCatalog(activeCatalogCachePath);
+    unityCatalog.setSyncStorageRoot(path.join(initialRoot, '_unity-sync'));
+    void unityCatalog.loadMostRecentCachedCatalog(activeLegacyCatalogCachePath);
     void hydrateAllStoredProjects();
   }
 
@@ -443,47 +477,211 @@ export function createBridgeServer(options: BridgeServerOptions) {
     }
   });
 
-  // Unity Local Sync: Tier 1 (Disk Scan)
-  app.post('/api/unity/scan', async (req, res) => {
+  // ---------------------------------------------------------------------------
+  // Unified Incremental Unity Sync (Unity CLI headless + Live Editor)
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/unity/environment', async (_req, res) => {
+    try {
+      const env = await syncOrchestrator.getEnvironmentStatus();
+      res.json(env);
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.get('/api/unity/sync/active', (_req, res) => {
+    res.json({ job: syncOrchestrator.getActiveJobSnapshot() });
+  });
+
+  app.post('/api/unity/sync', (req, res) => {
     try {
       const projectPath =
-        req.body?.projectPath || options.defaultUnityProjectPath;
-      const scanFolders: string[] = Array.isArray(req.body?.scanFolders)
-        ? req.body.scanFolders
-        : ['Assets'];
+        typeof req.body?.projectPath === 'string' && req.body.projectPath.trim()
+          ? req.body.projectPath.trim()
+          : options.defaultUnityProjectPath;
       if (!projectPath) {
         res.status(400).json({ error: 'projectPath is required' });
         return;
       }
-      const catalog = await unityCatalog.scanLocalUnityProject(
+      const scanFolders: string[] = Array.isArray(req.body?.scanFolders)
+        ? req.body.scanFolders
+        : ['Assets'];
+      const forceFull = Boolean(req.body?.forceFull);
+      const editorVersionOverride =
+        typeof req.body?.editorVersionOverride === 'string' &&
+        req.body.editorVersionOverride.trim()
+          ? req.body.editorVersionOverride.trim()
+          : undefined;
+
+      const job = syncOrchestrator.startSync({
         projectPath,
-        scanFolders
-      );
-      if (activeCatalogCachePath) {
-        void unityCatalog.saveCachedCatalog(activeCatalogCachePath);
-      }
-      broadcast('unity:catalog-updated', {
-        source: catalog.source,
-        spriteCount: catalog.sprites.length,
-        fontCount: catalog.fonts.length,
-        spriteAtlasCount: catalog.spriteAtlases?.length ?? 0,
-        prefabCount: catalog.prefabs.length,
+        scanFolders,
+        forceFull,
+        editorVersionOverride,
       });
-      res.json({
-        catalog: unityCatalog.getCatalogSummary() ?? catalog,
-      });
+      res.status(202).json({ job });
     } catch (err) {
       res.status(400).json({ error: String(err) });
     }
   });
 
-  // Unity Local Sync: Tier 2 (Live Push from Unity Editor Plugin)
+  app.get('/api/unity/sync/state', async (req, res) => {
+    try {
+      const projectPath =
+        typeof req.query.projectPath === 'string' && req.query.projectPath.trim()
+          ? req.query.projectPath.trim()
+          : options.defaultUnityProjectPath;
+      if (!projectPath) {
+        res.status(400).json({ error: 'projectPath query parameter is required' });
+        return;
+      }
+      const reqPayload = await unityCatalog.buildIncrementalSyncRequest({
+        projectPath,
+        scanFolders: ['Assets'],
+        forceFull: false,
+        jobId: '',
+        bridgeUrl: getBridgeBaseUrl(),
+      });
+      res.json(reqPayload);
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.get('/api/unity/sync/jobs/:jobId', (req, res) => {
+    const job = syncOrchestrator.getJobSnapshot(req.params.jobId);
+    if (!job) {
+      res.status(404).json({ error: 'Sync job not found' });
+      return;
+    }
+    res.json({ job });
+  });
+
+  app.post('/api/unity/sync/jobs/:jobId/cancel', (req, res) => {
+    const ok = syncOrchestrator.cancelJob(req.params.jobId);
+    res.json({ ok });
+  });
+
+  app.post('/api/unity/sync/jobs/:jobId/resolve-editor', (req, res) => {
+    try {
+      const action = req.body?.action;
+      let choice: UnitySyncEditorResolution;
+      if (action === 'install') {
+        choice = { action: 'install' };
+      } else if (
+        action === 'use-installed' &&
+        typeof req.body?.editorVersion === 'string' &&
+        req.body.editorVersion.trim()
+      ) {
+        choice = {
+          action: 'use-installed',
+          editorVersion: req.body.editorVersion.trim(),
+        };
+      } else {
+        res.status(400).json({
+          error:
+            'Provide { action: "install" } or { action: "use-installed", editorVersion: "<version>" }.',
+        });
+        return;
+      }
+      const job = syncOrchestrator.resolveEditorChoice(req.params.jobId, choice);
+      res.json({ job });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/unity/sync/jobs/:jobId/resume', (req, res) => {
+    try {
+      const job = syncOrchestrator.resumePausedJob(req.params.jobId);
+      res.json({ job });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/unity/sync/jobs/:jobId/progress', (req, res) => {
+    syncOrchestrator.reportUnityProgress(req.params.jobId, {
+      progress:
+        typeof req.body?.progress === 'number' ? req.body.progress : undefined,
+      stageLabel:
+        typeof req.body?.stageLabel === 'string' ? req.body.stageLabel : undefined,
+      error: typeof req.body?.error === 'string' ? req.body.error : undefined,
+    });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/unity/sync/delta', async (req, res) => {
+    const parsed = unitySyncDeltaSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Invalid UnitySyncDeltaPayload',
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+    try {
+      const catalog = await syncOrchestrator.receiveDelta(parsed.data);
+      res.json({
+        ok: true,
+        source: catalog.source,
+        spriteCount: catalog.sprites.length,
+        fontCount: catalog.fonts.length,
+        spriteAtlasCount: catalog.spriteAtlases?.length ?? 0,
+        prefabCount: catalog.prefabs.length,
+        stats: parsed.data.stats,
+      });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/unity/editor/poll', (req, res) => {
+    const projectPath = req.body?.projectPath;
+    if (typeof projectPath !== 'string' || !projectPath.trim()) {
+      res.status(400).json({ error: 'projectPath is required' });
+      return;
+    }
+    const result = syncOrchestrator.handleLiveEditorPoll({
+      projectPath: projectPath.trim(),
+      pid: Number(req.body?.pid ?? 0),
+      editorVersion:
+        typeof req.body?.editorVersion === 'string' ? req.body.editorVersion : '',
+      packageVersion:
+        typeof req.body?.packageVersion === 'string'
+          ? req.body.packageVersion
+          : '1.0.0',
+    });
+    res.json(result);
+  });
+
+  app.post('/api/unity/auth/login', async (_req, res) => {
+    try {
+      const result = await syncOrchestrator.triggerAuthLogin();
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, message: String(err) });
+    }
+  });
+
+  app.post('/api/unity/license/activate', async (req, res) => {
+    try {
+      const mode = req.body?.mode === 'personal' ? 'personal' : 'entitlement';
+      const result = await syncOrchestrator.triggerLicenseActivate(mode);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, message: String(err) });
+    }
+  });
+
   app.post('/api/unity/heartbeat', (_req, res) => {
     unityCatalog.recordEditorHeartbeat();
     broadcast('unity:editor-status', { connected: true });
     res.json({ ok: true });
   });
 
+  // Backward-compatible full catalog upload (e.g., older Unity package versions)
   app.post('/api/unity/catalog', (req, res) => {
     const parsed = unitySyncCatalogSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -493,24 +691,21 @@ export function createBridgeServer(options: BridgeServerOptions) {
       });
       return;
     }
-    const merged = unityCatalog.setEditorCatalog(parsed.data);
-    if (activeCatalogCachePath) {
-      void unityCatalog.saveCachedCatalog(activeCatalogCachePath);
-    }
+    const updated = unityCatalog.setFullCatalog(parsed.data);
     broadcast('unity:catalog-updated', {
-      source: merged.source,
-      spriteCount: merged.sprites.length,
-      fontCount: merged.fonts.length,
-      spriteAtlasCount: merged.spriteAtlases?.length ?? 0,
-      prefabCount: merged.prefabs.length,
+      source: updated.source,
+      spriteCount: updated.sprites.length,
+      fontCount: updated.fonts.length,
+      spriteAtlasCount: updated.spriteAtlases?.length ?? 0,
+      prefabCount: updated.prefabs.length,
     });
     res.json({
       ok: true,
-      source: merged.source,
-      spriteCount: merged.sprites.length,
-      fontCount: merged.fonts.length,
-      spriteAtlasCount: merged.spriteAtlases?.length ?? 0,
-      prefabCount: merged.prefabs.length,
+      source: updated.source,
+      spriteCount: updated.sprites.length,
+      fontCount: updated.fonts.length,
+      spriteAtlasCount: updated.spriteAtlases?.length ?? 0,
+      prefabCount: updated.prefabs.length,
     });
   });
 
@@ -533,7 +728,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
   app.get('/api/unity/catalog', (_req, res) => {
     res.json({
-      catalog: unityCatalog.getMergedCatalog(),
+      catalog: unityCatalog.getActiveCatalog(),
       unityEditorConnected: unityCatalog.isUnityEditorConnected(),
     });
   });
@@ -690,5 +885,6 @@ export function createBridgeServer(options: BridgeServerOptions) {
     },
     getProjectsRoot: () => activeProjectsRoot,
     unityCatalog,
+    syncOrchestrator,
   };
 }

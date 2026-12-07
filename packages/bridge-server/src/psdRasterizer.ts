@@ -138,6 +138,29 @@ export class PsdRasterCache {
     }
   }
 
+  async deleteCached(guid: string): Promise<void> {
+    const { pngPath, metaPath } = this.getPaths(guid);
+    await Promise.all([
+      fs.rm(pngPath, { force: true }).catch(() => undefined),
+      fs.rm(metaPath, { force: true }).catch(() => undefined),
+    ]);
+  }
+
+  async listCachedGuids(): Promise<string[]> {
+    try {
+      const entries = await fs.readdir(this.cacheDir);
+      const guids: string[] = [];
+      for (const name of entries) {
+        if (name.endsWith('.png')) {
+          guids.push(name.slice(0, -4));
+        }
+      }
+      return guids;
+    } catch {
+      return [];
+    }
+  }
+
   async getCachedPngIfValid(
     guid: string,
     sourcePath?: string

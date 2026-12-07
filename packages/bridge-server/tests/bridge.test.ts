@@ -13,7 +13,7 @@ import {
   readImageDimensions,
 } from '../src/metaParser.js';
 import { encodeRgbaToPng } from '../src/psdRasterizer.js';
-import { UnityCatalogManager } from '../src/unityDiskScanner.js';
+import { UnityCatalogManager } from '../src/unityCatalogManager.js';
 import { LocalProjectStore } from '../src/projectStore.js';
 import { buildUnityExportBundle } from '../src/bundleExporter.js';
 import { createBridgeServer } from '../src/server.js';
@@ -213,15 +213,11 @@ MonoBehaviour:
     }
   });
 
-  it('scans a local Unity project for 9-slice sprites & fonts and hydrates GUIDs cold-start', async () => {
+  it('hydrates synced Unity sprite/font GUIDs cold-start from a saved project', async () => {
     const tmpUnity = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-unity-'));
     try {
       const spritesDir = path.join(tmpUnity, 'Assets', 'UI', 'Sprites');
-      const fontsDir = path.join(tmpUnity, 'Assets', 'Fonts');
       fs.mkdirSync(spritesDir, { recursive: true });
-      fs.mkdirSync(fontsDir, { recursive: true });
-
-      // Minimal valid 1x1 PNG header (dimensions 64x32 in IHDR)
       const pngHeader = Buffer.from([
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
         0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -229,37 +225,21 @@ MonoBehaviour:
         0x08, 0x06, 0x00, 0x00, 0x00,
       ]);
       fs.writeFileSync(path.join(spritesDir, 'Panel9Slice.png'), pngHeader);
-      fs.writeFileSync(
-        path.join(spritesDir, 'Panel9Slice.png.meta'),
-        `fileFormatVersion: 2
-guid: 11223344556677889900aabbccddeeff
-TextureImporter:
-  textureType: 8
-  spritePixelsToUnits: 100
-  spriteBorder: {x: 30, y: 27, z: 29, w: 25}
-  spritePivot: {x: 0.5, y: 0.5}
-`
-      );
-      fs.writeFileSync(path.join(fontsDir, 'SampleFont.ttf'), Buffer.from('OTTO'));
-      fs.writeFileSync(
-        path.join(fontsDir, 'SampleFont.ttf.meta'),
-        `fileFormatVersion: 2\nguid: ffeeddccbbaa00998877665544332211\n`
-      );
 
-      const mgr = new UnityCatalogManager();
-      const catalog = await mgr.scanLocalUnityProject(tmpUnity, ['Assets/UI', 'Assets/Fonts']);
-      expect(catalog.sprites).toHaveLength(1);
-      const panelSprite = catalog.sprites[0];
-      expect(panelSprite.name).toBe('Panel9Slice');
-      expect(panelSprite.border).toEqual({
-        left: 30,
-        bottom: 27,
-        right: 29,
-        top: 25,
-      });
-      expect(catalog.fonts.some((f) => f.name === 'SampleFont')).toBe(true);
+      const panelSprite = {
+        id: 'unity_spr_11223344556677889900aabbccddeeff',
+        name: 'Panel9Slice',
+        path: 'Assets/UI/Sprites/Panel9Slice.png',
+        unityGuid: '11223344556677889900aabbccddeeff',
+        unityAssetPath: 'Assets/UI/Sprites/Panel9Slice.png',
+        width: 64,
+        height: 32,
+        pixelsPerUnit: 100,
+        border: { left: 30, bottom: 27, right: 29, top: 25 },
+        pivot: { x: 0.5, y: 0.5 },
+        source: 'unity-sync' as const,
+      };
 
-      // Verify a brand-new UnityCatalogManager resolves synced GUIDs from a saved project via hydrateFromProject
       const project = createStarterProject('Hydrate Test');
       project.unityLink = {
         projectPath: tmpUnity,
@@ -267,10 +247,10 @@ TextureImporter:
       };
       project.assets.sprites[panelSprite.id] = panelSprite;
       const freshMgr = new UnityCatalogManager();
-      expect(freshMgr.getAssetByGuid(panelSprite.unityGuid!)).toBeUndefined();
+      expect(freshMgr.getAssetByGuid(panelSprite.unityGuid)).toBeUndefined();
       const hydratedCount = freshMgr.hydrateFromProject(project);
       expect(hydratedCount).toBeGreaterThanOrEqual(1);
-      const entry = freshMgr.getAssetByGuid(panelSprite.unityGuid!);
+      const entry = freshMgr.getAssetByGuid(panelSprite.unityGuid);
       expect(entry).toBeDefined();
       expect(fs.existsSync(entry!.absolutePath)).toBe(true);
     } finally {
@@ -313,7 +293,7 @@ TextureImporter:
     }
   });
 
-  it('parses Unity .spriteatlas YAML and scans SpriteAtlas sprite memberships on disk', async () => {
+  it('parses Unity .spriteatlas YAML metadata cleanly', () => {
     const sampleAtlasYaml = `%YAML 1.1
 %TAG !u! tag:unity3d.com,2011:
 --- !u!687078895 &4343727234628468602
@@ -333,59 +313,6 @@ SpriteAtlas:
     expect(parsed.packableGuids).toEqual([
       { fileId: '102900000', guid: '11111111111111111111111111111111' },
     ]);
-
-    const tmpUnity = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-atlas-'));
-    try {
-      const spritesDir = path.join(tmpUnity, 'Assets', 'UI', 'Icons');
-      fs.mkdirSync(spritesDir, { recursive: true });
-      // Folder .meta matching packable GUID
-      fs.writeFileSync(
-        `${spritesDir}.meta`,
-        'fileFormatVersion: 2\nguid: 11111111111111111111111111111111\nfolderAsset: yes\n',
-        'utf8'
-      );
-
-      // Minimal valid 24-byte PNG header
-      const png = Buffer.alloc(24);
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
-      png.writeUInt32BE(64, 16);
-      png.writeUInt32BE(64, 20);
-
-      fs.writeFileSync(path.join(spritesDir, 'IconCoin.png'), png);
-      fs.writeFileSync(
-        path.join(spritesDir, 'IconCoin.png.meta'),
-        'fileFormatVersion: 2\nguid: 22222222222222222222222222222222\nTextureImporter:\n  textureType: 8\n  spritePixelsToUnits: 100\n',
-        'utf8'
-      );
-      fs.writeFileSync(path.join(spritesDir, 'IconGem.png'), png);
-      fs.writeFileSync(
-        path.join(spritesDir, 'IconGem.png.meta'),
-        'fileFormatVersion: 2\nguid: 33333333333333333333333333333333\nTextureImporter:\n  textureType: 8\n  spritePixelsToUnits: 100\n',
-        'utf8'
-      );
-
-      const atlasPath = path.join(tmpUnity, 'Assets', 'UI', 'CommonUIAtlas.spriteatlas');
-      fs.writeFileSync(atlasPath, sampleAtlasYaml, 'utf8');
-      fs.writeFileSync(
-        `${atlasPath}.meta`,
-        'fileFormatVersion: 2\nguid: 44444444444444444444444444444444\n',
-        'utf8'
-      );
-
-      const mgr = new UnityCatalogManager();
-      const catalog = await mgr.scanLocalUnityProject(tmpUnity, ['Assets/UI']);
-      expect(catalog.spriteAtlases).toHaveLength(1);
-      const atlas = catalog.spriteAtlases![0];
-      expect(atlas.name).toBe('CommonUIAtlas');
-      expect(atlas.id).toBe('unity_atlas_44444444444444444444444444444444');
-      // Both IconCoin (explicitly in m_PackedSprites) AND IconGem (discovered via folder packable!) must be included
-      expect(atlas.spriteIds).toEqual([
-        'unity_spr_22222222222222222222222222222222',
-        'unity_spr_33333333333333333333333333333333',
-      ]);
-    } finally {
-      fs.rmSync(tmpUnity, { recursive: true, force: true });
-    }
   });
 
   it('parses Multi-Sprite sheet sub-rects and converts Unity bottom-left Y to top-left CSS Y', () => {

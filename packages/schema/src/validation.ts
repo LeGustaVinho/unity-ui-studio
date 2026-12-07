@@ -707,6 +707,7 @@ export const uiStudioProjectSchema = z.object({
       scanFolders: z.array(z.string()),
       lastSyncedAt: z.string().optional(),
       unityEditorConnected: z.boolean().optional(),
+      preferredEditorVersion: z.string().optional(),
     })
     .optional(),
   assets: z.object({
@@ -722,6 +723,39 @@ export const uiStudioProjectSchema = z.object({
   transitions: z.record(z.string(), screenTransitionSchema),
 });
 
+export const syncedAssetKindSchema = z.enum([
+  'sprite',
+  'font',
+  'tmpFont',
+  'atlas',
+  'prefab',
+  'other',
+]);
+
+export const syncedAssetRecordSchema = z.object({
+  guid: z.string().min(1),
+  assetPath: z.string(),
+  kind: syncedAssetKindSchema,
+  unityDependencyHash: z.string().optional(),
+  fileMtimeMs: z.number().optional(),
+  fileSize: z.number().optional(),
+  metaMtimeMs: z.number().optional(),
+  metaSize: z.number().optional(),
+  dependencyGuids: z.array(z.string()),
+  producedSpriteIds: z.array(z.string()).optional(),
+  producedFontIds: z.array(z.string()).optional(),
+  producedAtlasIds: z.array(z.string()).optional(),
+  producedPrefabIds: z.array(z.string()).optional(),
+});
+
+export const unitySyncStatsSchema = z.object({
+  added: z.number().int().min(0),
+  modified: z.number().int().min(0),
+  removed: z.number().int().min(0),
+  unchanged: z.number().int().min(0),
+  rasterized: z.number().int().min(0).optional(),
+});
+
 export const unitySyncCatalogSchema = z.object({
   projectPath: z.string(),
   syncedAt: z.string(),
@@ -730,6 +764,24 @@ export const unitySyncCatalogSchema = z.object({
   fonts: z.array(fontAssetSchema),
   spriteAtlases: z.array(spriteAtlasAssetSchema).optional(),
   prefabs: z.array(prefabAssetSchema),
+  warnings: z.array(z.string()),
+  lastSyncStats: unitySyncStatsSchema.optional(),
+});
+
+export const unitySyncDeltaSchema = z.object({
+  jobId: z.string().optional(),
+  projectPath: z.string(),
+  syncedAt: z.string(),
+  exporterVersion: z.string().min(1),
+  scanFolders: z.array(z.string()),
+  fullReplace: z.boolean(),
+  upsertedSprites: z.array(spriteAssetSchema),
+  upsertedFonts: z.array(fontAssetSchema),
+  upsertedSpriteAtlases: z.array(spriteAtlasAssetSchema).optional(),
+  upsertedPrefabs: z.array(prefabAssetSchema),
+  removedGuids: z.array(z.string()),
+  assetRecords: z.array(syncedAssetRecordSchema),
+  stats: unitySyncStatsSchema,
   warnings: z.array(z.string()),
 });
 

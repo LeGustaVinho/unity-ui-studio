@@ -5,6 +5,7 @@ import { createBridgeServer, detectLocalUnityProject } from './server.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const studioRoot = path.resolve(__dirname, '..', '..', '..');
 const webDistDir = path.join(studioRoot, 'packages', 'web-editor', 'dist');
+const bundledUnityPackageDir = path.join(studioRoot, 'packages', 'unity-package');
 
 const defaultUnityProjectPath = detectLocalUnityProject(studioRoot);
 
@@ -14,6 +15,7 @@ const { server, getProjectsRoot } = createBridgeServer({
   port,
   defaultUnityProjectPath,
   webDistDir,
+  bundledUnityPackageDir,
 });
 
 server.listen(port, () => {

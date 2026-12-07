@@ -55,7 +55,103 @@ import {
   BridgeProjectSummary,
   UnityPrefabSummary,
   UnitySyncCatalogSummary,
+  UnitySyncJobSnapshot,
 } from '../services/bridgeApi';
+
+/**
+ * Applies a Unity catalog summary incrementally to a project draft:
+ * - Preserves all `source === 'local'` assets untouched.
+ * - Upserts synced sprites, fonts, and SpriteAtlases.
+ * - Prunes `source === 'unity-sync'` sprites, fonts, atlases, and cached prefabs that were deleted in Unity.
+ * - Invalidates cached `source === 'unity-sync'` prefabs whose `contentHash` changed so fresh geometry loads on demand.
+ */
+export function applyUnityCatalogSummaryToDraft(
+  draft: UIStudioProject | null,
+  summary: UnitySyncCatalogSummary,
+  prevPrefabHashes: Record<string, string>,
+  editingPrefabId: string | null = null
+): Record<string, string> {
+  const nextPrefabHashes: Record<string, string> = {};
+  const validPrefabIds = new Set<string>();
+  for (const p of summary.prefabs) {
+    validPrefabIds.add(p.id);
+    if (p.contentHash) {
+      nextPrefabHashes[p.id] = p.contentHash;
+    }
+  }
+
+  if (!draft) return nextPrefabHashes;
+
+  draft.unityLink = {
+    ...draft.unityLink,
+    projectPath: summary.projectPath,
+    scanFolders: draft.unityLink?.scanFolders ?? ['Assets'],
+    lastSyncedAt: summary.syncedAt,
+    unityEditorConnected: true,
+  };
+
+  // 1. Sprites: prune removed unity-sync sprites, upsert current ones
+  const validSpriteIds = new Set(summary.sprites.map((s) => s.id));
+  for (const [id, sp] of Object.entries(draft.assets.sprites)) {
+    if (sp.source === 'unity-sync' && !validSpriteIds.has(id)) {
+      delete draft.assets.sprites[id];
+    }
+  }
+  for (const sp of summary.sprites) {
+    const prev = draft.assets.sprites[sp.id];
+    draft.assets.sprites[sp.id] = {
+      ...sp,
+      spriteRect: sp.spriteRect ?? prev?.spriteRect,
+    };
+  }
+
+  // 2. Fonts: prune removed unity-sync fonts, upsert current ones
+  const validFontIds = new Set(summary.fonts.map((f) => f.id));
+  for (const [id, fn] of Object.entries(draft.assets.fonts)) {
+    if (fn.source === 'unity-sync' && !validFontIds.has(id)) {
+      delete draft.assets.fonts[id];
+    }
+  }
+  for (const fn of summary.fonts) {
+    draft.assets.fonts[fn.id] = fn;
+  }
+
+  // 3. SpriteAtlases: prune removed unity-sync atlases, upsert current ones
+  const nextAtlases = summary.spriteAtlases ?? [];
+  const validAtlasIds = new Set(nextAtlases.map((a) => a.id));
+  if (draft.assets.spriteAtlases) {
+    for (const [id, atlas] of Object.entries(draft.assets.spriteAtlases)) {
+      if (atlas.source === 'unity-sync' && !validAtlasIds.has(id)) {
+        delete draft.assets.spriteAtlases[id];
+      }
+    }
+  }
+  if (nextAtlases.length > 0) {
+    if (!draft.assets.spriteAtlases) {
+      draft.assets.spriteAtlases = {};
+    }
+    for (const atlas of nextAtlases) {
+      draft.assets.spriteAtlases[atlas.id] = atlas;
+    }
+  }
+
+  // 4. Cached Unity prefabs: prune deleted ones and invalidate modified ones
+  for (const [pid, prefab] of Object.entries(draft.prefabs)) {
+    if (prefab.source !== 'unity-sync') continue;
+    if (pid === editingPrefabId) continue;
+    if (!validPrefabIds.has(pid)) {
+      delete draft.prefabs[pid];
+      continue;
+    }
+    const prevHash = prevPrefabHashes[pid];
+    const nextHash = nextPrefabHashes[pid];
+    if (nextHash && prevHash && nextHash !== prevHash) {
+      delete draft.prefabs[pid];
+    }
+  }
+
+  return nextPrefabHashes;
+}
 import { idbLoadLatestProject, idbSaveProject } from '../utils/indexedDb';
 import { ensureAllFontsLoaded, ensureFontLoaded } from '../utils/fontLoader';
 import { measureBrowserText } from '../utils/textMeasure';
@@ -248,6 +344,8 @@ export interface StudioState {
   saveStatus: 'saved' | 'saving' | 'offline-saved' | 'error';
   projectList: BridgeProjectSummary[];
   unityCatalogPrefabs: UnityPrefabSummary[];
+  unityPrefabContentHashes: Record<string, string>;
+  activeUnitySyncJob: UnitySyncJobSnapshot | null;
   unitySyncModalOpen: boolean;
   exportModalOpen: boolean;
   exportPreselectedFeatureIds: string[] | null;
@@ -298,6 +396,8 @@ export interface StudioState {
   openPrefabForEditing: (prefabId: string) => void;
   exitPrefabEditing: () => void;
   setUnitySyncModalOpen: (open: boolean) => void;
+  setActiveUnitySyncJob: (job: UnitySyncJobSnapshot | null) => void;
+  setUnityScanFolders: (projectPath: string, scanFolders: string[]) => void;
   setExportModalOpen: (open: boolean) => void;
   openExportModalForFeatures: (featureIds: string[] | null) => void;
   setNineSliceSpriteId: (spriteId: string | null) => void;
@@ -628,6 +728,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
     saveStatus: 'saved',
     projectList: [],
     unityCatalogPrefabs: [],
+    unityPrefabContentHashes: {},
+    activeUnitySyncJob: null,
     unitySyncModalOpen: false,
     exportModalOpen: false,
     exportPreselectedFeatureIds: null,
@@ -731,14 +833,33 @@ export const useStudioStore = create<StudioState>((set, get) => {
                 set({
                   unityEditorConnected: Boolean(msg.payload?.connected),
                 });
+              } else if (msg.event === 'unity:sync-job') {
+                const job = msg.payload as unknown as UnitySyncJobSnapshot;
+                if (job && typeof job.jobId === 'string') {
+                  set({ activeUnitySyncJob: job });
+                }
               } else if (msg.event === 'unity:catalog-updated') {
                 const res = await bridgeApi.getUnityCatalogSummary();
                 if (res.catalog) {
                   get().mergeUnityCatalogSummary(res.catalog);
                   set({ unityEditorConnected: res.unityEditorConnected });
-                  get().showToast(
-                    `Synced ${res.catalog.sprites.length} sprites, ${res.catalog.fonts.length} fonts & ${res.catalog.prefabs.length} templates from Unity`
-                  );
+                  const stats = res.catalog.lastSyncStats;
+                  if (
+                    stats &&
+                    stats.added === 0 &&
+                    stats.modified === 0 &&
+                    stats.removed === 0
+                  ) {
+                    get().showToast('Unity project is already up to date.');
+                  } else if (stats) {
+                    get().showToast(
+                      `Unity Sync: +${stats.added} added, ~${stats.modified} modified, -${stats.removed} removed`
+                    );
+                  } else {
+                    get().showToast(
+                      `Synced ${res.catalog.sprites.length} sprites, ${res.catalog.fonts.length} fonts & ${res.catalog.prefabs.length} templates from Unity`
+                    );
+                  }
                 }
               } else if (msg.event === 'workspace:changed') {
                 const nextRoot =
@@ -788,12 +909,18 @@ export const useStudioStore = create<StudioState>((set, get) => {
             ensureAllFontsLoaded(loaded.assets.fonts);
           }
 
-          // Auto-hydrate any already-synced Unity Editor / Disk catalog summary from Bridge
+          // Auto-hydrate any already-synced Unity catalog summary & active sync job from Bridge
           try {
-            const catRes = await bridgeApi.getUnityCatalogSummary();
+            const [catRes, activeJobRes] = await Promise.all([
+              bridgeApi.getUnityCatalogSummary(),
+              bridgeApi.getActiveUnitySyncJob().catch(() => ({ job: null })),
+            ]);
             if (catRes.catalog) {
               get().mergeUnityCatalogSummary(catRes.catalog);
               set({ unityEditorConnected: catRes.unityEditorConnected });
+            }
+            if (activeJobRes.job) {
+              set({ activeUnitySyncJob: activeJobRes.job });
             }
           } catch {
             // optional
@@ -1204,6 +1331,19 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     setUnitySyncModalOpen: (unitySyncModalOpen) => set({ unitySyncModalOpen }),
+    setActiveUnitySyncJob: (activeUnitySyncJob) => set({ activeUnitySyncJob }),
+    setUnityScanFolders: (projectPath, scanFolders) => {
+      get().commitProject(
+        (draft) => {
+          draft.unityLink = {
+            ...draft.unityLink,
+            projectPath,
+            scanFolders: scanFolders.length > 0 ? scanFolders : ['Assets'],
+          };
+        },
+        { skipHistory: true }
+      );
+    },
     setExportModalOpen: (exportModalOpen) =>
       set({
         exportModalOpen,
@@ -2532,34 +2672,26 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     mergeUnityCatalogSummary: (summary) => {
-      set({ unityCatalogPrefabs: summary.prefabs });
+      const prevHashes = get().unityPrefabContentHashes;
+      const editingPrefabId = get().editingPrefabId;
+      const nextHashes = applyUnityCatalogSummaryToDraft(
+        null,
+        summary,
+        prevHashes,
+        editingPrefabId
+      );
+      set({
+        unityCatalogPrefabs: summary.prefabs,
+        unityPrefabContentHashes: nextHashes,
+      });
       get().commitProject(
         (draft) => {
-          draft.unityLink = {
-            projectPath: summary.projectPath,
-            scanFolders: draft.unityLink?.scanFolders ?? ['Assets'],
-            lastSyncedAt: summary.syncedAt,
-            unityEditorConnected:
-              summary.source === 'unity-editor' || summary.source === 'hybrid',
-          };
-          for (const sp of summary.sprites) {
-            const prev = draft.assets.sprites[sp.id];
-            draft.assets.sprites[sp.id] = {
-              ...sp,
-              spriteRect: sp.spriteRect ?? prev?.spriteRect,
-            };
-          }
-          for (const fn of summary.fonts) {
-            draft.assets.fonts[fn.id] = fn;
-          }
-          if (summary.spriteAtlases && summary.spriteAtlases.length > 0) {
-            if (!draft.assets.spriteAtlases) {
-              draft.assets.spriteAtlases = {};
-            }
-            for (const atlas of summary.spriteAtlases) {
-              draft.assets.spriteAtlases[atlas.id] = atlas;
-            }
-          }
+          applyUnityCatalogSummaryToDraft(
+            draft,
+            summary,
+            prevHashes,
+            editingPrefabId
+          );
         },
         { skipHistory: true }
       );

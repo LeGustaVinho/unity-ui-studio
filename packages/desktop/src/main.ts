@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import {
   app,
@@ -20,10 +21,28 @@ const studioRoot = path.resolve(desktopRoot, '..', '..');
 const webDistDir = app.isPackaged
   ? path.join(process.resourcesPath, 'web-editor')
   : path.join(studioRoot, 'packages', 'web-editor', 'dist');
+const bundledUnityPackageDir = app.isPackaged
+  ? path.join(process.resourcesPath, 'unity-package')
+  : path.join(studioRoot, 'packages', 'unity-package');
 const iconPngPath = app.isPackaged
   ? path.join(process.resourcesPath, 'assets', 'icon.png')
   : path.join(desktopRoot, 'assets', 'icon.png');
 const preloadPath = path.join(desktopRoot, 'preload.cjs');
+
+// Packaged macOS apps launched from Finder/Dock do not inherit ~/.zshrc PATH; enrich common bin dirs.
+if (process.platform === 'darwin') {
+  const extraBins = [
+    path.join(os.homedir(), '.local', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    path.join(os.homedir(), 'Library', 'Application Support', 'Unity', 'bin'),
+  ];
+  const parts = (process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin').split(':');
+  for (const bin of extraBins) {
+    if (!parts.includes(bin)) parts.unshift(bin);
+  }
+  process.env.PATH = parts.join(':');
+}
 
 const BRIDGE_PORT = Number(process.env.PORT ?? 4173);
 
@@ -82,6 +101,7 @@ async function ensureBackendRunning(): Promise<string> {
     port: BRIDGE_PORT,
     defaultUnityProjectPath,
     webDistDir,
+    bundledUnityPackageDir,
   });
   getActiveProjectsRoot = getProjectsRoot;
 

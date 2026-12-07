@@ -26,6 +26,7 @@ namespace UnityUIStudio.Editor.UI
         private string _bridgeUrl = "http://localhost:4173";
         private string _webStudioUrl = "http://localhost:5173";
         private string _syncFoldersText = "Assets";
+        private bool _forceFullSync = false;
         private string _importFilePath = "";
         private string _outputFolder = "Assets/UIStudioGenerated";
         private bool _generatePreviewScene = true;
@@ -115,12 +116,13 @@ namespace UnityUIStudio.Editor.UI
             EditorGUILayout.Space(6);
             EditorGUILayout.LabelField("Unity Asset Folders to Sync (one per line)", EditorStyles.boldLabel);
             _syncFoldersText = EditorGUILayout.TextArea(_syncFoldersText, GUILayout.Height(72));
+            _forceFullSync = EditorGUILayout.ToggleLeft("Force Full Resync (ignore incremental cache)", _forceFullSync);
             EditorGUILayout.HelpBox(
-                "Tip: Keep \"Assets\" to sync the entire project, or list specific UI folders (e.g. Assets/UI) for faster syncs.",
-                MessageType.None);
+                "Tip: You no longer need to open Unity manually to sync — clicking 'Sync with Unity' inside Unity UI Studio runs this exact incremental sync automatically!",
+                MessageType.Info);
 
             EditorGUILayout.Space(8);
-            if (GUILayout.Button("Sync Resolved Prefabs, Sprites (9-Slice) & Fonts to Web Studio", GUILayout.Height(34)))
+            if (GUILayout.Button("Sync with Unity UI Studio (Incremental)", GUILayout.Height(34)))
             {
                 RunSyncToWebStudio();
             }
@@ -147,56 +149,45 @@ namespace UnityUIStudio.Editor.UI
 
             _opState = OperationState.Running;
             _progress = 0.02f;
-            _progressLabel = "Scanning Unity project assets...";
-            _statusHeadline = "Syncing Unity assets to Web Studio...";
+            _progressLabel = "Fetching incremental sync state from Bridge...";
+            _statusHeadline = "Syncing Unity assets to Unity UI Studio...";
             _activeTimer = Stopwatch.StartNew();
             Repaint();
 
-            UnityUIStudio.Editor.Schema.UnitySyncCatalogDto catalog;
             try
             {
-                catalog = UIStudioPrefabExporter.BuildCatalog(folders, (p, msg) =>
+                var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+                var reqDto = UIStudioPrefabExporter.FetchSyncRequestFromBridge(
+                    _bridgeUrl,
+                    projectRoot,
+                    folders,
+                    _forceFullSync);
+
+                var built = UIStudioPrefabExporter.BuildIncrementalDelta(reqDto, (p, msg) =>
                 {
-                    _progress = p * 0.65f;
+                    _progress = p * 0.72f;
                     _progressLabel = msg;
-                    return EditorUtility.DisplayCancelableProgressBar("Unity UI Studio — Sync to Web Studio", msg, p * 0.65f);
+                    return EditorUtility.DisplayCancelableProgressBar("Unity UI Studio — Incremental Sync", msg, p * 0.72f);
                 });
-            }
-            catch (OperationCanceledException)
-            {
-                _activeTimer?.Stop();
-                SetWarning("Sync cancelled by user.", "No changes were sent to the Bridge Server.");
-                return;
-            }
-            catch (Exception ex)
-            {
-                _activeTimer?.Stop();
-                SetError(
-                    "Failed while scanning Unity assets.",
-                    ex.Message,
-                    ex.ToString());
-                UnityEngine.Debug.LogException(ex);
-                return;
-            }
-            finally
-            {
-                EditorUtility.ClearProgressBar();
-            }
 
-            if (catalog.warnings != null && catalog.warnings.Count > 0)
-            {
-                _warnings.AddRange(catalog.warnings);
-            }
+                if (built.Delta.warnings != null && built.Delta.warnings.Count > 0)
+                {
+                    _warnings.AddRange(built.Delta.warnings);
+                }
 
-            _progress = 0.68f;
-            _progressLabel = $"Compressing & uploading {catalog.sprites.Count} sprites, {catalog.fonts.Count} fonts, {catalog.prefabs.Count} templates...";
-            Repaint();
+                var (ok, msg) = UIStudioPrefabExporter.PushDeltaToBridgeSync(
+                    _bridgeUrl,
+                    built.Delta,
+                    built.RasterAssetPaths,
+                    (p, stage) =>
+                    {
+                        _progress = p;
+                        _progressLabel = stage;
+                        EditorUtility.DisplayProgressBar("Unity UI Studio — Incremental Sync", stage, p);
+                    });
 
-            _activePush = UIStudioPrefabExporter.PushCatalogToBridge(_bridgeUrl, catalog, (ok, msg) =>
-            {
                 _activeTimer?.Stop();
                 var elapsed = _activeTimer != null ? _activeTimer.Elapsed.TotalSeconds : 0;
-                _activePush = null;
 
                 if (ok)
                 {
@@ -206,23 +197,41 @@ namespace UnityUIStudio.Editor.UI
                     {
                         SetWarning(
                             $"Sync completed with {_warnings.Count} warning(s) in {elapsed:F1}s.",
-                            msg + "\nWeb Studio updates automatically (or click Sync -> Pull Live Editor Catalog).");
+                            msg + "\nUnity UI Studio updates automatically.");
                     }
                     else
                     {
                         SetSuccess(
                             $"Sync completed in {elapsed:F1}s!",
-                            msg + "\nWeb Studio updates automatically (refresh http://localhost:5173 if needed).");
+                            msg + "\nUnity UI Studio updates automatically.");
                     }
                 }
                 else
                 {
                     _progress = 0f;
                     _progressLabel = "Sync failed";
-                    SetError("Sync to Web Studio failed.", msg);
+                    SetError("Sync to Unity UI Studio failed.", msg);
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                _activeTimer?.Stop();
+                SetWarning("Sync cancelled by user.", "No changes were sent to the Bridge Server.");
+            }
+            catch (Exception ex)
+            {
+                _activeTimer?.Stop();
+                SetError(
+                    "Failed while syncing Unity assets.",
+                    ex.Message,
+                    ex.ToString());
+                UnityEngine.Debug.LogException(ex);
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
                 Repaint();
-            });
+            }
         }
 
         private void DrawImportTab()

@@ -27,6 +27,14 @@ namespace UnityUIStudio.Editor.Sync
     /// </summary>
     public static class UIStudioPrefabExporter
     {
+        public const string ExporterVersion = "1.1.0";
+
+        public class IncrementalBuildResult
+        {
+            public UnitySyncDeltaDto Delta;
+            public List<string> RasterAssetPaths = new List<string>();
+        }
+
         private static readonly HashSet<string> NonBrowserImageExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             ".psd",
@@ -410,6 +418,730 @@ namespace UnityUIStudio.Editor.Sync
 
             ReportOrCancel(1f, $"Catalog ready: {catalog.sprites.Count} sprites, {catalog.spriteAtlases.Count} atlases, {catalog.fonts.Count} fonts, {catalog.prefabs.Count} UI prefabs.");
             return catalog;
+        }
+
+        /// <summary>
+        /// Builds a true incremental sync delta using Unity's AssetDatabase.GetAssetDependencyHash,
+        /// serializing only added or modified sprites, fonts, atlases, and UI prefabs while
+        /// reporting removed GUIDs and collecting only changed/uncached non-browser textures.
+        /// </summary>
+        public static IncrementalBuildResult BuildIncrementalDelta(
+            IncrementalSyncRequestDto request,
+            Func<float, string, bool> onProgress = null)
+        {
+            var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            var prevHashes = request?.previousHashesByGuid ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var prevPaths = request?.previousPathsByGuid ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var existingRasterGuids = new HashSet<string>(
+                request?.existingRasterGuids ?? new List<string>(),
+                StringComparer.OrdinalIgnoreCase);
+            var knownSpriteIdsByGuid = request?.knownSpriteIdsByGuid ?? new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var knownFontIdsByGuid = request?.knownFontIdsByGuid ?? new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var knownAtlasIdsByGuid = request?.knownAtlasIdsByGuid ?? new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            var knownPrefabIdsByGuid = request?.knownPrefabIdsByGuid ?? new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+            bool forceFull = request == null || request.forceFull || prevHashes.Count == 0;
+
+            var delta = new UnitySyncDeltaDto
+            {
+                jobId = request?.jobId,
+                projectPath = projectRoot,
+                syncedAt = DateTime.UtcNow.ToString("O"),
+                exporterVersion = ExporterVersion,
+                fullReplace = forceFull
+            };
+
+            var tempCatalog = new UnitySyncCatalogDto
+            {
+                projectPath = projectRoot,
+                syncedAt = delta.syncedAt,
+                source = "unity-editor"
+            };
+
+            var validList = new List<string>();
+            if (request?.scanFolders != null)
+            {
+                foreach (var raw in request.scanFolders)
+                {
+                    var trimmed = (raw ?? "").Trim().TrimEnd('/', '\\');
+                    if (string.IsNullOrEmpty(trimmed)) continue;
+                    if (AssetDatabase.IsValidFolder(trimmed))
+                    {
+                        validList.Add(trimmed);
+                    }
+                    else
+                    {
+                        delta.warnings.Add($"Folder not found in Unity project (skipped): '{trimmed}'");
+                    }
+                }
+            }
+            var validFolders = validList.Count > 0 ? validList.ToArray() : new[] { "Assets" };
+            delta.scanFolders.AddRange(validFolders);
+
+            var spriteIdByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+            var fontIdByTmpGuid = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!forceFull && request?.knownFontIdByTmpGuid != null)
+            {
+                foreach (var kv in request.knownFontIdByTmpGuid)
+                {
+                    if (!string.IsNullOrEmpty(kv.Key) && !string.IsNullOrEmpty(kv.Value))
+                    {
+                        fontIdByTmpGuid[kv.Key] = kv.Value;
+                    }
+                }
+            }
+
+            var currentScannedGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var changedGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var recordsByGuid = new Dictionary<string, SyncedAssetRecordDto>(StringComparer.OrdinalIgnoreCase);
+            var rasterPaths = new List<string>();
+            var rasterPathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void TrackRasterPathIfNeeded(string assetPath, string guid, bool assetChanged)
+            {
+                if (string.IsNullOrEmpty(assetPath) || string.IsNullOrEmpty(guid)) return;
+                var ext = Path.GetExtension(assetPath);
+                if (!NonBrowserImageExtensions.Contains(ext)) return;
+                if (assetChanged || !existingRasterGuids.Contains(guid))
+                {
+                    if (rasterPathSet.Add(assetPath))
+                    {
+                        rasterPaths.Add(assetPath);
+                    }
+                }
+            }
+
+            bool IsUnchanged(string guid, string assetPath, out string hash)
+            {
+                hash = AssetDatabase.GetAssetDependencyHash(assetPath).ToString();
+                if (forceFull) return false;
+                if (!prevHashes.TryGetValue(guid, out var prevHash) || !string.Equals(prevHash, hash, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                if (!prevPaths.TryGetValue(guid, out var prevPath) || !string.Equals(prevPath, assetPath, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+                return true;
+            }
+
+            List<string> CollectDirectDependencyGuids(string assetPath, string selfGuid)
+            {
+                var deps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    var paths = AssetDatabase.GetDependencies(assetPath, false);
+                    if (paths != null)
+                    {
+                        foreach (var depPath in paths)
+                        {
+                            if (string.IsNullOrEmpty(depPath)) continue;
+                            var depGuid = AssetDatabase.AssetPathToGUID(depPath);
+                            if (!string.IsNullOrEmpty(depGuid) && !string.Equals(depGuid, selfGuid, StringComparison.OrdinalIgnoreCase))
+                            {
+                                deps.Add(depGuid);
+                            }
+                        }
+                    }
+                }
+                catch { /* ignore */ }
+                return deps.OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList();
+            }
+
+            void ReportOrCancel(float progress, string status)
+            {
+                if (onProgress != null && onProgress(Mathf.Clamp01(progress), status))
+                {
+                    throw new OperationCanceledException("Sync cancelled by user.");
+                }
+            }
+
+            // 1. Sprites (incremental by Unity dependency hash)
+            ReportOrCancel(0.02f, "[1/4] Checking Sprites...");
+            var texGuids = AssetDatabase.FindAssets("t:Sprite", validFolders).Distinct().ToArray();
+            for (int i = 0; i < texGuids.Length; i++)
+            {
+                var guid = texGuids[i];
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                if (string.IsNullOrEmpty(path)) continue;
+
+                if (i == 0 || (i & 15) == 0 || i == texGuids.Length - 1)
+                {
+                    var p = 0.02f + 0.22f * ((float)(i + 1) / Math.Max(1, texGuids.Length));
+                    ReportOrCancel(p, $"[1/4] Checking Sprites ({i + 1}/{texGuids.Length}): {Path.GetFileName(path)}");
+                }
+
+                currentScannedGuids.Add(guid);
+                bool wasKnown = prevHashes.ContainsKey(guid);
+                if (IsUnchanged(guid, path, out var hash) &&
+                    knownSpriteIdsByGuid.TryGetValue(guid, out var knownIds) &&
+                    knownIds != null && knownIds.Count > 0)
+                {
+                    delta.stats.unchanged++;
+                    if (knownIds.Count == 1 && knownIds[0] == $"unity_spr_{guid}")
+                    {
+                        spriteIdByKey[guid] = knownIds[0];
+                    }
+                    knownAtlasIdsByGuid.TryGetValue(guid, out var knownPsdAtlases);
+                    recordsByGuid[guid] = new SyncedAssetRecordDto
+                    {
+                        guid = guid,
+                        assetPath = path,
+                        kind = "sprite",
+                        unityDependencyHash = hash,
+                        dependencyGuids = new List<string>(),
+                        producedSpriteIds = new List<string>(knownIds),
+                        producedAtlasIds = knownPsdAtlases != null && knownPsdAtlases.Count > 0 ? new List<string>(knownPsdAtlases) : null
+                    };
+                    TrackRasterPathIfNeeded(path, guid, false);
+                    continue;
+                }
+
+                int beforeCount = tempCatalog.sprites.Count;
+                var importer = AssetImporter.GetAtPath(path) as TextureImporter;
+                if (importer != null)
+                {
+                    if (importer.textureType != TextureImporterType.Sprite) continue;
+                    if (importer.spriteImportMode == SpriteImportMode.Multiple)
+                    {
+                        foreach (var obj in AssetDatabase.LoadAllAssetsAtPath(path))
+                        {
+                            if (obj is Sprite subSp) RegisterOrResolveSprite(subSp, tempCatalog, spriteIdByKey);
+                        }
+                    }
+                    else
+                    {
+                        var sprite = AssetDatabase.LoadAssetAtPath<Sprite>(path);
+                        if (sprite != null) RegisterOrResolveSprite(sprite, tempCatalog, spriteIdByKey);
+                    }
+                }
+                else
+                {
+                    foreach (var obj in AssetDatabase.LoadAllAssetsAtPath(path))
+                    {
+                        if (obj is Sprite subSp) RegisterOrResolveSprite(subSp, tempCatalog, spriteIdByKey);
+                    }
+                }
+
+                var produced = new List<string>();
+                for (int k = beforeCount; k < tempCatalog.sprites.Count; k++)
+                {
+                    if (string.Equals(tempCatalog.sprites[k].unityGuid, guid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        produced.Add(tempCatalog.sprites[k].id);
+                    }
+                }
+
+                changedGuids.Add(guid);
+                if (wasKnown) delta.stats.modified++; else delta.stats.added++;
+                TrackRasterPathIfNeeded(path, guid, true);
+
+                recordsByGuid[guid] = new SyncedAssetRecordDto
+                {
+                    guid = guid,
+                    assetPath = path,
+                    kind = "sprite",
+                    unityDependencyHash = hash,
+                    dependencyGuids = new List<string>(),
+                    producedSpriteIds = produced
+                };
+            }
+
+            // 2. Fonts & TMP_FontAssets
+            ReportOrCancel(0.25f, "[2/4] Checking Fonts & TMP Font Assets...");
+            var tmpGuids = AssetDatabase.FindAssets("t:TMP_FontAsset", validFolders).Distinct().ToArray();
+            var tmpAssetBySourceFontGuid = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var dirtySourceFontGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < tmpGuids.Length; i++)
+            {
+                var tmpGuid = tmpGuids[i];
+                var tmpPath = AssetDatabase.GUIDToAssetPath(tmpGuid);
+                if (string.IsNullOrEmpty(tmpPath)) continue;
+                currentScannedGuids.Add(tmpGuid);
+
+                bool tmpUnchanged = IsUnchanged(tmpGuid, tmpPath, out var tmpHash);
+                var tmpAsset = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(tmpPath);
+                string sourceFontGuid = null;
+                if (tmpAsset != null && tmpAsset.sourceFontFile != null)
+                {
+                    var fontPath = AssetDatabase.GetAssetPath(tmpAsset.sourceFontFile);
+                    sourceFontGuid = AssetDatabase.AssetPathToGUID(fontPath);
+                    if (!string.IsNullOrEmpty(sourceFontGuid))
+                    {
+                        tmpAssetBySourceFontGuid[sourceFontGuid] = tmpGuid;
+                    }
+                }
+
+                if (!tmpUnchanged)
+                {
+                    changedGuids.Add(tmpGuid);
+                    if (!string.IsNullOrEmpty(sourceFontGuid))
+                    {
+                        dirtySourceFontGuids.Add(sourceFontGuid);
+                    }
+                }
+                else
+                {
+                    recordsByGuid[tmpGuid] = new SyncedAssetRecordDto
+                    {
+                        guid = tmpGuid,
+                        assetPath = tmpPath,
+                        kind = "tmpFont",
+                        unityDependencyHash = tmpHash,
+                        dependencyGuids = !string.IsNullOrEmpty(sourceFontGuid) ? new List<string> { sourceFontGuid } : new List<string>(),
+                        producedFontIds = knownFontIdsByGuid.TryGetValue(tmpGuid, out var kf) ? new List<string>(kf) : null
+                    };
+                }
+            }
+
+            var fontGuids = AssetDatabase.FindAssets("t:Font", validFolders).Distinct().ToArray();
+            for (int i = 0; i < fontGuids.Length; i++)
+            {
+                var guid = fontGuids[i];
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                var ext = Path.GetExtension(path).ToLowerInvariant();
+                if (ext != ".ttf" && ext != ".otf") continue;
+
+                currentScannedGuids.Add(guid);
+                var id = $"unity_font_{guid}";
+                tmpAssetBySourceFontGuid.TryGetValue(guid, out var tmpGuid);
+                if (!string.IsNullOrEmpty(tmpGuid))
+                {
+                    fontIdByTmpGuid[tmpGuid] = id;
+                }
+
+                bool wasKnown = prevHashes.ContainsKey(guid);
+                bool fontUnchanged = IsUnchanged(guid, path, out var hash);
+                if (!dirtySourceFontGuids.Contains(guid) &&
+                    fontUnchanged &&
+                    knownFontIdsByGuid.TryGetValue(guid, out var knownFonts) &&
+                    knownFonts != null && knownFonts.Count > 0)
+                {
+                    delta.stats.unchanged++;
+                    recordsByGuid[guid] = new SyncedAssetRecordDto
+                    {
+                        guid = guid,
+                        assetPath = path,
+                        kind = "font",
+                        unityDependencyHash = hash,
+                        dependencyGuids = !string.IsNullOrEmpty(tmpGuid) ? new List<string> { tmpGuid } : new List<string>(),
+                        producedFontIds = new List<string>(knownFonts)
+                    };
+                    continue;
+                }
+
+                var baseName = Path.GetFileNameWithoutExtension(path);
+                tempCatalog.fonts.Add(new FontAssetDto
+                {
+                    id = id,
+                    name = baseName,
+                    familyName = SanitizeFamilyName(baseName),
+                    path = path,
+                    format = ext == ".otf" ? "otf" : "ttf",
+                    unityFontGuid = guid,
+                    unityTmpFontAssetGuid = tmpGuid,
+                    unityAssetPath = path,
+                    source = "unity-sync"
+                });
+
+                changedGuids.Add(guid);
+                if (wasKnown) delta.stats.modified++; else delta.stats.added++;
+                recordsByGuid[guid] = new SyncedAssetRecordDto
+                {
+                    guid = guid,
+                    assetPath = path,
+                    kind = "font",
+                    unityDependencyHash = hash,
+                    dependencyGuids = !string.IsNullOrEmpty(tmpGuid) ? new List<string> { tmpGuid } : new List<string>(),
+                    producedFontIds = new List<string> { id }
+                };
+            }
+
+            foreach (var tmpGuid in tmpGuids)
+            {
+                var tmpPath = AssetDatabase.GUIDToAssetPath(tmpGuid);
+                if (string.IsNullOrEmpty(tmpPath)) continue;
+                var tmpHash = AssetDatabase.GetAssetDependencyHash(tmpPath).ToString();
+
+                if (fontIdByTmpGuid.ContainsKey(tmpGuid))
+                {
+                    if (!recordsByGuid.ContainsKey(tmpGuid))
+                    {
+                        recordsByGuid[tmpGuid] = new SyncedAssetRecordDto
+                        {
+                            guid = tmpGuid,
+                            assetPath = tmpPath,
+                            kind = "tmpFont",
+                            unityDependencyHash = tmpHash,
+                            dependencyGuids = CollectDirectDependencyGuids(tmpPath, tmpGuid)
+                        };
+                    }
+                    continue;
+                }
+
+                bool wasKnown = prevHashes.ContainsKey(tmpGuid);
+                if (IsUnchanged(tmpGuid, tmpPath, out _) &&
+                    knownFontIdsByGuid.TryGetValue(tmpGuid, out var knownTmpFonts) &&
+                    knownTmpFonts != null && knownTmpFonts.Count > 0)
+                {
+                    fontIdByTmpGuid[tmpGuid] = knownTmpFonts[0];
+                    delta.stats.unchanged++;
+                    continue;
+                }
+
+                var tmpAsset = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(tmpPath);
+                if (tmpAsset != null)
+                {
+                    var fid = RegisterOrResolveFont(tmpAsset, tempCatalog, fontIdByTmpGuid);
+                    changedGuids.Add(tmpGuid);
+                    if (wasKnown) delta.stats.modified++; else delta.stats.added++;
+                    recordsByGuid[tmpGuid] = new SyncedAssetRecordDto
+                    {
+                        guid = tmpGuid,
+                        assetPath = tmpPath,
+                        kind = "tmpFont",
+                        unityDependencyHash = tmpHash,
+                        dependencyGuids = CollectDirectDependencyGuids(tmpPath, tmpGuid),
+                        producedFontIds = !string.IsNullOrEmpty(fid) ? new List<string> { fid } : null
+                    };
+                }
+            }
+
+            // 2.5 SpriteAtlases
+            ReportOrCancel(0.32f, "[3/4] Checking SpriteAtlases...");
+            var atlasGuids = AssetDatabase.FindAssets("t:SpriteAtlas", validFolders).Distinct().ToArray();
+            for (int i = 0; i < atlasGuids.Length; i++)
+            {
+                var atlasGuid = atlasGuids[i];
+                var atlasPath = AssetDatabase.GUIDToAssetPath(atlasGuid);
+                if (string.IsNullOrEmpty(atlasPath)) continue;
+                currentScannedGuids.Add(atlasGuid);
+
+                var depGuids = CollectDirectDependencyGuids(atlasPath, atlasGuid);
+                bool anyDepChanged = depGuids.Any(d => changedGuids.Contains(d));
+                bool wasKnown = prevHashes.ContainsKey(atlasGuid);
+
+                bool atlasUnchanged = IsUnchanged(atlasGuid, atlasPath, out var hash);
+                if (!anyDepChanged &&
+                    atlasUnchanged &&
+                    knownAtlasIdsByGuid.TryGetValue(atlasGuid, out var knownAtlases) &&
+                    knownAtlases != null && knownAtlases.Count > 0)
+                {
+                    delta.stats.unchanged++;
+                    recordsByGuid[atlasGuid] = new SyncedAssetRecordDto
+                    {
+                        guid = atlasGuid,
+                        assetPath = atlasPath,
+                        kind = "atlas",
+                        unityDependencyHash = hash,
+                        dependencyGuids = depGuids,
+                        producedAtlasIds = new List<string>(knownAtlases)
+                    };
+                    continue;
+                }
+
+                var atlas = AssetDatabase.LoadAssetAtPath<SpriteAtlas>(atlasPath);
+                if (atlas == null) continue;
+
+                var memberIds = new HashSet<string>(StringComparer.Ordinal);
+                var packableFolderGuids = new HashSet<string>(depGuids, StringComparer.OrdinalIgnoreCase);
+
+                UnityEngine.Object[] packables = null;
+                try { packables = atlas.GetPackables(); } catch { /* ignore */ }
+                if (packables != null)
+                {
+                    foreach (var obj in packables)
+                    {
+                        if (obj != null)
+                        {
+                            var pPath = AssetDatabase.GetAssetPath(obj);
+                            var pGuid = !string.IsNullOrEmpty(pPath) ? AssetDatabase.AssetPathToGUID(pPath) : null;
+                            if (!string.IsNullOrEmpty(pGuid) && !string.Equals(pGuid, atlasGuid, StringComparison.OrdinalIgnoreCase))
+                            {
+                                packableFolderGuids.Add(pGuid);
+                            }
+                        }
+                        CollectSpritesFromPackable(obj, tempCatalog, spriteIdByKey, memberIds);
+                    }
+                }
+
+                string masterAtlasId = null;
+                try
+                {
+                    var so = new SerializedObject(atlas);
+                    var masterProp = so.FindProperty("m_MasterAtlas");
+                    if (masterProp != null && masterProp.objectReferenceValue is SpriteAtlas masterAtlas)
+                    {
+                        var masterPath = AssetDatabase.GetAssetPath(masterAtlas);
+                        var masterGuid = AssetDatabase.AssetPathToGUID(masterPath);
+                        if (!string.IsNullOrEmpty(masterGuid))
+                        {
+                            masterAtlasId = $"unity_atlas_{masterGuid}";
+                            packableFolderGuids.Add(masterGuid);
+                        }
+                    }
+
+                    var packedProp = so.FindProperty("m_PackedSprites");
+                    if (packedProp != null && packedProp.isArray)
+                    {
+                        for (int k = 0; k < packedProp.arraySize; k++)
+                        {
+                            var elem = packedProp.GetArrayElementAtIndex(k);
+                            if (elem?.objectReferenceValue is Sprite packedSp)
+                            {
+                                var sid = RegisterOrResolveSprite(packedSp, tempCatalog, spriteIdByKey);
+                                if (!string.IsNullOrEmpty(sid)) memberIds.Add(sid);
+                            }
+                        }
+                    }
+                }
+                catch { /* ignore */ }
+
+                var spriteNameLookup = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var s in tempCatalog.sprites) spriteNameLookup[s.id] = s.name;
+                var sortedMembers = memberIds
+                    .OrderBy(id => spriteNameLookup.TryGetValue(id, out var n) ? n : id, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var atlasId = $"unity_atlas_{atlasGuid}";
+                tempCatalog.spriteAtlases.Add(new SpriteAtlasAssetDto
+                {
+                    id = atlasId,
+                    name = !string.IsNullOrEmpty(atlas.name) ? atlas.name : Path.GetFileNameWithoutExtension(atlasPath),
+                    path = atlasPath,
+                    unityGuid = atlasGuid,
+                    unityAssetPath = atlasPath,
+                    spriteIds = sortedMembers,
+                    isVariant = atlas.isVariant ? (bool?)true : null,
+                    masterAtlasId = masterAtlasId,
+                    source = "unity-sync"
+                });
+
+                changedGuids.Add(atlasGuid);
+                if (wasKnown) delta.stats.modified++; else delta.stats.added++;
+                recordsByGuid[atlasGuid] = new SyncedAssetRecordDto
+                {
+                    guid = atlasGuid,
+                    assetPath = atlasPath,
+                    kind = "atlas",
+                    unityDependencyHash = hash,
+                    dependencyGuids = packableFolderGuids.OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList(),
+                    producedAtlasIds = new List<string> { atlasId }
+                };
+            }
+
+            // 3. UI Prefabs (incremental by Unity dependency hash — covers Nested Prefabs & Variants automatically!)
+            ReportOrCancel(0.36f, "[4/4] Checking UI Prefabs...");
+            var prefabGuids = AssetDatabase.FindAssets("t:Prefab", validFolders).Distinct().ToArray();
+            for (int i = 0; i < prefabGuids.Length; i++)
+            {
+                var guid = prefabGuids[i];
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                if (string.IsNullOrEmpty(path)) continue;
+
+                if (i == 0 || (i & 7) == 0 || i == prefabGuids.Length - 1)
+                {
+                    var p = 0.36f + 0.58f * ((float)(i + 1) / Math.Max(1, prefabGuids.Length));
+                    ReportOrCancel(p, $"[4/4] Syncing UI Prefabs ({i + 1}/{prefabGuids.Length} checked, {tempCatalog.prefabs.Count} updated): {Path.GetFileName(path)}");
+                }
+
+                currentScannedGuids.Add(guid);
+                bool wasKnown = prevHashes.ContainsKey(guid);
+
+                if (IsUnchanged(guid, path, out var hash))
+                {
+                    knownPrefabIdsByGuid.TryGetValue(guid, out var knownPrefabs);
+                    if (knownPrefabs != null && knownPrefabs.Count > 0)
+                    {
+                        delta.stats.unchanged++;
+                        recordsByGuid[guid] = new SyncedAssetRecordDto
+                        {
+                            guid = guid,
+                            assetPath = path,
+                            kind = "prefab",
+                            unityDependencyHash = hash,
+                            dependencyGuids = CollectDirectDependencyGuids(path, guid),
+                            producedPrefabIds = new List<string>(knownPrefabs)
+                        };
+                    }
+                    else
+                    {
+                        // Previously classified as a non-UI prefab; skip loading!
+                        recordsByGuid[guid] = new SyncedAssetRecordDto
+                        {
+                            guid = guid,
+                            assetPath = path,
+                            kind = "other",
+                            unityDependencyHash = hash,
+                            dependencyGuids = new List<string>()
+                        };
+                    }
+                    continue;
+                }
+
+                var prefabRoot = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                if (prefabRoot == null) continue;
+                bool hasUiRoot = prefabRoot.GetComponent<RectTransform>() != null ||
+                                 prefabRoot.GetComponentInChildren<Canvas>(true) != null;
+                if (!hasUiRoot)
+                {
+                    // If this prefab previously was a UI prefab, mark it for removal from templates
+                    if (knownPrefabIdsByGuid.TryGetValue(guid, out var oldPrefabIds) && oldPrefabIds != null && oldPrefabIds.Count > 0)
+                    {
+                        delta.removedGuids.Add(guid);
+                        delta.stats.removed++;
+                    }
+                    recordsByGuid[guid] = new SyncedAssetRecordDto
+                    {
+                        guid = guid,
+                        assetPath = path,
+                        kind = "other",
+                        unityDependencyHash = hash,
+                        dependencyGuids = new List<string>()
+                    };
+                    continue;
+                }
+
+                GameObject loaded = null;
+                try
+                {
+                    loaded = PrefabUtility.LoadPrefabContents(path);
+                    var dto = SerializePrefab(loaded, guid, path, tempCatalog, spriteIdByKey, fontIdByTmpGuid);
+                    if (dto != null)
+                    {
+                        tempCatalog.prefabs.Add(dto);
+                        changedGuids.Add(guid);
+                        if (wasKnown && knownPrefabIdsByGuid.ContainsKey(guid)) delta.stats.modified++;
+                        else delta.stats.added++;
+
+                        recordsByGuid[guid] = new SyncedAssetRecordDto
+                        {
+                            guid = guid,
+                            assetPath = path,
+                            kind = "prefab",
+                            unityDependencyHash = hash,
+                            dependencyGuids = CollectDirectDependencyGuids(path, guid),
+                            producedPrefabIds = new List<string> { dto.id }
+                        };
+                    }
+                }
+                catch (Exception ex)
+                {
+                    delta.warnings.Add($"Failed exporting prefab {path}: {ex.Message}");
+                }
+                finally
+                {
+                    if (loaded != null)
+                    {
+                        PrefabUtility.UnloadPrefabContents(loaded);
+                    }
+                }
+            }
+
+            // 3.5 Synthesize virtual SpriteAtlas entries for added/modified multi-layer .psd/.psb files
+            var existingAtlasIds = new HashSet<string>(tempCatalog.spriteAtlases.Select(a => a.id), StringComparer.Ordinal);
+            var psdGroups = tempCatalog.sprites
+                .Where(s => !string.IsNullOrEmpty(s.unityGuid) &&
+                            !string.IsNullOrEmpty(s.unityAssetPath) &&
+                            PsdImageExtensions.Contains(Path.GetExtension(s.unityAssetPath)))
+                .GroupBy(s => s.unityGuid, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var grp in psdGroups)
+            {
+                var members = grp.ToList();
+                if (members.Count <= 1) continue;
+                var atlasId = $"unity_psd_{grp.Key}";
+                if (existingAtlasIds.Contains(atlasId)) continue;
+                var assetPath = members[0].unityAssetPath;
+                tempCatalog.spriteAtlases.Add(new SpriteAtlasAssetDto
+                {
+                    id = atlasId,
+                    name = Path.GetFileNameWithoutExtension(assetPath),
+                    path = assetPath,
+                    unityGuid = grp.Key,
+                    unityAssetPath = assetPath,
+                    spriteIds = members
+                        .OrderBy(m => m.name, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(m => m.id, StringComparer.Ordinal)
+                        .Select(m => m.id)
+                        .ToList(),
+                    source = "unity-sync"
+                });
+                existingAtlasIds.Add(atlasId);
+                if (recordsByGuid.TryGetValue(grp.Key, out var psdRec))
+                {
+                    if (psdRec.producedAtlasIds == null) psdRec.producedAtlasIds = new List<string>();
+                    if (!psdRec.producedAtlasIds.Contains(atlasId)) psdRec.producedAtlasIds.Add(atlasId);
+                }
+            }
+
+            // Track any externally referenced sprites/fonts pulled in by modified prefabs so they aren't lost
+            var externalReferencedGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var sp in tempCatalog.sprites)
+            {
+                if (!string.IsNullOrEmpty(sp.unityGuid))
+                {
+                    externalReferencedGuids.Add(sp.unityGuid);
+                    TrackRasterPathIfNeeded(sp.unityAssetPath, sp.unityGuid, changedGuids.Contains(sp.unityGuid));
+                    if (!recordsByGuid.ContainsKey(sp.unityGuid) && !string.IsNullOrEmpty(sp.unityAssetPath))
+                    {
+                        recordsByGuid[sp.unityGuid] = new SyncedAssetRecordDto
+                        {
+                            guid = sp.unityGuid,
+                            assetPath = sp.unityAssetPath,
+                            kind = "sprite",
+                            unityDependencyHash = AssetDatabase.GetAssetDependencyHash(sp.unityAssetPath).ToString(),
+                            dependencyGuids = new List<string>(),
+                            producedSpriteIds = new List<string> { sp.id }
+                        };
+                    }
+                    else if (recordsByGuid.TryGetValue(sp.unityGuid, out var rec) && !currentScannedGuids.Contains(sp.unityGuid))
+                    {
+                        if (rec.producedSpriteIds == null) rec.producedSpriteIds = new List<string>();
+                        if (!rec.producedSpriteIds.Contains(sp.id)) rec.producedSpriteIds.Add(sp.id);
+                    }
+                }
+            }
+            foreach (var fn in tempCatalog.fonts)
+            {
+                if (!string.IsNullOrEmpty(fn.unityFontGuid)) externalReferencedGuids.Add(fn.unityFontGuid);
+                if (!string.IsNullOrEmpty(fn.unityTmpFontAssetGuid)) externalReferencedGuids.Add(fn.unityTmpFontAssetGuid);
+            }
+
+            // 4. Removed GUIDs (present in previous sync state, no longer in scanned folders or referenced)
+            if (!forceFull)
+            {
+                var removedSet = new HashSet<string>(delta.removedGuids, StringComparer.OrdinalIgnoreCase);
+                foreach (var prevGuid in prevHashes.Keys)
+                {
+                    if (!currentScannedGuids.Contains(prevGuid) &&
+                        !externalReferencedGuids.Contains(prevGuid) &&
+                        removedSet.Add(prevGuid))
+                    {
+                        delta.removedGuids.Add(prevGuid);
+                        delta.stats.removed++;
+                    }
+                }
+            }
+
+            delta.upsertedSprites = tempCatalog.sprites;
+            delta.upsertedFonts = tempCatalog.fonts;
+            delta.upsertedSpriteAtlases = tempCatalog.spriteAtlases;
+            delta.upsertedPrefabs = tempCatalog.prefabs;
+            delta.assetRecords = recordsByGuid.Values.OrderBy(r => r.guid, StringComparer.OrdinalIgnoreCase).ToList();
+            if (tempCatalog.warnings != null && tempCatalog.warnings.Count > 0)
+            {
+                delta.warnings.AddRange(tempCatalog.warnings);
+            }
+
+            ReportOrCancel(1f, $"Delta ready: +{delta.stats.added} added, ~{delta.stats.modified} modified, -{delta.stats.removed} removed, {delta.stats.unchanged} unchanged.");
+            return new IncrementalBuildResult
+            {
+                Delta = delta,
+                RasterAssetPaths = rasterPaths
+            };
         }
 
         private static void CollectSpritesFromPackable(
@@ -1655,6 +2387,11 @@ namespace UnityUIStudio.Editor.Sync
         public static byte[] EncodeTextureToPngBytes(Texture2D source)
         {
             if (source == null || source.width <= 0 || source.height <= 0) return null;
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+            {
+                Debug.LogWarning($"[Unity UI Studio] Skipping GPU texture rasterization for '{source.name}' because graphicsDeviceType is Null.");
+                return null;
+            }
 
             RenderTexture prevActive = RenderTexture.active;
             RenderTexture rt = RenderTexture.GetTemporary(
@@ -1847,6 +2584,186 @@ namespace UnityUIStudio.Editor.Sync
                 onDone?.Invoke(ok, message);
             };
             return handle;
+        }
+
+        /// <summary>
+        /// Sends a lightweight progress tick to Bridge Server so Web/Desktop Studio renders real-time status.
+        /// </summary>
+        public static void ReportProgressToBridge(
+            string bridgeBaseUrl,
+            string jobId,
+            float progress,
+            string stageLabel,
+            string errorMessage = null)
+        {
+            if (string.IsNullOrWhiteSpace(bridgeBaseUrl) || string.IsNullOrWhiteSpace(jobId)) return;
+            try
+            {
+                var url = $"{bridgeBaseUrl.TrimEnd('/')}/api/unity/sync/jobs/{Uri.EscapeDataString(jobId)}/progress";
+                var payload = JsonConvert.SerializeObject(new
+                {
+                    progress = Mathf.Clamp01(progress),
+                    stageLabel = stageLabel ?? "",
+                    error = errorMessage
+                });
+                var body = Encoding.UTF8.GetBytes(payload);
+                using (var req = new UnityWebRequest(url, "POST"))
+                {
+                    req.timeout = 5;
+                    req.uploadHandler = new UploadHandlerRaw(body);
+                    req.downloadHandler = new DownloadHandlerBuffer();
+                    req.SetRequestHeader("Content-Type", "application/json");
+                    var op = req.SendWebRequest();
+                    var deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (!op.isDone && DateTime.UtcNow < deadline)
+                    {
+                        System.Threading.Thread.Sleep(2);
+                    }
+                }
+            }
+            catch
+            {
+                // non-fatal progress telemetry
+            }
+        }
+
+        /// <summary>
+        /// Synchronously uploads non-browser raster PNGs (only changed/uncached) and the gzipped
+        /// incremental delta payload to Bridge Server (`POST /api/unity/sync/delta`).
+        /// Ideal for batchmode CLI runs and Pipeline commands.
+        /// </summary>
+        public static (bool ok, string message) PushDeltaToBridgeSync(
+            string bridgeBaseUrl,
+            UnitySyncDeltaDto delta,
+            IEnumerable<string> rasterAssetPaths,
+            Action<float, string> onProgress = null)
+        {
+            var baseUrl = (bridgeBaseUrl ?? "http://127.0.0.1:4173").TrimEnd('/');
+            int rasterUploaded = 0;
+
+            var rasterList = rasterAssetPaths != null
+                ? rasterAssetPaths.Where(p => !string.IsNullOrEmpty(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+                : new List<string>();
+
+            if (rasterList.Count > 0)
+            {
+                onProgress?.Invoke(0.75f, $"Rasterizing {rasterList.Count} non-browser texture(s)...");
+                try
+                {
+                    rasterUploaded = ExportNonBrowserTexturesToBridge(baseUrl, rasterList);
+                }
+                catch (Exception ex)
+                {
+                    delta.warnings.Add($"Non-browser texture rasterization warning: {ex.Message}");
+                }
+            }
+
+            if (delta.stats != null)
+            {
+                delta.stats.rasterized = rasterUploaded;
+            }
+
+            onProgress?.Invoke(0.88f, "Compressing & uploading incremental delta to Studio...");
+
+            var url = $"{baseUrl}/api/unity/sync/delta";
+            var json = JsonConvert.SerializeObject(delta);
+            var rawBytes = Encoding.UTF8.GetBytes(json);
+
+            byte[] payloadBytes;
+            bool isGzipped = false;
+            try
+            {
+                using (var ms = new MemoryStream())
+                {
+                    using (var gz = new GZipStream(ms, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                    {
+                        gz.Write(rawBytes, 0, rawBytes.Length);
+                    }
+                    payloadBytes = ms.ToArray();
+                    isGzipped = true;
+                }
+            }
+            catch
+            {
+                payloadBytes = rawBytes;
+            }
+
+            var rawMb = rawBytes.Length / (1024f * 1024f);
+            var sentMb = payloadBytes.Length / (1024f * 1024f);
+
+            using (var req = new UnityWebRequest(url, "POST"))
+            {
+                req.timeout = 180;
+                req.uploadHandler = new UploadHandlerRaw(payloadBytes);
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                if (isGzipped)
+                {
+                    req.SetRequestHeader("Content-Encoding", "gzip");
+                }
+
+                var op = req.SendWebRequest();
+                while (!op.isDone)
+                {
+                    System.Threading.Thread.Sleep(5);
+                }
+
+                if (req.result == UnityWebRequest.Result.Success)
+                {
+                    onProgress?.Invoke(1f, "Incremental delta applied.");
+                    var rasterNote = rasterUploaded > 0 ? $", {rasterUploaded} raster texture(s)" : "";
+                    var msg = $"Synced +{delta.stats.added} added, ~{delta.stats.modified} modified, -{delta.stats.removed} removed, {delta.stats.unchanged} unchanged{rasterNote} ({rawMb:F2} MB -> {sentMb:F2} MB{(isGzipped ? " gzip" : "")}).";
+                    return (true, msg);
+                }
+
+                return (false, FormatBridgeUploadError(baseUrl, req));
+            }
+        }
+
+        /// <summary>
+        /// Fetches existing sync state from Bridge Server so the Unity Editor Window can also run
+        /// incremental syncs using the exact same delta protocol as the Studio app.
+        /// </summary>
+        public static IncrementalSyncRequestDto FetchSyncRequestFromBridge(
+            string bridgeBaseUrl,
+            string projectPath,
+            string[] scanFolders,
+            bool forceFull)
+        {
+            var reqDto = new IncrementalSyncRequestDto
+            {
+                bridgeUrl = bridgeBaseUrl,
+                scanFolders = (scanFolders ?? new[] { "Assets" }).ToList(),
+                forceFull = forceFull
+            };
+            if (forceFull || string.IsNullOrWhiteSpace(bridgeBaseUrl)) return reqDto;
+
+            try
+            {
+                var url = $"{bridgeBaseUrl.TrimEnd('/')}/api/unity/sync/state?projectPath={Uri.EscapeDataString(projectPath ?? "")}";
+                using (var req = UnityWebRequest.Get(url))
+                {
+                    req.timeout = 10;
+                    var op = req.SendWebRequest();
+                    while (!op.isDone) System.Threading.Thread.Sleep(2);
+                    if (req.result == UnityWebRequest.Result.Success && !string.IsNullOrWhiteSpace(req.downloadHandler?.text))
+                    {
+                        var parsed = JsonConvert.DeserializeObject<IncrementalSyncRequestDto>(req.downloadHandler.text);
+                        if (parsed != null)
+                        {
+                            parsed.bridgeUrl = bridgeBaseUrl;
+                            parsed.scanFolders = (scanFolders ?? new[] { "Assets" }).ToList();
+                            parsed.forceFull = forceFull;
+                            return parsed;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Fallback to full sync if Bridge state endpoint unreachable
+            }
+            return reqDto;
         }
 
         private static string FormatBridgeUploadError(string bridgeBaseUrl, UnityWebRequest req)

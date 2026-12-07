@@ -1,0 +1,25 @@
+{
+  "name": "UIStudio.Editor.Pipeline",
+  "rootNamespace": "UnityUIStudio.Editor.Pipeline",
+  "references": [
+    "UIStudio.Editor",
+    "Unity.Pipeline"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "autoReferenced": true,
+  "defineConstraints": [
+    "UISTUDIO_HAS_UNITY_PIPELINE"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.pipeline",
+      "expression": "",
+      "define": "UISTUDIO_HAS_UNITY_PIPELINE"
+    }
+  ]
+}
