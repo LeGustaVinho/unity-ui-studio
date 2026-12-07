@@ -1,5 +1,10 @@
 import React, { useEffect } from 'react';
 import { useStudioStore } from './store/useStudioStore';
+import {
+  setLocale,
+  syncInitialDocumentLocale,
+  t,
+} from './i18n';
 import { TopBar } from './components/layout/TopBar';
 import { LeftSidebar } from './components/layout/LeftSidebar';
 import { ViewportStage } from './components/canvas/ViewportStage';
@@ -21,6 +26,16 @@ export const App: React.FC = () => {
   const setRightPanelWidth = useStudioStore((s) => s.setRightPanelWidth);
   const toastMessage = useStudioStore((s) => s.toastMessage);
   const bootstrap = useStudioStore((s) => s.bootstrap);
+
+  useEffect(() => {
+    syncInitialDocumentLocale();
+    window.__uistudioI18n = {
+      setLocale: (next) => setLocale(next),
+    };
+    return () => {
+      delete window.__uistudioI18n;
+    };
+  }, []);
 
   useEffect(() => {
     void bootstrap();
@@ -62,7 +77,7 @@ export const App: React.FC = () => {
       if (mod && (keyLower === 's' || e.code === 'KeyS')) {
         e.preventDefault();
         void state.saveNow();
-        state.showToast('Project saved');
+        state.showToast(t('toast.projectSaved'));
         return;
       }
       if (inInput || state.mode !== 'design') return;

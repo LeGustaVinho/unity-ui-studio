@@ -2,9 +2,11 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isSupportedLocale, type SupportedLocale } from '@unity-ui-studio/schema';
 
 export interface WorkspaceConfigData {
   projectsRoot: string | null;
+  locale?: SupportedLocale;
   updatedAt?: string;
 }
 
@@ -40,6 +42,9 @@ export function loadWorkspaceConfig(
     }
     const raw = fsSync.readFileSync(configFilePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<WorkspaceConfigData>;
+    const savedLocale = isSupportedLocale(parsed?.locale)
+      ? parsed.locale
+      : undefined;
     if (
       typeof parsed?.projectsRoot === 'string' &&
       parsed.projectsRoot.trim().length > 0 &&
@@ -47,6 +52,14 @@ export function loadWorkspaceConfig(
     ) {
       return {
         projectsRoot: path.resolve(parsed.projectsRoot.trim()),
+        locale: savedLocale,
+        updatedAt: parsed.updatedAt,
+      };
+    }
+    if (savedLocale) {
+      return {
+        projectsRoot: null,
+        locale: savedLocale,
         updatedAt: parsed.updatedAt,
       };
     }
@@ -60,9 +73,26 @@ export async function saveWorkspaceConfig(
   projectsRoot: string,
   configFilePath: string = getDefaultWorkspaceConfigPath()
 ): Promise<WorkspaceConfigData> {
+  const existing = loadWorkspaceConfig(configFilePath);
   const resolved = path.resolve(projectsRoot.trim());
   const data: WorkspaceConfigData = {
     projectsRoot: resolved,
+    ...(existing.locale ? { locale: existing.locale } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  await fs.mkdir(path.dirname(configFilePath), { recursive: true });
+  await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
+  return data;
+}
+
+export async function saveWorkspaceLocale(
+  locale: SupportedLocale,
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Promise<WorkspaceConfigData> {
+  const existing = loadWorkspaceConfig(configFilePath);
+  const data: WorkspaceConfigData = {
+    projectsRoot: existing.projectsRoot,
+    locale,
     updatedAt: new Date().toISOString(),
   };
   await fs.mkdir(path.dirname(configFilePath), { recursive: true });

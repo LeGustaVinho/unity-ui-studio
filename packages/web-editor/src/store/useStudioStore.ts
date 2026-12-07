@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { produce } from 'immer';
+import { t } from '../i18n';
 import {
   AlternativeKind,
   AssetFavoriteKind,
@@ -824,7 +825,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
           // optional
         }
 
-        get().showToast(`Features root set to ${res.projectsRoot}`);
+        get().showToast(
+          t('toast.featuresRootSet', {
+            path: res.projectsRoot ?? projectsRoot,
+          })
+        );
         return { ok: true, projectsRoot: res.projectsRoot ?? projectsRoot };
       } catch (err) {
         return {
@@ -878,14 +883,22 @@ export const useStudioStore = create<StudioState>((set, get) => {
                     stats.modified === 0 &&
                     stats.removed === 0
                   ) {
-                    get().showToast('Unity project is already up to date.');
+                    get().showToast(t('toast.unityAlreadyUpToDate'));
                   } else if (stats) {
                     get().showToast(
-                      `Unity Sync: +${stats.added} added, ~${stats.modified} modified, -${stats.removed} removed`
+                      t('toast.unitySyncStats', {
+                        added: stats.added,
+                        modified: stats.modified,
+                        removed: stats.removed,
+                      })
                     );
                   } else {
                     get().showToast(
-                      `Synced ${res.catalog.sprites.length} sprites, ${res.catalog.fonts.length} fonts & ${res.catalog.prefabs.length} templates from Unity`
+                      t('toast.unitySyncedCounts', {
+                        sprites: res.catalog.sprites.length,
+                        fonts: res.catalog.fonts.length,
+                        prefabs: res.catalog.prefabs.length,
+                      })
                     );
                   }
                 }
@@ -1003,7 +1016,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
           set({ saveStatus: 'offline-saved' });
         }
       }
-      get().showToast(`Created project "${fresh.name}"`);
+      get().showToast(t('toast.createdProject', { name: fresh.name }));
     },
 
     openProjectById: async (id) => {
@@ -1025,7 +1038,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
       lastSavedProjectRef = loaded;
       ensureAllFontsLoaded(loaded.assets.fonts);
-      get().showToast(`Opened "${loaded.name}"`);
+      get().showToast(t('toast.openedProject', { name: loaded.name }));
     },
 
     deleteProjectById: async (id) => {
@@ -1062,10 +1075,12 @@ export const useStudioStore = create<StudioState>((set, get) => {
           lastSavedProjectRef = next;
           ensureAllFontsLoaded(next.assets.fonts);
         }
-        get().showToast(`Deleted project "${targetName}"`);
+        get().showToast(t('toast.deletedProject', { name: targetName }));
       } catch (err) {
         get().showToast(
-          `Failed to delete project: ${err instanceof Error ? err.message : String(err)}`
+          t('toast.deleteProjectFailed', {
+            error: err instanceof Error ? err.message : String(err),
+          })
         );
       }
     },
@@ -1077,7 +1092,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       } catch (err) {
         return {
           ok: false,
-          error: 'Invalid JSON file syntax.',
+          error: t('store.invalidJsonSyntax'),
           details: [err instanceof Error ? err.message : String(err)],
         };
       }
@@ -1086,7 +1101,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (!validation.success) {
         return {
           ok: false,
-          error: `Project manifest failed schema validation (${validation.error.issues.length} issue(s)).`,
+          error: t('store.manifestValidationFailed', {
+            count: validation.error.issues.length,
+          }),
           details: validation.error.issues
             .slice(0, 10)
             .map((i) => `${i.path.join('.') || 'root'}: ${i.message}`),
@@ -1113,7 +1130,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }));
       ensureAllFontsLoaded(parsed.assets.fonts);
       scheduleAutoSave();
-      get().showToast(`Imported "${parsed.name}"`);
+      get().showToast(t('toast.importedProject', { name: parsed.name }));
       return {
         ok: true,
         projectName: parsed.name,
@@ -1249,9 +1266,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
             : s.activeTool,
       }));
       get().showToast(
-        enabled
-          ? 'Advanced Mode ON — Canvas, Layout & sorting controls unlocked'
-          : 'Advanced Mode OFF — Simple UX Designer mode'
+        enabled ? t('toast.advancedModeOn') : t('toast.advancedModeOff')
       );
     },
     setLeftPanelWidth: (width) => {
@@ -1332,7 +1347,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (!prefab) {
         const summary = get().unityCatalogPrefabs.find((p) => p.id === prefabId);
         if (summary) {
-          get().showToast(`Loading "${summary.name}" from Unity catalog...`);
+          get().showToast(
+            t('toast.loadingUnityCatalogItem', { name: summary.name })
+          );
           void get()
             .ensureUnityPrefabLoaded(prefabId)
             .then((loaded) => {
@@ -1427,7 +1444,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     deleteFeature: (featureId) => {
       const { project } = get();
       if (project.featureOrder.length <= 1) {
-        get().showToast('Project must keep at least one Feature.');
+        get().showToast(t('toast.mustKeepOneFeature'));
         return;
       }
       get().commitProject((draft) => {
@@ -1618,7 +1635,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
         editingPrefabId: null,
         selectedNodeIds: [rootNodeId],
       });
-      get().showToast(`Created ${kind === 'state' ? 'State' : 'Visual Alternative'} "${alt.name}"`);
+      get().showToast(
+        t('toast.createdAlternative', {
+          kind:
+            kind === 'state'
+              ? t('common.state')
+              : t('toast.visualAlternative'),
+          name: alt.name,
+        })
+      );
       return altId;
     },
 
@@ -1661,7 +1686,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         editingPrefabId: null,
         selectedNodeIds: [copy.rootNodeId],
       });
-      get().showToast(`Duplicated alternative "${orig.name}"`);
+      get().showToast(t('toast.duplicatedAlternative', { name: orig.name }));
     },
 
     promoteAlternativeToDefault: (screenId, alternativeId) => {
@@ -1695,7 +1720,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         activeAlternativeId: null,
         selectedNodeIds: [get().project.screens[screenId].rootNodeId],
       });
-      get().showToast(`Promoted "${alt.name}" to Default`);
+      get().showToast(t('toast.promotedAlternative', { name: alt.name }));
     },
 
     deleteScreenAlternative: (screenId, alternativeId) => {
@@ -1717,7 +1742,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
           selectedNodeIds: screen ? [screen.rootNodeId] : [],
         });
       }
-      get().showToast('Deleted alternative');
+      get().showToast(t('toast.deletedAlternative'));
     },
 
     updatePopupOptions: (screenId, partial) => {
@@ -1895,8 +1920,14 @@ export const useStudioStore = create<StudioState>((set, get) => {
             : undefined;
           get().showToast(
             atlasName
-              ? `Applied "${sprite.name}" from ${atlasName}`
-              : `Applied "${sprite.name}" to ${selNode.name}`
+              ? t('toast.appliedSpriteFromAtlas', {
+                  sprite: sprite.name,
+                  atlas: atlasName,
+                })
+              : t('toast.appliedSpriteToImage', {
+                  sprite: sprite.name,
+                  node: selNode.name,
+                })
           );
           return primaryId;
         }
@@ -1914,8 +1945,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
           : undefined;
         get().showToast(
           atlasName
-            ? `Added "${sprite.name}" from ${atlasName}`
-            : `Added "${sprite.name}" to canvas`
+            ? t('toast.addedSpriteFromAtlas', {
+                sprite: sprite.name,
+                atlas: atlasName,
+              })
+            : t('toast.addedSpriteToCanvas', { sprite: sprite.name })
         );
       }
       return createdId;
@@ -1924,7 +1958,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     instantiatePrefab: (prefabId, position = { x: 0, y: 0 }, explicitParentId) => {
       const { project, activeScreenId, editingPrefabId } = get();
       if (editingPrefabId === prefabId) {
-        get().showToast('Cannot instantiate a Template inside itself.');
+        get().showToast(t('toast.cannotInstantiateInsideSelf'));
         return null;
       }
       const prefab = project.prefabs[prefabId];
@@ -1933,7 +1967,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (!prefab) {
         const summary = get().unityCatalogPrefabs.find((p) => p.id === prefabId);
         if (summary) {
-          get().showToast(`Importing "${summary.name}" from Unity catalog...`);
+          get().showToast(
+            t('toast.importingUnityCatalogItem', { name: summary.name })
+          );
           void get()
             .ensureUnityPrefabLoaded(prefabId)
             .then((loaded) => {
@@ -2260,9 +2296,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         isLayoutGroupComponent(type) &&
         existingNode.components.some((c) => isLayoutGroupComponent(c.type))
       ) {
-        get().showToast(
-          'A GameObject can only have one LayoutGroup component at a time.'
-        );
+        get().showToast(t('toast.onlyOneLayoutGroup'));
         return;
       }
 
@@ -2356,11 +2390,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (!editable) return;
       const target = editable.nodes[nodeId];
       if (!target || nodeId === editable.rootNodeId) {
-        get().showToast('Select a child element (not the Screen root) to group as a Template.');
+        get().showToast(t('toast.selectChildForTemplate'));
         return;
       }
       if (target.prefabInstance) {
-        get().showToast('Element is already a Template instance.');
+        get().showToast(t('toast.alreadyTemplateInstance'));
         return;
       }
 
@@ -2412,7 +2446,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         };
       });
 
-      get().showToast(`Created reusable Template "${finalName}"`);
+      get().showToast(t('toast.createdTemplate', { name: finalName }));
     },
 
     unpackPrefabInstance: (instanceNodeId) => {
@@ -2458,7 +2492,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         }
       });
 
-      get().showToast('Unpacked Template instance into regular GameObjects');
+      get().showToast(t('toast.unpackedTemplate'));
     },
 
     revertPrefabOverride: (instanceNodeId, targetSourceNodeId, propertyPath) => {
@@ -2485,7 +2519,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         if (!inst?.prefabInstance) return;
         inst.prefabInstance.overrides = [];
       });
-      get().showToast('Reverted all overrides to source Template');
+      get().showToast(t('toast.revertedOverrides'));
     },
 
     applyPrefabOverridesToSource: (instanceNodeId) => {
@@ -2505,7 +2539,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         }
         inst.prefabInstance.overrides = [];
       });
-      get().showToast('Applied overrides to source Template (updated all instances)');
+      get().showToast(t('toast.appliedOverrides'));
     },
 
     deletePrefab: (prefabId) => {
@@ -2549,7 +2583,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
       get().commitProject((draft) => {
         draft.assets.sprites[sprite.id] = sprite;
       });
-      get().showToast(`Imported image "${sprite.name}" (${sprite.width}×${sprite.height})`);
+      get().showToast(
+        t('toast.importedImage', {
+          name: sprite.name,
+          width: sprite.width,
+          height: sprite.height,
+        })
+      );
       return sprite;
     },
 
@@ -2578,7 +2618,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       get().commitProject((draft) => {
         draft.assets.fonts[font.id] = font;
       });
-      get().showToast(`Imported font "${font.name}"`);
+      get().showToast(t('toast.importedFont', { name: font.name }));
       return font;
     },
 
@@ -2615,7 +2655,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
           source: 'local',
         };
       });
-      get().showToast(`Created SpriteAtlas "${trimmed}"`);
+      get().showToast(t('toast.createdAtlas', { name: trimmed }));
       return id;
     },
 
@@ -2641,7 +2681,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         }
       });
       if (name) {
-        get().showToast(`Deleted SpriteAtlas "${name}"`);
+        get().showToast(t('toast.deletedAtlas', { name }));
       }
     },
 
@@ -2731,7 +2771,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (existing) return existing;
       const loaded = await bridgeApi.getUnityCatalogPrefab(prefabId, 'full');
       if (!loaded) {
-        get().showToast('Could not load Unity template from Bridge Server.');
+        get().showToast(t('toast.couldNotLoadUnityTemplate'));
         return null;
       }
       get().commitProject(
@@ -2772,8 +2812,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
       get().showToast(
         mode === 'direct'
-          ? `⚠ "${existing.name}" switched to Direct Prefab mode — exporting will modify the original Unity prefab.`
-          : `"${existing.name}" switched to Prefab Variant mode — original Unity prefab will stay intact.`
+          ? t('toast.switchedToDirectMode', { name: existing.name })
+          : t('toast.switchedToVariantMode', { name: existing.name })
       );
     },
 
@@ -2787,7 +2827,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
         }
       });
       get().showToast(
-        `Unlinked "${existing.name}" from Unity prefab (now a standalone Studio ${existing.kind}).`
+        t('toast.unlinkedFromUnityPrefab', {
+          name: existing.name,
+          kind:
+            existing.kind === 'popup' ? t('common.popup') : t('common.screen'),
+        })
       );
     },
 
@@ -2799,7 +2843,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         state.project.featureOrder[0] ??
         null;
       if (!targetFeatureId || !state.project.features[targetFeatureId]) {
-        state.showToast('Create or select a Feature first.');
+        state.showToast(t('toast.createOrSelectFeatureFirst'));
         return null;
       }
 
@@ -2807,7 +2851,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         state.project.prefabs[prefabId] ??
         (await bridgeApi.getUnityCatalogPrefab(prefabId, 'full'));
       if (!prefab) {
-        state.showToast('Could not load Unity prefab from Bridge Server.');
+        state.showToast(t('toast.couldNotLoadUnityPrefab'));
         return null;
       }
 
@@ -2891,14 +2935,28 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
       if (unityPrefabLink?.mode === 'direct') {
         get().showToast(
-          `⚠ "${finalName}" linked directly to Unity prefab (GUID ${unityPrefabLink.unityPrefabGuid.slice(0, 8)}…) — exporting "${feat.name}" will modify the original Unity prefab!`
+          t('toast.importedDirectPrefab', {
+            name: finalName,
+            guid: unityPrefabLink.unityPrefabGuid.slice(0, 8),
+            feature: feat.name,
+          })
         );
       } else if (unityPrefabLink?.mode === 'variant') {
         get().showToast(
-          `Imported "${finalName}" as Unity Prefab Variant (base GUID ${unityPrefabLink.unityPrefabGuid.slice(0, 8)}…) into "${feat.name}".`
+          t('toast.importedVariantPrefab', {
+            name: finalName,
+            guid: unityPrefabLink.unityPrefabGuid.slice(0, 8),
+            feature: feat.name,
+          })
         );
       } else {
-        get().showToast(`Imported "${finalName}" as ${kind} into "${feat.name}"`);
+        get().showToast(
+          t('toast.importedScreenIntoFeature', {
+            name: finalName,
+            kind: kind === 'popup' ? t('common.popup') : t('common.screen'),
+            feature: feat.name,
+          })
+        );
       }
       return screenId;
     },

@@ -4,8 +4,10 @@ import { useStudioStore } from '../../store/useStudioStore';
 import { ImageRenderer } from '../canvas/ImageRenderer';
 import { createDefaultComponent, ImageComponent } from '@unity-ui-studio/schema';
 import { Scissors, X } from 'lucide-react';
+import { useI18n } from '../../i18n';
 
 export const NineSliceEditorModal: React.FC = () => {
+  const { t } = useI18n();
   const spriteId = useStudioStore((s) => s.nineSliceSpriteId);
   const sprite = useStudioStore((s) =>
     s.nineSliceSpriteId ? s.project.assets.sprites[s.nineSliceSpriteId] : null
@@ -87,13 +89,14 @@ export const NineSliceEditorModal: React.FC = () => {
         <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800">
           <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
             <Scissors className="w-4 h-4 text-emerald-400" />
-            <span>9-Slice Sprite Editor — {sprite.name}</span>
+            <span>{t('modal.nineSlice.title', { name: sprite.name })}</span>
             <span className="text-xs font-mono text-zinc-400">
               ({texW}×{texH}px)
             </span>
           </div>
           <button
             onClick={() => setNineSliceSpriteId(null)}
+            title={t('common.close')}
             className="p-1 rounded hover:bg-zinc-800 text-zinc-400 cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -104,7 +107,7 @@ export const NineSliceEditorModal: React.FC = () => {
           {/* Interactive Green Slice Handles */}
           <div className="flex flex-col items-center justify-center gap-2">
             <div className="text-[11px] text-zinc-400">
-              Drag the green lines to set Unity spriteBorder (L, B, R, T)
+              {t('modal.nineSlice.dragHint')}
             </div>
             <div
               className="relative checkerboard-bg border border-zinc-700 rounded overflow-hidden"
@@ -150,8 +153,10 @@ export const NineSliceEditorModal: React.FC = () => {
             <div className="grid grid-cols-2 gap-2">
               {(['left', 'right', 'top', 'bottom'] as const).map((side) => (
                 <label key={side} className="space-y-1">
-                  <span className="text-[11px] text-zinc-400 capitalize">
-                    {side} (px)
+                  <span className="text-[11px] text-zinc-400">
+                    {t('modal.nineSlice.sidePx', {
+                      side: t(`common.${side}`),
+                    })}
                   </span>
                   <input
                     type="number"
@@ -172,7 +177,7 @@ export const NineSliceEditorModal: React.FC = () => {
 
             <label className="block space-y-1">
               <span className="text-[11px] text-zinc-400">
-                Sprite Pixels Per Unit
+                {t('modal.nineSlice.ppuLabel')}
               </span>
               <input
                 type="number"
@@ -185,7 +190,7 @@ export const NineSliceEditorModal: React.FC = () => {
 
             <div className="space-y-1.5 pt-1">
               <div className="text-[11px] font-semibold text-zinc-300">
-                Live Stretched Preview (Wide Button)
+                {t('modal.nineSlice.livePreview')}
               </div>
               <div className="p-3 rounded-lg checkerboard-bg border border-zinc-700 flex items-center justify-center">
                 <div style={{ width: 240, height: 74 }}>
@@ -207,13 +212,13 @@ export const NineSliceEditorModal: React.FC = () => {
             onClick={() => setNineSliceSpriteId(null)}
             className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
           <button
             onClick={handleSave}
             className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
           >
-            Save 9-Slice Borders
+            {t('modal.nineSlice.save')}
           </button>
         </div>
       </div>

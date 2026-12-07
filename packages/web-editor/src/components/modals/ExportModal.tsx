@@ -7,6 +7,7 @@ import {
 } from '@unity-ui-studio/schema';
 import { useStudioStore } from '../../store/useStudioStore';
 import { BridgeApiError, bridgeApi } from '../../services/bridgeApi';
+import { useI18n } from '../../i18n';
 import {
   AlertCircle,
   AlertTriangle,
@@ -48,6 +49,7 @@ interface OperationFeedback {
 }
 
 export const ExportModal: React.FC = () => {
+  const { t } = useI18n();
   const open = useStudioStore((s) => s.exportModalOpen);
   const preselectedFeatureIds = useStudioStore(
     (s) => s.exportPreselectedFeatureIds
@@ -151,12 +153,22 @@ export const ExportModal: React.FC = () => {
     const out: string[] = [];
     for (const d of unityImpact.directScreens) {
       out.push(
-        `Prefab Direto: "${d.featureName}/${d.screenName}" modificará "${d.link.unityAssetPath ?? d.link.sourcePrefabName}" (GUID: ${d.link.unityPrefabGuid}) ao importar na Unity.`
+        t('modal.export.impactDirectWarning', {
+          feature: d.featureName,
+          screen: d.screenName,
+          asset: d.link.unityAssetPath ?? d.link.sourcePrefabName,
+          guid: d.link.unityPrefabGuid,
+        })
       );
     }
     for (const v of unityImpact.variantScreens) {
       out.push(
-        `Prefab Variant: "${v.featureName}/${v.screenName}" gerará Variant de "${v.link.unityAssetPath ?? v.link.sourcePrefabName}" (GUID: ${v.link.unityPrefabGuid}).`
+        t('modal.export.impactVariantWarning', {
+          feature: v.featureName,
+          screen: v.screenName,
+          asset: v.link.unityAssetPath ?? v.link.sourcePrefabName,
+          guid: v.link.unityPrefabGuid,
+        })
       );
     }
     return out;
@@ -191,13 +203,13 @@ export const ExportModal: React.FC = () => {
     if (err instanceof BridgeApiError) {
       const hint =
         err.status === 0
-          ? 'Start the local Companion Bridge (npm run dev) or use the offline .uistudio.zip / .uistudio.json download.'
+          ? t('modal.export.hint.offline')
           : err.status === 413
-            ? 'Ensure the Bridge Server is running the latest version (512 MB limit).'
+            ? t('modal.export.hint.payload413')
             : undefined;
       return {
         kind: 'error',
-        title: `${context} failed`,
+        title: t('modal.export.errorFailed', { context }),
         message: err.message,
         hint,
         details: err.details,
@@ -205,7 +217,7 @@ export const ExportModal: React.FC = () => {
     }
     return {
       kind: 'error',
-      title: `${context} failed`,
+      title: t('modal.export.errorFailed', { context }),
       message: err instanceof Error ? err.message : String(err),
     };
   };
@@ -215,7 +227,7 @@ export const ExportModal: React.FC = () => {
     setFeedback(null);
     setBusy(true);
     setProgress(25);
-    setStageLabel('Validating project schema...');
+    setStageLabel(t('modal.export.stageValidating'));
     const t0 = performance.now();
     try {
       const validation = validateProject(exportProject);
@@ -223,8 +235,10 @@ export const ExportModal: React.FC = () => {
         setProgress(0);
         setFeedback({
           kind: 'error',
-          title: 'Manifest validation failed',
-          message: `Found ${validation.error.issues.length} schema issue(s) before export.`,
+          title: t('modal.export.validationFailedTitle'),
+          message: t('modal.export.validationIssuesBeforeExport', {
+            count: validation.error.issues.length,
+          }),
           details: validation.error.issues
             .slice(0, 10)
             .map((i) => `${i.path.join('.') || 'root'}: ${i.message}`),
@@ -233,7 +247,7 @@ export const ExportModal: React.FC = () => {
       }
 
       setProgress(65);
-      setStageLabel('Serializing manifest JSON...');
+      setStageLabel(t('modal.export.stageSerializing'));
       const clean = JSON.parse(JSON.stringify(exportProject));
       for (const s of Object.values(clean.assets.sprites) as { url?: string }[]) {
         delete s.url;
@@ -246,26 +260,42 @@ export const ExportModal: React.FC = () => {
       });
       const filename = `${safeSlug}.uistudio.json`;
       setProgress(100);
-      setStageLabel('Download started');
+      setStageLabel(t('modal.export.stageDownloadStarted'));
       triggerDownload(blob, filename);
       const secs = ((performance.now() - t0) / 1000).toFixed(2);
       const impactWarnings = buildImpactWarnings();
       setFeedback({
         kind: hasDirectOverwrites ? 'warning' : 'success',
         title: hasDirectOverwrites
-          ? `Exported ${filename} (includes ${unityImpact.directScreens.length} direct Unity prefab overwrite(s))`
-          : `Exported ${filename}`,
-        message: `Size: ${formatBytes(blob.size)} · ${featureCount} feature(s), ${screenCount} screens, ${popupCount} popups, ${prefabCount} templates (${secs}s).`,
+          ? t('modal.export.exportedWithDirectTitle', {
+              filename,
+              count: unityImpact.directScreens.length,
+            })
+          : t('modal.export.exportedJsonTitle', { filename }),
+        message: t('modal.export.exportedJsonMsg', {
+          size: formatBytes(blob.size),
+          features: featureCount,
+          screens: screenCount,
+          popups: popupCount,
+          templates: prefabCount,
+          secs,
+        }),
         warnings: impactWarnings.length > 0 ? impactWarnings : undefined,
       });
       showToast(
         hasDirectOverwrites
-          ? `⚠ Exported ${filename} — importing in Unity will modify ${unityImpact.directScreens.length} existing prefab(s)!`
-          : `Exported ${filename} (${formatBytes(blob.size)})`
+          ? t('modal.export.toastDirectExport', {
+              filename,
+              count: unityImpact.directScreens.length,
+            })
+          : t('modal.export.toastExportedFile', {
+              filename,
+              size: formatBytes(blob.size),
+            })
       );
     } catch (err) {
       setProgress(0);
-      setFeedback(formatError(err, 'JSON export'));
+      setFeedback(formatError(err, t('modal.export.ctxJson')));
     } finally {
       setBusy(false);
     }
@@ -276,7 +306,7 @@ export const ExportModal: React.FC = () => {
     setFeedback(null);
     setBusy(true);
     setProgress(10);
-    setStageLabel('Validating project schema...');
+    setStageLabel(t('modal.export.stageValidating'));
     const t0 = performance.now();
     try {
       const validation = validateProject(exportProject);
@@ -284,8 +314,10 @@ export const ExportModal: React.FC = () => {
         setProgress(0);
         setFeedback({
           kind: 'error',
-          title: 'Bundle export blocked by schema validation',
-          message: `Found ${validation.error.issues.length} schema issue(s).`,
+          title: t('modal.export.validationBlockedZip'),
+          message: t('modal.export.validationIssuesMsg', {
+            count: validation.error.issues.length,
+          }),
           details: validation.error.issues
             .slice(0, 10)
             .map((i) => `${i.path.join('.') || 'root'}: ${i.message}`),
@@ -301,7 +333,7 @@ export const ExportModal: React.FC = () => {
         });
       } else {
         setProgress(25);
-        setStageLabel('Packaging local sprites & fonts...');
+        setStageLabel(t('modal.export.stagePackagingLocal'));
         const zip = new JSZip();
         const clean = JSON.parse(JSON.stringify(exportProject));
         for (const s of Object.values(clean.assets.sprites) as {
@@ -330,32 +362,51 @@ export const ExportModal: React.FC = () => {
         blob = await zip.generateAsync({ type: 'blob' }, (meta) => {
           const pct = Math.min(99, 30 + Math.round(meta.percent * 0.69));
           setProgress(pct);
-          setStageLabel(`Compressing ZIP bundle (${Math.round(meta.percent)}%)...`);
+          setStageLabel(
+            t('modal.export.stageCompressing', {
+              pct: Math.round(meta.percent),
+            })
+          );
         });
       }
 
       const filename = `${safeSlug}.uistudio.zip`;
       setProgress(100);
-      setStageLabel('Download started');
+      setStageLabel(t('modal.export.stageDownloadStarted'));
       triggerDownload(blob, filename);
       const secs = ((performance.now() - t0) / 1000).toFixed(2);
       const impactWarnings = buildImpactWarnings();
       setFeedback({
         kind: hasDirectOverwrites ? 'warning' : 'success',
         title: hasDirectOverwrites
-          ? `Exported ${filename} (includes ${unityImpact.directScreens.length} direct Unity prefab overwrite(s))`
-          : `Exported portable bundle ${filename}`,
-        message: `Size: ${formatBytes(blob.size)} · ${featureCount} feature(s), ${screenCount} screens, ${popupCount} popups · Ready for Unity (${secs}s).`,
+          ? t('modal.export.exportedWithDirectTitle', {
+              filename,
+              count: unityImpact.directScreens.length,
+            })
+          : t('modal.export.exportedZipTitle', { filename }),
+        message: t('modal.export.exportedZipMsg', {
+          size: formatBytes(blob.size),
+          features: featureCount,
+          screens: screenCount,
+          popups: popupCount,
+          secs,
+        }),
         warnings: impactWarnings.length > 0 ? impactWarnings : undefined,
       });
       showToast(
         hasDirectOverwrites
-          ? `⚠ Exported ${filename} — importing in Unity will modify ${unityImpact.directScreens.length} existing prefab(s)!`
-          : `Exported ${filename} (${formatBytes(blob.size)})`
+          ? t('modal.export.toastDirectExport', {
+              filename,
+              count: unityImpact.directScreens.length,
+            })
+          : t('modal.export.toastExportedFile', {
+              filename,
+              size: formatBytes(blob.size),
+            })
       );
     } catch (err) {
       setProgress(0);
-      setFeedback(formatError(err, 'ZIP bundle export'));
+      setFeedback(formatError(err, t('modal.export.ctxZip')));
     } finally {
       setBusy(false);
     }
@@ -366,7 +417,7 @@ export const ExportModal: React.FC = () => {
     setFeedback(null);
     setBusy(true);
     setProgress(18);
-    setStageLabel('Validating & preparing assets for Unity...');
+    setStageLabel(t('modal.export.stagePreparingUnity'));
     const t0 = performance.now();
     try {
       const validation = validateProject(exportProject);
@@ -374,8 +425,10 @@ export const ExportModal: React.FC = () => {
         setProgress(0);
         setFeedback({
           kind: 'error',
-          title: 'Direct export blocked by schema validation',
-          message: `Found ${validation.error.issues.length} schema issue(s).`,
+          title: t('modal.export.validationBlockedDirect'),
+          message: t('modal.export.validationIssuesMsg', {
+            count: validation.error.issues.length,
+          }),
           details: validation.error.issues
             .slice(0, 10)
             .map((i) => `${i.path.join('.') || 'root'}: ${i.message}`),
@@ -384,7 +437,7 @@ export const ExportModal: React.FC = () => {
       }
 
       setProgress(55);
-      setStageLabel('Writing manifest & local assets to Unity folder...');
+      setStageLabel(t('modal.export.stageWritingUnity'));
       const res = await bridgeApi.exportDirectToUnity(
         exportProject,
         unityPath,
@@ -392,27 +445,36 @@ export const ExportModal: React.FC = () => {
       );
       const secs = ((performance.now() - t0) / 1000).toFixed(2);
       setProgress(100);
-      setStageLabel(`Completed in ${secs}s`);
+      setStageLabel(t('modal.export.stageCompletedIn', { secs }));
 
       const hasWarnings = (res.warnings?.length ?? 0) > 0;
       setFeedback({
         kind: hasWarnings || hasDirectOverwrites ? 'warning' : 'success',
         title: hasDirectOverwrites
-          ? `Exported to Unity (${unityImpact.directScreens.length} direct Unity prefab overwrite(s) queued)`
+          ? t('modal.export.exportedDirectUnityOverwriteTitle', {
+              count: unityImpact.directScreens.length,
+            })
           : hasWarnings
-            ? `Exported to Unity with ${res.warnings.length} warning(s)`
-            : 'Exported directly to Unity project!',
-        message: `Manifest written to ${res.manifestPath} (${secs}s). Open Tools > Unity UI Studio > Import from Web Studio in Unity.`,
+            ? t('modal.export.exportedDirectUnityWarnTitle', {
+                count: res.warnings.length,
+              })
+            : t('modal.export.exportedDirectUnityTitle'),
+        message: t('modal.export.exportedDirectUnityMsg', {
+          path: res.manifestPath,
+          secs,
+        }),
         warnings: res.warnings,
       });
       showToast(
         hasDirectOverwrites
-          ? `⚠ Exported to Unity — importing will modify ${unityImpact.directScreens.length} existing prefab(s)!`
-          : 'Exported directly to Unity project!'
+          ? t('modal.export.toastDirectUnityOverwrite', {
+              count: unityImpact.directScreens.length,
+            })
+          : t('modal.export.exportedDirectUnityTitle')
       );
     } catch (err) {
       setProgress(0);
-      setFeedback(formatError(err, 'Direct Unity export'));
+      setFeedback(formatError(err, t('modal.export.ctxDirect')));
     } finally {
       setBusy(false);
     }
@@ -422,7 +484,12 @@ export const ExportModal: React.FC = () => {
     setFeedback(null);
     setBusy(true);
     setProgress(15);
-    setStageLabel(`Reading "${file.name}" (${formatBytes(file.size)})...`);
+    setStageLabel(
+      t('modal.export.stageReadingFile', {
+        name: file.name,
+        size: formatBytes(file.size),
+      })
+    );
     const t0 = performance.now();
     try {
       const lower = file.name.toLowerCase();
@@ -430,7 +497,7 @@ export const ExportModal: React.FC = () => {
 
       if (lower.endsWith('.zip')) {
         setProgress(35);
-        setStageLabel('Extracting manifest from .uistudio.zip...');
+        setStageLabel(t('modal.export.stageExtractingZip'));
         const zip = await JSZip.loadAsync(file);
         const manifestEntry =
           zip.file('manifest.uistudio.json') ??
@@ -441,9 +508,9 @@ export const ExportModal: React.FC = () => {
           setProgress(0);
           setFeedback({
             kind: 'error',
-            title: 'Invalid .uistudio.zip bundle',
-            message: `No 'manifest.uistudio.json' file was found inside "${file.name}".`,
-            hint: 'Make sure you selected a bundle exported from Unity UI Studio.',
+            title: t('modal.export.invalidZipTitle'),
+            message: t('modal.export.invalidZipMsg', { name: file.name }),
+            hint: t('modal.export.invalidZipHint'),
           });
           return;
         }
@@ -454,38 +521,42 @@ export const ExportModal: React.FC = () => {
         setProgress(0);
         setFeedback({
           kind: 'error',
-          title: 'Unsupported file format',
-          message: `"${file.name}" is not a .uistudio.json or .uistudio.zip file.`,
+          title: t('modal.export.unsupportedFormatTitle'),
+          message: t('modal.export.unsupportedFormatMsg', { name: file.name }),
         });
         return;
       }
 
       setProgress(75);
-      setStageLabel('Validating project schema...');
+      setStageLabel(t('modal.export.stageValidating'));
       const res = importProjectJson(jsonText);
       if (!res.ok) {
         setProgress(0);
         setFeedback({
           kind: 'error',
-          title: 'Project import failed',
+          title: t('modal.export.importFailedTitle'),
           message: res.error,
           details: res.details,
-          hint: 'Verify the file is a valid Unity UI Studio project export (schema v1.0.0).',
+          hint: t('modal.export.importFailedHint'),
         });
         return;
       }
 
       const secs = ((performance.now() - t0) / 1000).toFixed(2);
       setProgress(100);
-      setStageLabel(`Imported in ${secs}s`);
+      setStageLabel(t('modal.export.stageImportedIn', { secs }));
       setFeedback({
         kind: 'success',
-        title: `Imported "${res.projectName}"`,
-        message: `Loaded ${res.screenCount} screens/popups and ${res.prefabCount} templates (${secs}s).`,
+        title: t('modal.export.importedTitle', { name: res.projectName }),
+        message: t('modal.export.importedMsg', {
+          screens: res.screenCount,
+          templates: res.prefabCount,
+          secs,
+        }),
       });
     } catch (err) {
       setProgress(0);
-      setFeedback(formatError(err, 'Project import'));
+      setFeedback(formatError(err, t('modal.export.ctxImport')));
     } finally {
       setBusy(false);
     }
@@ -496,7 +567,7 @@ export const ExportModal: React.FC = () => {
     const text = [
       feedback.title,
       feedback.message,
-      feedback.hint ? `Hint: ${feedback.hint}` : '',
+      feedback.hint ? t('modal.export.copyHintPrefix', { hint: feedback.hint }) : '',
       ...(feedback.details ?? []),
     ]
       .filter(Boolean)
@@ -512,11 +583,12 @@ export const ExportModal: React.FC = () => {
         <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800 shrink-0">
           <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
             <Download className="w-4 h-4 text-blue-400" />
-            <span>Export / Import Unity UI Package</span>
+            <span>{t('modal.export.title')}</span>
           </div>
           <button
             disabled={busy}
             onClick={() => setOpen(false)}
+            title={t('common.close')}
             className="p-1 rounded hover:bg-zinc-800 text-zinc-400 disabled:opacity-40 cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -528,7 +600,7 @@ export const ExportModal: React.FC = () => {
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
-                Export Scope
+                {t('modal.export.scope')}
               </span>
               <div className="inline-flex bg-zinc-900 border border-zinc-800 rounded-lg p-0.5 text-[11px]">
                 <button
@@ -541,7 +613,7 @@ export const ExportModal: React.FC = () => {
                       : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  Entire Project
+                  {t('modal.export.entireProject')}
                 </button>
                 <button
                   type="button"
@@ -558,7 +630,7 @@ export const ExportModal: React.FC = () => {
                       : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  Selected Features
+                  {t('modal.export.selectedFeatures')}
                 </button>
               </div>
             </div>
@@ -566,10 +638,7 @@ export const ExportModal: React.FC = () => {
             {exportScope === 'selected' && (
               <div className="p-2.5 rounded-lg bg-zinc-900/90 border border-zinc-800 space-y-2">
                 <div className="flex items-center justify-between text-[10px] text-zinc-400">
-                  <span>
-                    Choose features to export (auto-includes only referenced
-                    templates, sprites &amp; fonts):
-                  </span>
+                  <span>{t('modal.export.chooseFeaturesHint')}</span>
                   <div className="flex items-center gap-2 shrink-0 ml-2">
                     <button
                       type="button"
@@ -578,14 +647,14 @@ export const ExportModal: React.FC = () => {
                       }
                       className="text-blue-400 hover:text-blue-300 underline cursor-pointer"
                     >
-                      All
+                      {t('common.all')}
                     </button>
                     <button
                       type="button"
                       onClick={() => setSelectedFeatureIds([])}
                       className="text-zinc-400 hover:text-zinc-200 underline cursor-pointer"
                     >
-                      None
+                      {t('common.none')}
                     </button>
                   </div>
                 </div>
@@ -625,8 +694,10 @@ export const ExportModal: React.FC = () => {
                           </span>
                         </div>
                         <span className="text-[10px] text-zinc-400 shrink-0 ml-2">
-                          {sCount} screen{sCount === 1 ? '' : 's'} · {pCount}{' '}
-                          popup{pCount === 1 ? '' : 's'}
+                          {t('modal.export.featureCounts', {
+                            screens: sCount,
+                            popups: pCount,
+                          })}
                         </span>
                       </label>
                     );
@@ -635,7 +706,7 @@ export const ExportModal: React.FC = () => {
 
                 {selectedFeatureIds.length === 0 && (
                   <div className="text-[11px] text-amber-300">
-                    Select at least one Feature to enable export.
+                    {t('modal.export.selectAtLeastOne')}
                   </div>
                 )}
               </div>
@@ -645,12 +716,12 @@ export const ExportModal: React.FC = () => {
           {/* Deterministic Summary */}
           <div className="grid grid-cols-3 gap-2">
             {[
-              ['Features', featureCount],
-              ['Screens', screenCount],
-              ['Popups', popupCount],
-              ['Templates', prefabCount],
-              ['Transitions', transitionCount],
-              ['Sprites / Fonts', `${spriteCount} / ${fontCount}`],
+              [t('modal.export.summary.features'), featureCount],
+              [t('modal.export.summary.screens'), screenCount],
+              [t('modal.export.summary.popups'), popupCount],
+              [t('modal.export.summary.templates'), prefabCount],
+              [t('modal.export.summary.transitions'), transitionCount],
+              [t('modal.export.summary.spritesFonts'), `${spriteCount} / ${fontCount}`],
             ].map(([label, val]) => (
               <div
                 key={String(label)}
@@ -676,14 +747,14 @@ export const ExportModal: React.FC = () => {
                     <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                     <div className="space-y-1 min-w-0">
                       <div className="font-semibold text-red-200">
-                        ATENÇÃO: {unityImpact.directScreens.length} prefab(s)
-                        original(is) da Unity serão alterados ao importar este
-                        export!
+                        {t('modal.export.directAlertTitle', {
+                          count: unityImpact.directScreens.length,
+                        })}
                       </div>
                       <p className="text-[11px] text-red-100/90">
-                        As telas abaixo estão vinculadas como{' '}
-                        <strong>Prefab Direto</strong> e modificarão os prefabs
-                        originais na Unity (retendo suas GUIDs):
+                        {t('modal.export.directAlertDescPrefix')}{' '}
+                        <strong>{t('modal.importUnity.directTitle')}</strong>{' '}
+                        {t('modal.export.directAlertDescSuffix')}
                       </p>
                       <ul className="space-y-1 pt-0.5 max-h-28 overflow-y-auto">
                         {unityImpact.directScreens.map((entry) => (
@@ -693,7 +764,10 @@ export const ExportModal: React.FC = () => {
                           >
                             <div className="font-semibold text-red-100">
                               {entry.featureName} / {entry.screenName} (
-                              {entry.kind})
+                              {entry.kind === 'popup'
+                                ? t('common.popup')
+                                : t('common.screen')}
+                              )
                             </div>
                             <div className="font-mono text-red-200/85 break-all">
                               {entry.link.unityAssetPath ??
@@ -708,10 +782,10 @@ export const ExportModal: React.FC = () => {
 
                   {unityImpact.duplicateDirectGuids.length > 0 && (
                     <div className="p-2 rounded bg-amber-950/70 border border-amber-500/50 text-amber-100 text-[10px]">
-                      <strong>Conflito de GUID:</strong> mais de uma tela neste
-                      export aponta para a mesma GUID em modo Direto (
-                      {unityImpact.duplicateDirectGuids.join(', ')}). A última
-                      tela processada prevalecerá.
+                      <strong>{t('modal.export.guidConflictPrefix')}</strong>{' '}
+                      {t('modal.export.guidConflictBody', {
+                        guids: unityImpact.duplicateDirectGuids.join(', '),
+                      })}
                     </div>
                   )}
 
@@ -726,9 +800,7 @@ export const ExportModal: React.FC = () => {
                       className="mt-0.5 accent-red-500"
                     />
                     <span className="text-[11px] font-medium text-red-100">
-                      Confirmo que estou ciente de que este export modificará
-                      diretamente o(s) prefab(s) original(is) listado(s) na
-                      Unity.
+                      {t('modal.export.directConfirmLabel')}
                     </span>
                   </label>
                 </div>
@@ -743,18 +815,18 @@ export const ExportModal: React.FC = () => {
                     <GitBranch className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                     <div className="space-y-1 min-w-0">
                       <div className="font-semibold text-cyan-200">
-                        {unityImpact.variantScreens.length} tela(s) serão
-                        geradas como Unity Prefab Variants
+                        {t('modal.export.variantAlertTitle', {
+                          count: unityImpact.variantScreens.length,
+                        })}
                       </div>
                       <p className="text-[10px] text-cyan-100/85">
-                        Os prefabs base abaixo permanecerão intactos — os
-                        Variants serão salvos na pasta da Feature herdando suas
-                        GUIDs:
+                        {t('modal.export.variantAlertDesc')}
                       </p>
                       <ul className="space-y-0.5 font-mono text-[10px] text-cyan-100/90 max-h-20 overflow-y-auto">
                         {unityImpact.variantScreens.map((entry) => (
                           <li key={entry.screenId} className="break-all">
-                            • {entry.featureName}/{entry.screenName} → base:{' '}
+                            • {entry.featureName}/{entry.screenName} →{' '}
+                            {t('modal.export.variantBase')}{' '}
                             {entry.link.unityAssetPath ??
                               entry.link.sourcePrefabName}{' '}
                             ({entry.link.unityPrefabGuid.slice(0, 8)}…)
@@ -782,11 +854,12 @@ export const ExportModal: React.FC = () => {
                 )}
                 <div className="text-left">
                   <div className="font-semibold">
-                    Download Portable Bundle (.uistudio.zip)
+                    {t('modal.export.downloadZipTitle')}
                   </div>
                   <div className="text-[11px] text-blue-100/80">
-                    Manifest JSON + referenced local sprites &amp; fonts (
-                    {safeSlug}.uistudio.zip)
+                    {t('modal.export.downloadZipDesc', {
+                      file: `${safeSlug}.uistudio.zip`,
+                    })}
                   </div>
                 </div>
               </div>
@@ -801,10 +874,12 @@ export const ExportModal: React.FC = () => {
                 <FileJson className="w-5 h-5 text-amber-400" />
                 <div className="text-left">
                   <div className="font-semibold">
-                    Download Manifest JSON (.uistudio.json)
+                    {t('modal.export.downloadJsonTitle')}
                   </div>
                   <div className="text-[11px] text-zinc-400">
-                    Git-diffable schema v1.0.0 ({safeSlug}.uistudio.json)
+                    {t('modal.export.downloadJsonDesc', {
+                      file: `${safeSlug}.uistudio.json`,
+                    })}
                   </div>
                 </div>
               </div>
@@ -821,12 +896,12 @@ export const ExportModal: React.FC = () => {
                     <FolderOutput className="w-5 h-5 shrink-0" />
                     <div className="text-left min-w-0">
                       <div className="font-semibold">
-                        Send Directly to Local Unity Project
+                        {t('modal.export.directUnityTitle')}
                       </div>
                       <div className="text-[10px] text-emerald-100/80 font-mono truncate max-w-[320px]">
                         {unityPath
                           ? `${unityPath}\\Assets\\UIStudioExports\\${safeSlug}`
-                          : 'Click Browse to select a Unity project folder'}
+                          : t('modal.export.directUnityPickHint')}
                       </div>
                     </div>
                   </div>
@@ -835,10 +910,11 @@ export const ExportModal: React.FC = () => {
                   <button
                     type="button"
                     disabled={busy}
-                    title="Choose Unity Project Folder"
+                    title={t('modal.export.chooseUnityFolderTooltip')}
                     onClick={async () => {
                       const picked = await window.uistudioDesktop?.pickFolder(
-                        unityPath || undefined
+                        unityPath || undefined,
+                        t('modal.unitySync.pickProjectTitle')
                       );
                       if (picked) setCustomUnityPath(picked);
                     }}
@@ -859,7 +935,9 @@ export const ExportModal: React.FC = () => {
                   {busy && (
                     <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin shrink-0" />
                   )}
-                  <span className="truncate">{stageLabel || 'Working...'}</span>
+                  <span className="truncate">
+                    {stageLabel || t('common.working')}
+                  </span>
                 </span>
                 <span className="font-mono text-zinc-400 shrink-0 ml-2">
                   {progress}%{busy ? ` · ${(elapsedMs / 1000).toFixed(1)}s` : ''}
@@ -920,7 +998,7 @@ export const ExportModal: React.FC = () => {
                     className="flex items-center gap-1 px-2 py-1 rounded bg-red-900/60 hover:bg-red-800/70 text-[10px] text-red-100 shrink-0 cursor-pointer"
                   >
                     <Copy className="w-3 h-3" />
-                    {copiedError ? 'Copied' : 'Copy'}
+                    {copiedError ? t('common.copied') : t('common.copy')}
                   </button>
                 )}
               </div>
@@ -941,8 +1019,10 @@ export const ExportModal: React.FC = () => {
                     onClick={() => setShowWarnings((w) => !w)}
                     className="text-[10px] font-semibold underline cursor-pointer"
                   >
-                    {showWarnings ? 'Hide' : 'Show'} Warnings (
-                    {feedback.warnings.length})
+                    {t('modal.export.warningsToggle', {
+                      action: showWarnings ? t('common.hide') : t('common.show'),
+                      count: feedback.warnings.length,
+                    })}
                   </button>
                   {showWarnings && (
                     <ul className="list-disc pl-5 mt-1 space-y-0.5 text-[10px] max-h-28 overflow-y-auto">
@@ -959,7 +1039,8 @@ export const ExportModal: React.FC = () => {
           {/* Import existing .uistudio.json or .uistudio.zip */}
           <div className="pt-2 border-t border-zinc-800 flex items-center justify-between gap-2">
             <span className="text-zinc-400">
-              Load an existing <code>.uistudio.json</code> or{' '}
+              {t('modal.export.importExistingPrefix')}{' '}
+              <code>.uistudio.json</code> {t('modal.export.importExistingOr')}{' '}
               <code>.uistudio.zip</code>:
             </span>
             <input
@@ -980,7 +1061,7 @@ export const ExportModal: React.FC = () => {
               className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-200 cursor-pointer shrink-0"
             >
               <Upload className="w-3.5 h-3.5" />
-              Import Package
+              {t('modal.export.importPackageBtn')}
             </button>
           </div>
         </div>

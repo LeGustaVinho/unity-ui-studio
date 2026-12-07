@@ -54,6 +54,7 @@ import {
   collectAllFolderIds,
   extractFolderSegments,
 } from '../../utils/assetFolders';
+import { useI18n } from '../../i18n';
 
 const unityPreviewCache = new Map<string, PrefabAsset | null>();
 const unityPreviewInFlight = new Map<string, Promise<PrefabAsset | null>>();
@@ -63,6 +64,7 @@ const LazyUnityPrefabThumbnail: React.FC<{
   width: number;
   height: number;
 }> = ({ summary, width, height }) => {
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<PrefabAsset | null | undefined>(() =>
     unityPreviewCache.has(summary.id)
@@ -136,7 +138,9 @@ const LazyUnityPrefabThumbnail: React.FC<{
     >
       <Package className="w-5 h-5 text-blue-400/70" />
       <span className="text-[9px] text-zinc-400">
-        {preview === undefined ? 'Loading…' : `${summary.nodeCount} nodes`}
+        {preview === undefined
+          ? t('common.loading')
+          : t('assets.templates.nodesCount', { count: summary.nodeCount })}
       </span>
     </div>
   );
@@ -147,6 +151,7 @@ const SpritePreviewImage: React.FC<{
   alt: string;
   spriteRect?: SpriteRect;
 }> = ({ url, alt, spriteRect }) => {
+  const { t } = useI18n();
   const [failed, setFailed] = useState(false);
 
   React.useEffect(() => {
@@ -157,7 +162,11 @@ const SpritePreviewImage: React.FC<{
     return (
       <div className="flex flex-col items-center justify-center gap-1 text-zinc-500">
         <ImageIcon className="w-5 h-5" />
-        {failed && <span className="text-[9px] text-amber-400">Re-sync</span>}
+        {failed && (
+          <span className="text-[9px] text-amber-400">
+            {t('assets.sprites.resync')}
+          </span>
+        )}
       </div>
     );
   }
@@ -202,6 +211,7 @@ const SpritePreviewImage: React.FC<{
 };
 
 export const LeftSidebar: React.FC = () => {
+  const { locale, t } = useI18n();
   const project = useStudioStore((s) => s.project);
   const unityCatalogPrefabs = useStudioStore((s) => s.unityCatalogPrefabs);
   const leftTab = useStudioStore((s) => s.leftTab);
@@ -378,25 +388,33 @@ export const LeftSidebar: React.FC = () => {
   }, [hierarchySearch, expanded]);
 
   const handleCreateFeature = () => {
-    const name = window.prompt('Feature Name (e.g. Battle Pass, Inventory):');
+    const name = window.prompt(t('sidebar.featureNamePrompt'));
     if (name) addFeature(name);
   };
 
   const handleCreateScreen = (featureId: string, kind: 'screen' | 'popup') => {
-    const label = kind === 'screen' ? 'Screen' : 'Popup';
-    const name = window.prompt(`New ${label} Name:`, `New${label}`);
+    const label = kind === 'screen' ? t('common.screen') : t('common.popup');
+    const defaultName =
+      kind === 'screen'
+        ? t('sidebar.newScreenDefault')
+        : t('sidebar.newPopupDefault');
+    const name = window.prompt(
+      t('sidebar.newScreenPrompt', { kind: label }),
+      defaultName
+    );
     if (name) addScreenOrPopup(featureId, name, kind);
   };
 
   const handleQuickAddAlternative = (screenId: string) => {
     const name = window.prompt(
-      'Alternative / State name (e.g. "Empty State", "Loading", "Visual Option B"):',
-      'Empty State'
+      t('sidebar.addAlternativePrompt'),
+      t('sidebar.addAlternativeDefault')
     );
     if (!name) return;
-    const isState = /state|empty|load|error|disabled|locked|active|hover/i.test(
-      name
-    );
+    const isState =
+      /state|estado|empty|vazio|vac[ií]o|load|carreg|carg|error|erro|disabled|locked|active|hover/i.test(
+        name
+      );
     addScreenAlternative(screenId, name, isState ? 'state' : 'visual', 'current');
   };
 
@@ -504,7 +522,7 @@ export const LeftSidebar: React.FC = () => {
                   e.stopPropagation();
                   groupNodeAsPrefab(nodeId);
                 }}
-                title="Group as Reusable Template"
+                title={t('hierarchy.groupNodeAsTemplateTooltip')}
                 className="p-0.5 hover:text-purple-300 cursor-pointer"
               >
                 <Package className="w-3 h-3" />
@@ -515,7 +533,7 @@ export const LeftSidebar: React.FC = () => {
                 e.stopPropagation();
                 updateNodeMeta(nodeId, { active: !node.active });
               }}
-              title="Toggle Active"
+              title={t('hierarchy.toggleActiveTooltip')}
               className="p-0.5 hover:text-white cursor-pointer"
             >
               {node.active ? (
@@ -530,7 +548,7 @@ export const LeftSidebar: React.FC = () => {
                   e.stopPropagation();
                   updateNodeMeta(nodeId, { locked: !node.locked });
                 }}
-                title="Toggle Lock"
+                title={t('hierarchy.toggleLockTooltip')}
                 className="p-0.5 hover:text-white cursor-pointer"
               >
                 {node.locked ? (
@@ -656,39 +674,44 @@ export const LeftSidebar: React.FC = () => {
 
   const atlasFolderTree = useMemo(() => {
     if (!groupAssetsByFolder) return [];
+    const fallback = t('assets.folder.localAtlases');
     return buildAssetFolderTree(filteredAtlases, (entry) =>
       extractFolderSegments(
         entry.atlas.unityAssetPath,
         entry.atlas.path,
-        'Local Atlases'
+        fallback
       )
     );
-  }, [filteredAtlases, groupAssetsByFolder]);
+  }, [filteredAtlases, groupAssetsByFolder, locale]);
 
   const templateFolderTree = useMemo(() => {
     if (!groupAssetsByFolder) return [];
+    const unityFallback = t('assets.folder.unityPrefabs');
+    const localFallback = t('assets.folder.localTemplates');
     return buildAssetFolderTree(filteredPrefabs, (item) =>
       item.unityAssetPath
-        ? extractFolderSegments(item.unityAssetPath, undefined, 'Unity Prefabs')
+        ? extractFolderSegments(item.unityAssetPath, undefined, unityFallback)
         : item.category && item.category !== 'Local'
-          ? ['Local Templates', item.category]
-          : ['Local Templates']
+          ? [localFallback, item.category]
+          : [localFallback]
     );
-  }, [filteredPrefabs, groupAssetsByFolder]);
+  }, [filteredPrefabs, groupAssetsByFolder, locale]);
 
   const spriteFolderTree = useMemo(() => {
     if (!groupAssetsByFolder) return [];
+    const fallback = t('assets.folder.localImages');
     return buildAssetFolderTree(filteredSprites, (sp) =>
-      extractFolderSegments(sp.unityAssetPath, sp.path, 'Local Images')
+      extractFolderSegments(sp.unityAssetPath, sp.path, fallback)
     );
-  }, [filteredSprites, groupAssetsByFolder]);
+  }, [filteredSprites, groupAssetsByFolder, locale]);
 
   const fontFolderTree = useMemo(() => {
     if (!groupAssetsByFolder) return [];
+    const fallback = t('assets.folder.localFonts');
     return buildAssetFolderTree(filteredFonts, (f) =>
-      extractFolderSegments(f.unityAssetPath, f.path, 'Local Fonts')
+      extractFolderSegments(f.unityAssetPath, f.path, fallback)
     );
-  }, [filteredFonts, groupAssetsByFolder]);
+  }, [filteredFonts, groupAssetsByFolder, locale]);
 
   const favoriteKeySet = useMemo(
     () => new Set(project.assets.favorites ?? []),
@@ -840,7 +863,7 @@ export const LeftSidebar: React.FC = () => {
               : 'bg-purple-600/85 text-white'
           }`}
         >
-          {item.source === 'unity-sync' ? 'Unity' : 'Template'}
+          {item.source === 'unity-sync' ? t('common.unity') : t('common.template')}
         </span>
 
         <button
@@ -850,7 +873,7 @@ export const LeftSidebar: React.FC = () => {
             e.stopPropagation();
             toggleFavoriteAsset('template', item.id);
           }}
-          title={isFav ? 'Remover dos Favoritos' : 'Adicionar aos Favoritos'}
+          title={isFav ? t('assets.favorite.remove') : t('assets.favorite.add')}
           className={`absolute top-1 right-1 p-1 rounded bg-zinc-900/90 hover:bg-zinc-800 transition cursor-pointer z-10 ${
             isFav
               ? 'opacity-100 text-amber-400'
@@ -872,8 +895,8 @@ export const LeftSidebar: React.FC = () => {
             }}
             title={
               item.unityPrefabGuid
-                ? 'Import Unity Prefab as Screen / Popup (Direct or Variant)'
-                : 'Import as Screen / Popup into active Feature'
+                ? t('sidebar.importUnityPrefabTooltip')
+                : t('sidebar.importAsScreenTooltip')
             }
             className="p-1 rounded bg-zinc-900/90 hover:bg-emerald-600 text-zinc-200 cursor-pointer"
           >
@@ -884,7 +907,7 @@ export const LeftSidebar: React.FC = () => {
               e.stopPropagation();
               instantiatePrefab(item.id);
             }}
-            title="Insert into Canvas"
+            title={t('assets.templates.insertCanvasTooltip')}
             className="p-1 rounded bg-zinc-900/90 hover:bg-blue-600 text-zinc-200 cursor-pointer"
           >
             <Plus className="w-3 h-3" />
@@ -894,7 +917,7 @@ export const LeftSidebar: React.FC = () => {
               e.stopPropagation();
               openPrefabForEditing(item.id);
             }}
-            title="Edit Source Template"
+            title={t('assets.templates.editSourceTooltip')}
             className="p-1 rounded bg-zinc-900/90 hover:bg-purple-600 text-zinc-200 cursor-pointer"
           >
             <Pencil className="w-3 h-3" />
@@ -903,11 +926,15 @@ export const LeftSidebar: React.FC = () => {
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                if (window.confirm(`Delete Template "${item.name}"?`)) {
+                if (
+                  window.confirm(
+                    t('assets.templates.deleteConfirm', { name: item.name })
+                  )
+                ) {
                   deletePrefab(item.id);
                 }
               }}
-              title="Delete Template"
+              title={t('assets.templates.deleteTooltip')}
               className="p-1 rounded bg-zinc-900/90 hover:bg-red-600 text-zinc-200 cursor-pointer"
             >
               <Trash2 className="w-3 h-3" />
@@ -923,7 +950,7 @@ export const LeftSidebar: React.FC = () => {
             {item.name}
           </div>
           <div className="text-[9px] text-zinc-500 truncate">
-            {item.nodeCount} objs · {item.category}
+            {t('assets.templates.objsCount', { count: item.nodeCount })} · {item.category}
           </div>
         </div>
       </div>
@@ -975,10 +1002,10 @@ export const LeftSidebar: React.FC = () => {
                   e.stopPropagation();
                   applySpriteToSelectedOrCreate(sp.id, atlasId);
                 }}
-                title="Use on selected Image (or add to Canvas)"
+                title={t('assets.sprites.useTooltip')}
                 className="px-1.5 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-[9px] font-semibold text-white cursor-pointer"
               >
-                Use
+                {t('common.use')}
               </button>
             )}
             <button
@@ -987,7 +1014,7 @@ export const LeftSidebar: React.FC = () => {
                 e.stopPropagation();
                 setNineSliceSpriteId(sp.id);
               }}
-              title="Edit 9-Slice Borders"
+              title={t('assets.sprites.editNineSliceTooltip')}
               className="p-1 rounded bg-zinc-900/90 hover:bg-blue-600 text-zinc-200 cursor-pointer"
             >
               <Scissors className="w-3 h-3" />
@@ -1000,7 +1027,7 @@ export const LeftSidebar: React.FC = () => {
               e.stopPropagation();
               toggleFavoriteAsset('sprite', sp.id);
             }}
-            title={isFav ? 'Remover dos Favoritos' : 'Adicionar aos Favoritos'}
+            title={isFav ? t('assets.favorite.remove') : t('assets.favorite.add')}
             className={`p-1 rounded bg-zinc-900/90 hover:bg-zinc-800 transition cursor-pointer ${
               isFav
                 ? 'opacity-100 text-amber-400'
@@ -1016,7 +1043,7 @@ export const LeftSidebar: React.FC = () => {
           </div>
           <div className="text-[9px] text-zinc-500">
             {sp.width}×{sp.height} ·{' '}
-            {sp.source === 'unity-sync' ? 'Unity' : 'Local'}
+            {sp.source === 'unity-sync' ? t('common.unity') : t('common.local')}
           </div>
         </div>
       </div>
@@ -1068,7 +1095,9 @@ export const LeftSidebar: React.FC = () => {
               </div>
               <div className="text-[9px] text-zinc-500 flex items-center gap-1.5">
                 <span>
-                  {sprites.length} {isPsdAtlas ? 'layers' : 'sprites'}
+                  {isPsdAtlas
+                    ? t('assets.atlases.layersCount', { count: sprites.length })
+                    : t('assets.atlases.spritesCount', { count: sprites.length })}
                 </span>
                 <span>·</span>
                 <span
@@ -1079,10 +1108,10 @@ export const LeftSidebar: React.FC = () => {
                   {isPsdAtlas
                     ? 'PSD'
                     : atlas.isVariant
-                      ? 'Variant'
+                      ? t('common.variant')
                       : atlas.source === 'unity-sync'
-                        ? 'Unity'
-                        : 'Local'}
+                        ? t('common.unity')
+                        : t('common.local')}
                 </span>
               </div>
             </div>
@@ -1139,7 +1168,7 @@ export const LeftSidebar: React.FC = () => {
                 e.stopPropagation();
                 toggleFavoriteAsset('atlas', atlas.id);
               }}
-              title={isFav ? 'Remover dos Favoritos' : 'Adicionar aos Favoritos'}
+              title={isFav ? t('assets.favorite.remove') : t('assets.favorite.add')}
               className={`p-1 rounded hover:bg-zinc-700 cursor-pointer transition ${
                 isFav
                   ? 'text-amber-400'
@@ -1153,11 +1182,15 @@ export const LeftSidebar: React.FC = () => {
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (window.confirm(`Delete SpriteAtlas "${atlas.name}"?`)) {
+                  if (
+                    window.confirm(
+                      t('assets.atlases.deleteConfirm', { name: atlas.name })
+                    )
+                  ) {
                     deleteSpriteAtlas(atlas.id);
                   }
                 }}
-                title="Delete Local Atlas"
+                title={t('assets.atlases.deleteTooltip')}
                 className="p-1 rounded hover:bg-zinc-700 text-zinc-500 hover:text-red-400 cursor-pointer"
               >
                 <Trash2 className="w-3 h-3" />
@@ -1174,8 +1207,7 @@ export const LeftSidebar: React.FC = () => {
               </div>
             ) : (
               <div className="text-[10px] text-zinc-500 py-2 text-center">
-                No sprites indexed in this atlas yet. Run Unity Sync to populate
-                its packed sprites.
+                {t('assets.atlases.emptySprites')}
               </div>
             )}
           </div>
@@ -1207,7 +1239,7 @@ export const LeftSidebar: React.FC = () => {
                 e.stopPropagation();
                 toggleFavoriteAsset('font', f.id);
               }}
-              title={isFav ? 'Remover dos Favoritos' : 'Adicionar aos Favoritos'}
+              title={isFav ? t('assets.favorite.remove') : t('assets.favorite.add')}
               className={`p-1 rounded hover:bg-zinc-800 cursor-pointer transition ${
                 isFav
                   ? 'text-amber-400'
@@ -1222,7 +1254,7 @@ export const LeftSidebar: React.FC = () => {
           className="text-sm text-zinc-300 truncate"
           style={{ fontFamily: `"${f.familyName}", sans-serif` }}
         >
-          The quick brown monster 0123
+          {t('assets.fonts.sampleText')}
         </div>
       </div>
     );
@@ -1294,9 +1326,9 @@ export const LeftSidebar: React.FC = () => {
       <div className="grid grid-cols-3 border-b border-zinc-800 bg-[#18191e] text-[11px] font-medium shrink-0">
         {(
           [
-            { id: 'features', label: 'Features' },
-            { id: 'hierarchy', label: 'Hierarchy' },
-            { id: 'assets', label: 'Assets' },
+            { id: 'features', label: t('sidebar.tab.features') },
+            { id: 'hierarchy', label: t('sidebar.tab.hierarchy') },
+            { id: 'assets', label: t('sidebar.tab.assets') },
           ] as const
         ).map((tab) => (
           <button
@@ -1318,15 +1350,15 @@ export const LeftSidebar: React.FC = () => {
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           <div className="flex items-center justify-between px-3 py-2 border-b border-zinc-800/80 shrink-0">
             <span className="text-[11px] font-semibold uppercase text-zinc-400">
-              Features &amp; Screens
+              {t('sidebar.featuresAndScreens')}
             </span>
             <button
               onClick={handleCreateFeature}
-              title="Add Feature"
+              title={t('sidebar.addFeatureTooltip')}
               className="flex items-center gap-1 px-2 py-0.5 rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 text-[11px] font-medium cursor-pointer"
             >
               <FolderPlus className="w-3 h-3" />
-              Feature
+              {t('common.feature')}
             </button>
           </div>
 
@@ -1376,14 +1408,14 @@ export const LeftSidebar: React.FC = () => {
                     >
                       <button
                         onClick={() => handleCreateScreen(feat.id, 'screen')}
-                        title="Add Fullscreen Screen (100% Canvas)"
+                        title={t('sidebar.addFullscreenScreenTooltip')}
                         className="p-1 rounded hover:bg-zinc-700 text-blue-300 cursor-pointer"
                       >
                         <Smartphone className="w-3.5 h-3.5" />
                       </button>
                       <button
                         onClick={() => handleCreateScreen(feat.id, 'popup')}
-                        title="Add Overlay Popup"
+                        title={t('sidebar.addOverlayPopupTooltip')}
                         className="p-1 rounded hover:bg-zinc-700 text-amber-300 cursor-pointer"
                       >
                         <SquareStack className="w-3.5 h-3.5" />
@@ -1393,14 +1425,16 @@ export const LeftSidebar: React.FC = () => {
                         onClick={() =>
                           openImportUnityPrefabModal({ featureId: feat.id })
                         }
-                        title="Import Unity Prefab as Screen / Popup (Direct or Variant)"
+                        title={t('sidebar.importUnityPrefabTooltip')}
                         className="p-1 rounded hover:bg-zinc-700 text-cyan-300 cursor-pointer"
                       >
                         <Link2 className="w-3.5 h-3.5" />
                       </button>
                       <button
                         onClick={() => openExportModalForFeatures([feat.id])}
-                        title={`Export only "${feat.name}"`}
+                        title={t('sidebar.exportOnlyFeatureTooltip', {
+                          name: feat.name,
+                        })}
                         className="p-1 rounded hover:bg-zinc-700 text-emerald-300 cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
@@ -1408,11 +1442,17 @@ export const LeftSidebar: React.FC = () => {
                       {project.featureOrder.length > 1 && (
                         <button
                           onClick={() => {
-                            if (window.confirm(`Delete feature "${feat.name}"?`)) {
+                            if (
+                              window.confirm(
+                                t('sidebar.deleteFeatureConfirm', {
+                                  name: feat.name,
+                                })
+                              )
+                            ) {
                               deleteFeature(feat.id);
                             }
                           }}
-                          title="Delete Feature"
+                          title={t('sidebar.deleteFeatureTooltip')}
                           className="p-1 rounded hover:bg-zinc-700 text-zinc-500 hover:text-red-400 cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" />
@@ -1458,20 +1498,30 @@ export const LeftSidebar: React.FC = () => {
                               <span className="truncate">{sc.name}</span>
                               {sc.unityPrefabLink?.mode === 'direct' && (
                                 <span
-                                  title={`Prefab Direto da Unity — exportar alterará o prefab original!\nAsset: ${sc.unityPrefabLink.unityAssetPath ?? sc.unityPrefabLink.sourcePrefabName}\nGUID: ${sc.unityPrefabLink.unityPrefabGuid}`}
+                                  title={t('sidebar.directPrefabTooltip', {
+                                    asset:
+                                      sc.unityPrefabLink.unityAssetPath ??
+                                      sc.unityPrefabLink.sourcePrefabName,
+                                    guid: sc.unityPrefabLink.unityPrefabGuid,
+                                  })}
                                   className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-red-500/20 border border-red-500/40 text-[8px] font-bold uppercase text-red-300 shrink-0"
                                 >
                                   <AlertTriangle className="w-2.5 h-2.5" />
-                                  Direct
+                                  {t('common.direct')}
                                 </span>
                               )}
                               {sc.unityPrefabLink?.mode === 'variant' && (
                                 <span
-                                  title={`Prefab Variant vinculado à Unity (base intacta)\nBase: ${sc.unityPrefabLink.unityAssetPath ?? sc.unityPrefabLink.sourcePrefabName}\nGUID: ${sc.unityPrefabLink.unityPrefabGuid}`}
+                                  title={t('sidebar.variantPrefabTooltip', {
+                                    asset:
+                                      sc.unityPrefabLink.unityAssetPath ??
+                                      sc.unityPrefabLink.sourcePrefabName,
+                                    guid: sc.unityPrefabLink.unityPrefabGuid,
+                                  })}
                                   className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-[8px] font-bold uppercase text-cyan-300 shrink-0"
                                 >
                                   <GitBranch className="w-2.5 h-2.5" />
-                                  Variant
+                                  {t('common.variant')}
                                 </span>
                               )}
                             </div>
@@ -1481,10 +1531,10 @@ export const LeftSidebar: React.FC = () => {
                                   e.stopPropagation();
                                   handleQuickAddAlternative(sc.id);
                                 }}
-                                title="Add Visual Alternative or State"
+                                title={t('sidebar.addAlternativeTooltip')}
                                 className="opacity-0 group-hover:opacity-100 px-1 py-0.5 rounded bg-zinc-700/80 hover:bg-purple-600 text-[9px] font-medium text-zinc-100 cursor-pointer"
                               >
-                                + Alt
+                                {t('sidebar.altShortButton')}
                               </button>
                               <span
                                 className={`text-[9px] px-1 rounded uppercase font-semibold ${
@@ -1493,12 +1543,20 @@ export const LeftSidebar: React.FC = () => {
                                     : 'bg-amber-500/15 text-amber-300'
                                 }`}
                               >
-                                {sc.kind === 'screen' ? 'Screen' : 'Popup'}
+                                {sc.kind === 'screen'
+                                  ? t('common.screen')
+                                  : t('common.popup')}
                               </span>
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  if (window.confirm(`Delete "${sc.name}"?`)) {
+                                  if (
+                                    window.confirm(
+                                      t('sidebar.deleteScreenConfirm', {
+                                        name: sc.name,
+                                      })
+                                    )
+                                  ) {
                                     deleteScreen(sc.id);
                                   }
                                 }}
@@ -1547,7 +1605,7 @@ export const LeftSidebar: React.FC = () => {
                                             alt.id
                                           );
                                         }}
-                                        title="Promote to Default"
+                                        title={t('sidebar.promoteToDefaultTooltip')}
                                         className="p-0.5 hover:text-amber-300 cursor-pointer"
                                       >
                                         <Star className="w-3 h-3" />
@@ -1557,7 +1615,9 @@ export const LeftSidebar: React.FC = () => {
                                           e.stopPropagation();
                                           if (
                                             window.confirm(
-                                              `Delete alternative "${alt.name}"?`
+                                              t('sidebar.deleteAlternativeConfirm', {
+                                                name: alt.name,
+                                              })
                                             )
                                           ) {
                                             deleteScreenAlternative(
@@ -1566,7 +1626,7 @@ export const LeftSidebar: React.FC = () => {
                                             );
                                           }
                                         }}
-                                        title="Delete Alternative"
+                                        title={t('sidebar.deleteAlternativeTooltip')}
                                         className="p-0.5 hover:text-red-400 cursor-pointer"
                                       >
                                         <Trash2 className="w-3 h-3" />
@@ -1582,7 +1642,7 @@ export const LeftSidebar: React.FC = () => {
                     })}
                     {feat.screenIds.length === 0 && (
                       <div className="text-[11px] text-zinc-500 px-2 py-1">
-                        No screens yet. Add a Screen or Popup above.
+                        {t('sidebar.noScreensYet')}
                       </div>
                     )}
                   </div>
@@ -1599,19 +1659,19 @@ export const LeftSidebar: React.FC = () => {
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           <div className="flex items-center justify-between px-3 py-2 border-b border-zinc-800/80 shrink-0">
             <span className="text-[11px] font-semibold uppercase text-zinc-400">
-              GameObject Tree
+              {t('hierarchy.title')}
             </span>
             <div className="flex items-center gap-1">
               <button
                 onClick={() => addWidgetNode('Empty')}
-                title="Add Child GameObject"
+                title={t('hierarchy.addChildTooltip')}
                 className="p-1 rounded hover:bg-zinc-700 text-zinc-300 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={duplicateSelectedNode}
-                title="Duplicate Selected (Ctrl+D)"
+                title={t('hierarchy.duplicateTooltip')}
                 className="p-1 rounded hover:bg-zinc-700 text-zinc-300 cursor-pointer"
               >
                 <Copy className="w-3.5 h-3.5" />
@@ -1620,14 +1680,14 @@ export const LeftSidebar: React.FC = () => {
                 onClick={() => {
                   if (selectedNodeIds[0]) groupNodeAsPrefab(selectedNodeIds[0]);
                 }}
-                title="Group Selected as Reusable Template"
+                title={t('hierarchy.groupAsTemplateTooltip')}
                 className="p-1 rounded hover:bg-zinc-700 text-purple-300 cursor-pointer"
               >
                 <Package className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={() => deleteNodes(selectedNodeIds)}
-                title="Delete Selected (Del)"
+                title={t('hierarchy.deleteSelectedTooltip')}
                 className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-red-400 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -1640,8 +1700,8 @@ export const LeftSidebar: React.FC = () => {
               type="text"
               placeholder={
                 hierarchyNodeCount > 0
-                  ? `Filter ${hierarchyNodeCount} GameObjects...`
-                  : 'Filter GameObjects...'
+                  ? t('hierarchy.filterWithCount', { count: hierarchyNodeCount })
+                  : t('hierarchy.filterPlaceholder')
               }
               value={hierarchySearch}
               onChange={(e) => setHierarchySearch(e.target.value)}
@@ -1673,33 +1733,33 @@ export const LeftSidebar: React.FC = () => {
                           {n.name}
                         </span>
                         <span className="text-[9px] text-zinc-500 shrink-0 ml-2">
-                          {n.components.length} comp
+                          {t('hierarchy.compShort', { count: n.components.length })}
                         </span>
                       </div>
                     );
                   })}
                   {hierarchySearchMatches.length >= 120 && (
                     <div className="text-[10px] text-zinc-500 text-center py-1">
-                      Showing first 120 matches — refine search to narrow.
+                      {t('hierarchy.showingFirstMatches')}
                     </div>
                   )}
                 </div>
               ) : (
                 <div className="p-3 text-xs text-zinc-500">
-                  No GameObjects match &ldquo;{hierarchySearch}&rdquo;.
+                  {t('hierarchy.noMatches', { query: hierarchySearch })}
                 </div>
               )
             ) : editableRootId ? (
               renderHierarchyNode(editableRootId, 0)
             ) : (
               <div className="p-3 text-xs text-zinc-500">
-                Select a Screen or Popup to inspect its Hierarchy.
+                {t('hierarchy.selectScreenHint')}
               </div>
             )}
           </div>
 
           <div className="px-3 py-2 border-t border-zinc-800 text-[10px] text-zinc-500 shrink-0">
-            Drag GameObjects to reparent while keeping exact visual position.
+            {t('hierarchy.dragHint')}
           </div>
         </div>
       )}
@@ -1713,27 +1773,31 @@ export const LeftSidebar: React.FC = () => {
                 [
                   {
                     id: 'favorites',
-                    label: `Favoritos (${totalFavoriteCount})`,
+                    label: t('assets.tab.favorites', { count: totalFavoriteCount }),
                     isFavorites: true,
                   },
                   {
                     id: 'prefabs',
-                    label: `Templates (${allTemplates.length})`,
+                    label: t('assets.tab.prefabs', { count: allTemplates.length }),
                     isFavorites: false,
                   },
                   {
                     id: 'sprites',
-                    label: `Images (${Object.keys(project.assets.sprites).length})`,
+                    label: t('assets.tab.sprites', {
+                      count: Object.keys(project.assets.sprites).length,
+                    }),
                     isFavorites: false,
                   },
                   {
                     id: 'atlases',
-                    label: `Atlases (${allAtlases.length})`,
+                    label: t('assets.tab.atlases', { count: allAtlases.length }),
                     isFavorites: false,
                   },
                   {
                     id: 'fonts',
-                    label: `Fonts (${Object.keys(project.assets.fonts).length})`,
+                    label: t('assets.tab.fonts', {
+                      count: Object.keys(project.assets.fonts).length,
+                    }),
                     isFavorites: false,
                   },
                 ] as const
@@ -1766,13 +1830,7 @@ export const LeftSidebar: React.FC = () => {
             <div className="flex items-center gap-1.5">
               <input
                 type="text"
-                placeholder={`Search ${
-                  assetSubTab === 'prefabs'
-                    ? 'templates'
-                    : assetSubTab === 'favorites'
-                      ? 'favoritos'
-                      : assetSubTab
-                }...`}
+                placeholder={t(`assets.search.${assetSubTab}`)}
                 value={assetSearch}
                 onChange={(e) => setAssetSearch(e.target.value)}
                 className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700/80 rounded px-2.5 py-1 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-blue-500"
@@ -1783,8 +1841,8 @@ export const LeftSidebar: React.FC = () => {
                   onClick={toggleGroupAssetsByFolder}
                   title={
                     groupAssetsByFolder
-                      ? 'Folder View ON — click to switch to Flat Grid'
-                      : 'Flat Grid — click to group assets into Folders'
+                      ? t('assets.folderViewOnTooltip')
+                      : t('assets.folderViewOffTooltip')
                   }
                   className={`flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium cursor-pointer shrink-0 transition ${
                     groupAssetsByFolder
@@ -1797,35 +1855,37 @@ export const LeftSidebar: React.FC = () => {
                   ) : (
                     <LayoutGrid className="w-3.5 h-3.5" />
                   )}
-                  <span>Folders</span>
+                  <span>{t('assets.folders')}</span>
                 </button>
               )}
             </div>
 
             {groupAssetsByFolder && activeFolderTreeIds.length > 0 && (
               <div className="flex items-center justify-between text-[10px] text-zinc-400 px-0.5">
-                <span>{activeFolderTreeIds.length} folders</span>
+                <span>
+                  {t('assets.foldersCount', { count: activeFolderTreeIds.length })}
+                </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={expandAllActiveFolders}
                     className="hover:text-zinc-200 underline cursor-pointer"
                   >
-                    Expand all
+                    {t('assets.expandAll')}
                   </button>
                   <button
                     type="button"
                     onClick={collapseAllActiveFolders}
                     className="hover:text-zinc-200 underline cursor-pointer"
                   >
-                    Collapse all
+                    {t('assets.collapseAll')}
                   </button>
                 </div>
               </div>
             )}
           </div>
 
-          {/* FAVORITOS — ALL FAVORITED ASSETS */}
+          {/* FAVORITES — ALL FAVORITED ASSETS */}
           {assetSubTab === 'favorites' && (
             <div
               data-testid="asset-favorites-panel"
@@ -1839,13 +1899,15 @@ export const LeftSidebar: React.FC = () => {
                   <Star className="w-7 h-7 text-amber-400/50" />
                   <div className="text-xs font-medium text-zinc-300">
                     {totalFavoriteCount === 0
-                      ? 'Nenhum asset favorito ainda'
-                      : 'Nenhum favorito encontrado na busca'}
+                      ? t('assets.favorites.emptyTitle')
+                      : t('assets.favorites.emptySearchTitle')}
                   </div>
                   <p className="text-[11px] text-zinc-500 leading-relaxed">
                     {totalFavoriteCount === 0
-                      ? 'Clique no ícone de estrela em qualquer Template, Image, Atlas/PSD ou Font para fixá-lo aqui.'
-                      : `Nenhum asset favorito corresponde a "${assetSearch}".`}
+                      ? t('assets.favorites.emptyDesc')
+                      : t('assets.favorites.emptySearchDesc', {
+                          query: assetSearch,
+                        })}
                   </p>
                 </div>
               ) : (
@@ -1853,7 +1915,7 @@ export const LeftSidebar: React.FC = () => {
                   {favoriteTemplates.length > 0 && (
                     <section className="space-y-1.5">
                       <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400 px-0.5 flex items-center justify-between">
-                        <span>Templates</span>
+                        <span>{t('assets.favorites.sectionTemplates')}</span>
                         <span className="text-zinc-500 font-mono">
                           {favoriteTemplates.length}
                         </span>
@@ -1867,7 +1929,7 @@ export const LeftSidebar: React.FC = () => {
                   {favoriteSprites.length > 0 && (
                     <section className="space-y-1.5">
                       <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400 px-0.5 flex items-center justify-between">
-                        <span>Images</span>
+                        <span>{t('assets.favorites.sectionImages')}</span>
                         <span className="text-zinc-500 font-mono">
                           {favoriteSprites.length}
                         </span>
@@ -1881,7 +1943,7 @@ export const LeftSidebar: React.FC = () => {
                   {favoriteAtlases.length > 0 && (
                     <section className="space-y-1.5">
                       <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400 px-0.5 flex items-center justify-between">
-                        <span>Atlases &amp; PSDs</span>
+                        <span>{t('assets.favorites.sectionAtlases')}</span>
                         <span className="text-zinc-500 font-mono">
                           {favoriteAtlases.length}
                         </span>
@@ -1895,7 +1957,7 @@ export const LeftSidebar: React.FC = () => {
                   {favoriteFonts.length > 0 && (
                     <section className="space-y-1.5">
                       <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400 px-0.5 flex items-center justify-between">
-                        <span>Fonts</span>
+                        <span>{t('assets.favorites.sectionFonts')}</span>
                         <span className="text-zinc-500 font-mono">
                           {favoriteFonts.length}
                         </span>
@@ -1914,7 +1976,7 @@ export const LeftSidebar: React.FC = () => {
           {assetSubTab === 'prefabs' && (
             <div className="flex-1 min-h-0 overflow-y-auto p-2">
               <div className="text-[10px] text-zinc-400 px-0.5 mb-2">
-                Drag any Template onto the Canvas to instantiate, or double-click to edit source.
+                {t('assets.templates.dragHint')}
               </div>
               {groupAssetsByFolder ? (
                 <div className="space-y-1.5">
@@ -1930,7 +1992,7 @@ export const LeftSidebar: React.FC = () => {
                   )}
                   {filteredPrefabs.length === 0 && (
                     <div className="text-xs text-zinc-500 p-3 text-center">
-                      No templates match your search.
+                      {t('assets.templates.noSearchMatches')}
                     </div>
                   )}
                 </div>
@@ -1944,14 +2006,14 @@ export const LeftSidebar: React.FC = () => {
                       onClick={() => setVisibleTemplateLimit((n) => n + 48)}
                       className="col-span-full py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 font-medium cursor-pointer"
                     >
-                      Show more ({filteredPrefabs.length - visibleTemplateLimit}{' '}
-                      remaining)
+                      {t('common.showMore', {
+                        count: filteredPrefabs.length - visibleTemplateLimit,
+                      })}
                     </button>
                   )}
                   {filteredPrefabs.length === 0 && (
                     <div className="col-span-full text-xs text-zinc-500 p-3 text-center">
-                      No templates yet. Select any element in Hierarchy and click
-                      the Template icon, or Sync from Unity.
+                      {t('assets.templates.empty')}
                     </div>
                   )}
                 </div>
@@ -1980,7 +2042,7 @@ export const LeftSidebar: React.FC = () => {
                   className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-dashed border-zinc-600 text-xs text-zinc-200 cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5 text-blue-400" />
-                  Upload PNG / JPG / WebP
+                  {t('assets.sprites.uploadBtn')}
                 </button>
               </div>
 
@@ -1999,7 +2061,7 @@ export const LeftSidebar: React.FC = () => {
                     )}
                     {filteredSprites.length === 0 && (
                       <div className="text-xs text-zinc-500 p-4 text-center">
-                        No images match your search.
+                        {t('assets.sprites.noSearchMatches')}
                       </div>
                     )}
                   </div>
@@ -2013,15 +2075,16 @@ export const LeftSidebar: React.FC = () => {
                         onClick={() => setVisibleSpriteLimit((n) => n + 60)}
                         className="col-span-full py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 font-medium cursor-pointer"
                       >
-                        Show more ({filteredSprites.length - visibleSpriteLimit}{' '}
-                        remaining)
+                        {t('common.showMore', {
+                          count: filteredSprites.length - visibleSpriteLimit,
+                        })}
                       </button>
                     )}
                     {filteredSprites.length === 0 && (
                       <div className="col-span-full text-xs text-zinc-500 p-4 text-center">
-                        Upload images above or click <strong>Unity Sync</strong>{' '}
-                        to import sprites &amp; 9-slice borders directly from
-                        Unity.
+                        {t('assets.sprites.emptyPrefix')}{' '}
+                        <strong>Unity Sync</strong>{' '}
+                        {t('assets.sprites.emptySuffix')}
                       </div>
                     )}
                   </div>
@@ -2038,7 +2101,7 @@ export const LeftSidebar: React.FC = () => {
                   type="button"
                   onClick={() => {
                     const name = window.prompt(
-                      'New SpriteAtlas name:',
+                      t('assets.atlases.newPrompt'),
                       `UIAtlas_${allAtlases.length + 1}`
                     );
                     if (!name?.trim()) return;
@@ -2053,11 +2116,12 @@ export const LeftSidebar: React.FC = () => {
                   className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-dashed border-zinc-600 text-xs text-zinc-200 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5 text-cyan-400" />
-                  New Local SpriteAtlas
+                  {t('assets.atlases.newBtn')}
                 </button>
                 <div className="text-[10px] text-zinc-400 px-0.5">
-                  Expand an atlas to drag, double-click, or click{' '}
-                  <strong>Use</strong> to pick a sprite from it.
+                  {t('assets.atlases.hintPrefix')}{' '}
+                  <strong>{t('common.use')}</strong>{' '}
+                  {t('assets.atlases.hintSuffix')}
                 </div>
               </div>
 
@@ -2076,7 +2140,7 @@ export const LeftSidebar: React.FC = () => {
                     )}
                     {filteredAtlases.length === 0 && (
                       <div className="text-xs text-zinc-500 p-4 text-center">
-                        No SpriteAtlases match your search.
+                        {t('assets.atlases.noSearchMatches')}
                       </div>
                     )}
                   </>
@@ -2085,9 +2149,9 @@ export const LeftSidebar: React.FC = () => {
                     {filteredAtlases.map(renderAtlasCard)}
                     {filteredAtlases.length === 0 && (
                       <div className="text-xs text-zinc-500 p-4 text-center">
-                        No SpriteAtlases yet. Run <strong>Unity Sync</strong> to
-                        import `.spriteatlas` assets from your Unity project, or
-                        create a local atlas above.
+                        {t('assets.atlases.emptyPrefix')}{' '}
+                        <strong>Unity Sync</strong>{' '}
+                        {t('assets.atlases.emptySuffix')}
                       </div>
                     )}
                   </>
@@ -2117,7 +2181,7 @@ export const LeftSidebar: React.FC = () => {
                   className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-dashed border-zinc-600 text-xs text-zinc-200 cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5 text-purple-400" />
-                  Import Font (.TTF / .OTF)
+                  {t('assets.fonts.importBtn')}
                 </button>
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
@@ -2135,7 +2199,7 @@ export const LeftSidebar: React.FC = () => {
                     )}
                     {filteredFonts.length === 0 && (
                       <div className="text-xs text-zinc-500 p-4 text-center">
-                        No fonts match your search.
+                        {t('assets.fonts.noSearchMatches')}
                       </div>
                     )}
                   </>
@@ -2144,7 +2208,7 @@ export const LeftSidebar: React.FC = () => {
                     {filteredFonts.map(renderFontCard)}
                     {filteredFonts.length === 0 && (
                       <div className="text-xs text-zinc-500 p-4 text-center">
-                        Import `.ttf` or `.otf` fonts or sync them from Unity.
+                        {t('assets.fonts.empty')}
                       </div>
                     )}
                   </>

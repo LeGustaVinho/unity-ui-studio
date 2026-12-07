@@ -8,6 +8,7 @@ import {
 } from '@unity-ui-studio/layout-engine';
 import { useStudioStore } from '../../store/useStudioStore';
 import { Lock } from 'lucide-react';
+import { type TranslationKey, useI18n } from '../../i18n';
 
 interface RectTransformInspectorProps {
   nodeId: string;
@@ -51,6 +52,7 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
   drivenBy,
   advancedMode,
 }) => {
+  const { t } = useI18n();
   const [presetOpen, setPresetOpen] = useState(false);
   const [anchorsExpanded, setAnchorsExpanded] = useState(false);
 
@@ -89,7 +91,7 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
         </span>
         {lockedFullScreen && (
           <span className="flex items-center gap-1 text-[10px] text-blue-300 bg-blue-500/15 px-1.5 py-0.5 rounded">
-            <Lock className="w-2.5 h-2.5" /> Screen 100% Locked
+            <Lock className="w-2.5 h-2.5" /> {t('rectTransform.screenLocked')}
           </span>
         )}
       </div>
@@ -99,18 +101,22 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
           <span>
             {drivenBy.componentType === 'ContentSizeFitter' ||
             drivenBy.componentType === 'AspectRatioFitter'
-              ? `${
-                  drivenBy.width && drivenBy.height
-                    ? 'Width & Height'
-                    : drivenBy.width
-                      ? 'Width'
-                      : drivenBy.height
-                        ? 'Height'
-                        : 'Size'
-                } driven by ${drivenBy.componentType}`
+              ? t('rectTransform.sizeDrivenBy', {
+                  axes:
+                    drivenBy.width && drivenBy.height
+                      ? t('rectTransform.widthAndHeight')
+                      : drivenBy.width
+                        ? t('rectTransform.width')
+                        : drivenBy.height
+                          ? t('rectTransform.height')
+                          : t('rectTransform.size'),
+                  component: drivenBy.componentType,
+                })
               : advancedMode
-                ? `Some values driven by ${drivenBy.componentType}`
-                : 'Controlled by parent layout'}
+                ? t('rectTransform.someValuesDrivenBy', {
+                    component: drivenBy.componentType,
+                  })
+                : t('rectTransform.controlledByParentLayout')}
           </span>
           {!advancedMode &&
             drivenBy.componentType !== 'ContentSizeFitter' && (
@@ -118,7 +124,7 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
                 onClick={() => setAdvancedMode(true)}
                 className="text-indigo-300 hover:text-white underline shrink-0 cursor-pointer"
               >
-                Enable Advanced
+                {t('rectTransform.enableAdvanced')}
               </button>
             )}
         </div>
@@ -131,7 +137,7 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
           <button
             disabled={lockAnchors}
             onClick={() => setPresetOpen((v) => !v)}
-            title="Anchor Presets (Click: keep visual pos · Alt+Click: snap & stretch · Shift+Click: also set pivot)"
+            title={t('rectTransform.anchorPresetsTooltip')}
             className="w-14 h-14 rounded-lg bg-zinc-900 border border-zinc-700 hover:border-blue-500 flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-40"
           >
             <svg viewBox="0 0 36 36" className="w-9 h-9">
@@ -165,7 +171,9 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
               />
             </svg>
             <span className="text-[9px] text-zinc-400 leading-none truncate max-w-[52px]">
-              {matchingPreset ? matchingPreset.label.split(' ')[0] : 'Custom'}
+              {matchingPreset
+                ? t(`anchorPresets.${matchingPreset.id}.label` as TranslationKey).split(' ')[0]
+                : t('common.custom')}
             </span>
           </button>
 
@@ -174,7 +182,7 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
             <div className="absolute left-0 top-16 w-60 bg-[#22242c] border border-zinc-700 rounded-xl shadow-2xl p-2.5 z-50 space-y-2">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-semibold text-zinc-100">
-                  Anchor Presets
+                  {t('rectTransform.anchorPresets')}
                 </span>
                 <button
                   onClick={() => setPresetOpen(false)}
@@ -184,18 +192,25 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
                 </button>
               </div>
               <div className="text-[10px] text-zinc-400 leading-snug">
-                Click keeps visual position. Hold <strong>Shift</strong> to set
-                pivot, <strong>Alt</strong> to snap/fill.
+                {t('rectTransform.anchorPresetsHintPrefix')}{' '}
+                <strong>Shift</strong> {t('rectTransform.anchorPresetsHintMid')}{' '}
+                <strong>Alt</strong> {t('rectTransform.anchorPresetsHintSuffix')}
               </div>
               <div className="grid grid-cols-4 gap-1.5">
                 {UNITY_ANCHOR_PRESETS.map((preset) => {
                   const isCurrent = matchingPreset?.id === preset.id;
                   const sx = preset.anchorMax.x - preset.anchorMin.x > 0.01;
                   const sy = preset.anchorMax.y - preset.anchorMin.y > 0.01;
+                  const presetLabel = t(
+                    `anchorPresets.${preset.id}.label` as TranslationKey
+                  );
+                  const presetDesc = t(
+                    `anchorPresets.${preset.id}.desc` as TranslationKey
+                  );
                   return (
                     <button
                       key={preset.id}
-                      title={`${preset.label} — ${preset.description}`}
+                      title={`${presetLabel} — ${presetDesc}`}
                       onClick={(e) => {
                         applyNodeAnchorPreset(nodeId, preset, {
                           alsoSetPivot: e.shiftKey,
@@ -334,7 +349,7 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
           className="text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer flex items-center gap-1"
         >
           <span>{anchorsExpanded ? '▾' : '▸'}</span>
-          <span>Anchors (Min / Max)</span>
+          <span>{t('rectTransform.anchorsMinMax')}</span>
         </button>
         {anchorsExpanded && (
           <div className="mt-1.5 space-y-1.5">

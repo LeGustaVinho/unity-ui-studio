@@ -13,6 +13,7 @@ import { ComputedRect } from '@unity-ui-studio/layout-engine';
 import { useStudioStore } from '../../store/useStudioStore';
 import { hexToRgba, rgbaToHex } from '../../utils/color';
 import { ArrowRight, Layers, Plus, Scissors, Trash2, X } from 'lucide-react';
+import { type TranslationKey, useI18n } from '../../i18n';
 
 const TEXT_ANCHOR_GRID: TextAnchor[] = [
   'UpperLeft',
@@ -27,22 +28,25 @@ const TEXT_ANCHOR_GRID: TextAnchor[] = [
 ];
 
 const TMP_RICH_TAG_ACTIONS: Array<{
-  label: string;
-  title: string;
+  id: string;
+  label?: string;
+  labelKey?: TranslationKey;
+  titleKey: TranslationKey;
   open: string;
   close?: string;
+  sampleKey?: TranslationKey;
   sample?: string;
   className?: string;
 }> = [
-  { label: 'B', title: 'Bold (<b>…</b>)', open: '<b>', close: '</b>', sample: 'Bold', className: 'font-bold' },
-  { label: 'I', title: 'Italic (<i>…</i>)', open: '<i>', close: '</i>', sample: 'Italic', className: 'italic' },
-  { label: 'U', title: 'Underline (<u>…</u>)', open: '<u>', close: '</u>', sample: 'Text', className: 'underline' },
-  { label: 'S', title: 'Strikethrough (<s>…</s>)', open: '<s>', close: '</s>', sample: 'Text', className: 'line-through' },
-  { label: 'Color', title: 'Color (<color=#FFD700>…</color>)', open: '<color=#FFD700>', close: '</color>', sample: 'Color', className: 'text-amber-300' },
-  { label: 'Size', title: 'Size (<size=130%>…</size>)', open: '<size=130%>', close: '</size>', sample: 'Big' },
-  { label: 'Mark', title: 'Highlight (<mark=#2563eb66>…</mark>)', open: '<mark=#2563eb66>', close: '</mark>', sample: 'Tag', className: 'text-blue-300' },
-  { label: '<br>', title: 'Line Break (<br>)', open: '<br>' },
-  { label: 'Raw', title: 'Verbatim (<noparse>…</noparse>)', open: '<noparse>', close: '</noparse>', sample: '<b>raw</b>' },
+  { id: 'b', label: 'B', titleKey: 'components.richText.boldTitle', open: '<b>', close: '</b>', sampleKey: 'components.richText.boldSample', className: 'font-bold' },
+  { id: 'i', label: 'I', titleKey: 'components.richText.italicTitle', open: '<i>', close: '</i>', sampleKey: 'components.richText.italicSample', className: 'italic' },
+  { id: 'u', label: 'U', titleKey: 'components.richText.underlineTitle', open: '<u>', close: '</u>', sampleKey: 'components.richText.underlineSample', className: 'underline' },
+  { id: 's', label: 'S', titleKey: 'components.richText.strikeTitle', open: '<s>', close: '</s>', sampleKey: 'components.richText.strikeSample', className: 'line-through' },
+  { id: 'color', labelKey: 'components.richText.colorLabel', titleKey: 'components.richText.colorTitle', open: '<color=#FFD700>', close: '</color>', sampleKey: 'components.richText.colorSample', className: 'text-amber-300' },
+  { id: 'size', labelKey: 'components.richText.sizeLabel', titleKey: 'components.richText.sizeTitle', open: '<size=130%>', close: '</size>', sampleKey: 'components.richText.sizeSample' },
+  { id: 'mark', labelKey: 'components.richText.markLabel', titleKey: 'components.richText.markTitle', open: '<mark=#2563eb66>', close: '</mark>', sampleKey: 'components.richText.markSample', className: 'text-blue-300' },
+  { id: 'br', label: '<br>', titleKey: 'components.richText.brTitle', open: '<br>' },
+  { id: 'raw', labelKey: 'components.richText.rawLabel', titleKey: 'components.richText.rawTitle', open: '<noparse>', close: '</noparse>', sample: '<b>raw</b>' },
 ];
 
 const TmpRichTextField: React.FC<{
@@ -50,6 +54,7 @@ const TmpRichTextField: React.FC<{
   richTextEnabled: boolean;
   onChange: (next: string) => void;
 }> = ({ value, richTextEnabled, onChange }) => {
+  const { t } = useI18n();
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
 
   const applyTag = (open: string, close?: string, sample?: string) => {
@@ -83,17 +88,21 @@ const TmpRichTextField: React.FC<{
           className="flex flex-wrap items-center gap-1"
           data-testid="tmp-richtext-toolbar"
         >
-          {TMP_RICH_TAG_ACTIONS.map((act) => (
-            <button
-              key={act.label}
-              type="button"
-              title={act.title}
-              onClick={() => applyTag(act.open, act.close, act.sample)}
-              className={`px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 text-[10px] text-zinc-300 hover:text-white cursor-pointer transition-colors ${act.className ?? ''}`}
-            >
-              {act.label}
-            </button>
-          ))}
+          {TMP_RICH_TAG_ACTIONS.map((act) => {
+            const btnLabel = act.labelKey ? t(act.labelKey) : act.label;
+            const sampleText = act.sampleKey ? t(act.sampleKey) : act.sample;
+            return (
+              <button
+                key={act.id}
+                type="button"
+                title={t(act.titleKey)}
+                onClick={() => applyTag(act.open, act.close, sampleText)}
+                className={`px-1.5 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 text-[10px] text-zinc-300 hover:text-white cursor-pointer transition-colors ${act.className ?? ''}`}
+              >
+                {btnLabel}
+              </button>
+            );
+          })}
         </div>
       )}
       <textarea
@@ -102,8 +111,8 @@ const TmpRichTextField: React.FC<{
         value={value}
         placeholder={
           richTextEnabled
-            ? 'TMP Rich Text: <b>, <color=#FFD700>, <size=130%>, <br>...'
-            : 'Plain text'
+            ? t('components.richText.placeholderRich')
+            : t('components.richText.placeholderPlain')
         }
         onChange={(e) => onChange(e.target.value)}
         className="w-full bg-zinc-900 border border-zinc-700 rounded p-1.5 text-xs text-zinc-100 font-mono leading-snug focus:outline-none focus:border-blue-500"
@@ -131,6 +140,7 @@ const ImageSpritePicker: React.FC<{
   onSelectAtlas,
   onEditNineSlice,
 }) => {
+  const { t } = useI18n();
   const [atlasFilter, setAtlasFilter] = React.useState('');
   const [showLimit, setShowLimit] = React.useState(32);
 
@@ -198,9 +208,11 @@ const ImageSpritePicker: React.FC<{
                 type="button"
                 onClick={() => onSelectAtlas(containingAtlas.id)}
                 className="text-[10px] text-cyan-400 hover:text-cyan-300 truncate max-w-[140px] cursor-pointer"
-                title={`Filter sprites by ${containingAtlas.name}`}
+                title={t('components.image.filterByAtlasTooltip', {
+                  name: containingAtlas.name,
+                })}
               >
-                In {containingAtlas.name}
+                {t('components.image.inAtlas', { name: containingAtlas.name })}
               </button>
             )}
           </div>
@@ -210,7 +222,7 @@ const ImageSpritePicker: React.FC<{
             onChange={(e) => onSelectAtlas(e.target.value || null)}
             className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
           >
-            <option value="">All Sprites (No Atlas filter)</option>
+            <option value="">{t('components.image.allSpritesOption')}</option>
             {atlases.map((atlas) => {
               const isPsd =
                 atlas.id.startsWith('unity_psd_') ||
@@ -218,8 +230,15 @@ const ImageSpritePicker: React.FC<{
               return (
                 <option key={atlas.id} value={atlas.id}>
                   {isPsd ? '[PSD] ' : ''}
-                  {atlas.name} ({atlas.spriteIds.length}{' '}
-                  {isPsd ? 'layers' : 'sprites'})
+                  {atlas.name} (
+                  {isPsd
+                    ? t('assets.atlases.layersCount', {
+                        count: atlas.spriteIds.length,
+                      })
+                    : t('assets.atlases.spritesCount', {
+                        count: atlas.spriteIds.length,
+                      })}
+                  )
                 </option>
               );
             })}
@@ -236,7 +255,9 @@ const ImageSpritePicker: React.FC<{
             type="text"
             value={atlasFilter}
             onChange={(e) => setAtlasFilter(e.target.value)}
-            placeholder={`Search in ${activeAtlas.name}...`}
+            placeholder={t('components.image.searchInAtlas', {
+              name: activeAtlas.name,
+            })}
             className="w-full bg-zinc-900 border border-zinc-700/80 rounded px-2 py-1 text-[11px] text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-cyan-500"
           />
           {filteredAtlasSprites.length > 0 ? (
@@ -308,13 +329,15 @@ const ImageSpritePicker: React.FC<{
                   onClick={() => setShowLimit((n) => n + 32)}
                   className="w-full py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] text-zinc-300 cursor-pointer"
                 >
-                  Show more ({filteredAtlasSprites.length - showLimit} remaining)
+                  {t('common.showMore', {
+                    count: filteredAtlasSprites.length - showLimit,
+                  })}
                 </button>
               )}
             </>
           ) : (
             <div className="text-[10px] text-zinc-500 py-2 text-center">
-              No sprites match &ldquo;{atlasFilter}&rdquo;.
+              {t('components.image.noAtlasSpritesMatch', { query: atlasFilter })}
             </div>
           )}
         </div>
@@ -322,14 +345,16 @@ const ImageSpritePicker: React.FC<{
 
       <div className="space-y-1">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] text-zinc-400">Source Image</span>
+          <span className="text-[11px] text-zinc-400">
+            {t('components.image.sourceImage')}
+          </span>
           {spriteId && (
             <button
               type="button"
               onClick={() => onEditNineSlice(spriteId)}
               className="flex items-center gap-1 text-[10px] text-emerald-400 hover:text-emerald-300 cursor-pointer"
             >
-              <Scissors className="w-3 h-3" /> Edit 9-Slice
+              <Scissors className="w-3 h-3" /> {t('components.image.editNineSlice')}
             </button>
           )}
         </div>
@@ -341,7 +366,7 @@ const ImageSpritePicker: React.FC<{
           }}
           className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
         >
-          <option value="">None (Solid Color)</option>
+          <option value="">{t('components.image.noneSolidColor')}</option>
           {dropdownSprites.map((sp) => (
             <option key={sp.id} value={sp.id}>
               {sp.name} ({sp.width}×{sp.height})
@@ -356,54 +381,68 @@ const ImageSpritePicker: React.FC<{
 const PaddingEditor: React.FC<{
   padding: LayoutPadding;
   onChange: (side: keyof LayoutPadding, val: number) => void;
-}> = ({ padding, onChange }) => (
-  <div className="space-y-1">
-    <span className="text-[11px] text-zinc-400">Padding (L / R / T / B)</span>
-    <div className="grid grid-cols-4 gap-1">
-      {(['left', 'right', 'top', 'bottom'] as const).map((side) => (
-        <label
-          key={side}
-          className="flex flex-col bg-zinc-900 border border-zinc-700/80 rounded px-1.5 py-0.5"
-        >
-          <span className="text-[9px] uppercase text-zinc-500">{side[0]}</span>
-          <input
-            type="number"
-            value={padding[side]}
-            onChange={(e) => onChange(side, Number(e.target.value) || 0)}
-            className="w-full bg-transparent text-xs text-zinc-100 font-mono focus:outline-none"
-          />
-        </label>
-      ))}
+}> = ({ padding, onChange }) => {
+  const { t } = useI18n();
+  return (
+    <div className="space-y-1">
+      <span className="text-[11px] text-zinc-400">
+        {t('components.layout.padding')}
+      </span>
+      <div className="grid grid-cols-4 gap-1">
+        {(['left', 'right', 'top', 'bottom'] as const).map((side) => (
+          <label
+            key={side}
+            className="flex flex-col bg-zinc-900 border border-zinc-700/80 rounded px-1.5 py-0.5"
+          >
+            <span className="text-[9px] uppercase text-zinc-500">
+              {t(`common.${side}` as TranslationKey)[0]}
+            </span>
+            <input
+              type="number"
+              value={padding[side]}
+              onChange={(e) => onChange(side, Number(e.target.value) || 0)}
+              className="w-full bg-transparent text-xs text-zinc-100 font-mono focus:outline-none"
+            />
+          </label>
+        ))}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 const AlignmentGridPicker: React.FC<{
   value: TextAnchor;
   onChange: (next: TextAnchor) => void;
-}> = ({ value, onChange }) => (
-  <div className="flex items-center justify-between gap-2">
-    <span className="text-[11px] text-zinc-400">Child Alignment</span>
-    <div className="flex items-center gap-2">
-      <div className="grid grid-cols-3 gap-0.5 bg-zinc-950 p-1 rounded border border-zinc-700/80">
-        {TEXT_ANCHOR_GRID.map((anchor) => (
-          <button
-            key={anchor}
-            type="button"
-            title={anchor}
-            onClick={() => onChange(anchor)}
-            className={`w-3.5 h-3.5 rounded-[2px] cursor-pointer transition ${
-              value === anchor
-                ? 'bg-indigo-400'
-                : 'bg-zinc-800 hover:bg-zinc-600'
-            }`}
-          />
-        ))}
+}> = ({ value, onChange }) => {
+  const { t } = useI18n();
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-[11px] text-zinc-400">
+        {t('components.layout.childAlignment')}
+      </span>
+      <div className="flex items-center gap-2">
+        <div className="grid grid-cols-3 gap-0.5 bg-zinc-950 p-1 rounded border border-zinc-700/80">
+          {TEXT_ANCHOR_GRID.map((anchor) => (
+            <button
+              key={anchor}
+              type="button"
+              title={t(`components.layout.anchor.${anchor}` as TranslationKey)}
+              onClick={() => onChange(anchor)}
+              className={`w-3.5 h-3.5 rounded-[2px] cursor-pointer transition ${
+                value === anchor
+                  ? 'bg-indigo-400'
+                  : 'bg-zinc-800 hover:bg-zinc-600'
+              }`}
+            />
+          ))}
+        </div>
+        <span className="text-[10px] text-zinc-300 w-24 truncate">
+          {t(`components.layout.anchor.${value}` as TranslationKey)}
+        </span>
       </div>
-      <span className="text-[10px] text-zinc-300 w-20 truncate">{value}</span>
     </div>
-  </div>
-);
+  );
+};
 
 const OptionalLayoutNumberRow: React.FC<{
   label: string;
@@ -412,6 +451,7 @@ const OptionalLayoutNumberRow: React.FC<{
   step?: number;
   onChange: (next: number) => void;
 }> = ({ label, value, defaultActiveValue = 100, step = 1, onChange }) => {
+  const { t } = useI18n();
   const isSet = value >= 0;
   return (
     <div className="flex items-center justify-between gap-2">
@@ -436,7 +476,9 @@ const OptionalLayoutNumberRow: React.FC<{
           className="w-20 bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-right font-mono text-xs text-zinc-100"
         />
       ) : (
-        <span className="text-[10px] text-zinc-500 italic">Auto</span>
+        <span className="text-[10px] text-zinc-500 italic">
+          {t('common.auto')}
+        </span>
       )}
     </div>
   );
@@ -454,32 +496,37 @@ const ColorRow: React.FC<{
   label: string;
   color: RGBA;
   onChange: (c: RGBA) => void;
-}> = ({ label, color, onChange }) => (
-  <div className="flex items-center justify-between gap-2">
-    <span className="text-[11px] text-zinc-400">{label}</span>
-    <div className="flex items-center gap-1.5">
-      <input
-        type="color"
-        value={rgbaToHex(color)}
-        onChange={(e) => onChange(hexToRgba(e.target.value, color.a))}
-        className="w-6 h-6 rounded border border-zinc-700 bg-transparent cursor-pointer"
-      />
-      <input
-        type="range"
-        min={0}
-        max={1}
-        step={0.02}
-        value={color.a}
-        onChange={(e) => onChange({ ...color, a: Number(e.target.value) })}
-        title={`Alpha: ${Math.round(color.a * 100)}%`}
-        className="w-16 accent-blue-500"
-      />
-      <span className="text-[10px] font-mono text-zinc-400 w-7 text-right">
-        {Math.round(color.a * 100)}%
-      </span>
+}> = ({ label, color, onChange }) => {
+  const { t } = useI18n();
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-[11px] text-zinc-400">{label}</span>
+      <div className="flex items-center gap-1.5">
+        <input
+          type="color"
+          value={rgbaToHex(color)}
+          onChange={(e) => onChange(hexToRgba(e.target.value, color.a))}
+          className="w-6 h-6 rounded border border-zinc-700 bg-transparent cursor-pointer"
+        />
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.02}
+          value={color.a}
+          onChange={(e) => onChange({ ...color, a: Number(e.target.value) })}
+          title={t('components.alphaTooltip', {
+            pct: Math.round(color.a * 100),
+          })}
+          className="w-16 accent-blue-500"
+        />
+        <span className="text-[10px] font-mono text-zinc-400 w-7 text-right">
+          {Math.round(color.a * 100)}%
+        </span>
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
   nodeId,
@@ -488,6 +535,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
   computed,
   canRemove,
 }) => {
+  const { t } = useI18n();
   const project = useStudioStore((s) => s.project);
   const activeScreenId = useStudioStore((s) => s.activeScreenId);
   const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
@@ -599,7 +647,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
         {canRemove && (
           <button
             onClick={() => removeComponentFromNode(nodeId, component.type)}
-            title="Remove Component"
+            title={t('components.removeTooltip')}
             className="p-1 rounded hover:bg-zinc-800 text-zinc-500 hover:text-red-400 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -641,28 +689,32 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           />
 
           <ColorRow
-            label="Color"
+            label={t('common.color')}
             color={component.color}
             onChange={(c) => upd('color', c)}
           />
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">Image Type</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.image.imageType')}
+            </span>
             <select
               value={component.imageType}
               onChange={(e) => upd('imageType', e.target.value)}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
             >
-              <option value="Simple">Simple</option>
-              <option value="Sliced">Sliced (9-Slice)</option>
-              <option value="Tiled">Tiled</option>
-              <option value="Filled">Filled</option>
+              <option value="Simple">{t('components.image.type.Simple')}</option>
+              <option value="Sliced">{t('components.image.type.Sliced')}</option>
+              <option value="Tiled">{t('components.image.type.Tiled')}</option>
+              <option value="Filled">{t('components.image.type.Filled')}</option>
             </select>
           </div>
 
           {component.imageType === 'Simple' && (
             <label className="flex items-center justify-between">
-              <span className="text-[11px] text-zinc-400">Preserve Aspect</span>
+              <span className="text-[11px] text-zinc-400">
+                {t('components.image.preserveAspect')}
+              </span>
               <input
                 type="checkbox"
                 checked={component.preserveAspect}
@@ -676,7 +728,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             component.imageType === 'Tiled') && (
             <>
               <label className="flex items-center justify-between">
-                <span className="text-[11px] text-zinc-400">Fill Center</span>
+                <span className="text-[11px] text-zinc-400">
+                  {t('components.image.fillCenter')}
+                </span>
                 <input
                   type="checkbox"
                   checked={component.fillCenter}
@@ -686,7 +740,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               </label>
               <label className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-zinc-400">
-                  PPU Multiplier
+                  {t('components.image.ppuMultiplier')}
                 </span>
                 <input
                   type="number"
@@ -708,22 +762,34 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           {component.imageType === 'Filled' && (
             <>
               <div className="flex items-center justify-between">
-                <span className="text-[11px] text-zinc-400">Fill Method</span>
+                <span className="text-[11px] text-zinc-400">
+                  {t('components.image.fillMethod')}
+                </span>
                 <select
                   value={component.fillMethod}
                   onChange={(e) => upd('fillMethod', e.target.value)}
                   className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
                 >
-                  <option value="Horizontal">Horizontal</option>
-                  <option value="Vertical">Vertical</option>
-                  <option value="Radial360">Radial 360</option>
-                  <option value="Radial180">Radial 180</option>
-                  <option value="Radial90">Radial 90</option>
+                  <option value="Horizontal">
+                    {t('components.image.fillMethod.Horizontal')}
+                  </option>
+                  <option value="Vertical">
+                    {t('components.image.fillMethod.Vertical')}
+                  </option>
+                  <option value="Radial360">
+                    {t('components.image.fillMethod.Radial360')}
+                  </option>
+                  <option value="Radial180">
+                    {t('components.image.fillMethod.Radial180')}
+                  </option>
+                  <option value="Radial90">
+                    {t('components.image.fillMethod.Radial90')}
+                  </option>
                 </select>
               </div>
               <label className="block space-y-1">
                 <div className="flex justify-between text-[11px] text-zinc-400">
-                  <span>Fill Amount</span>
+                  <span>{t('components.image.fillAmount')}</span>
                   <span>{component.fillAmount.toFixed(2)}</span>
                 </div>
                 <input
@@ -740,7 +806,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           )}
 
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Raycast Target</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.image.raycastTarget')}
+            </span>
             <input
               type="checkbox"
               checked={component.raycastTarget}
@@ -761,13 +829,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           />
 
           <div className="space-y-1">
-            <span className="text-[11px] text-zinc-400">Font Asset</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.tmp.fontAsset')}
+            </span>
             <select
               value={component.fontId ?? ''}
               onChange={(e) => upd('fontId', e.target.value || null)}
               className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
             >
-              <option value="">Default Sans (LiberationSans)</option>
+              <option value="">{t('components.tmp.defaultFont')}</option>
               {fonts.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
@@ -778,7 +848,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-1">
-              <span className="text-[11px] text-zinc-400">Font Size</span>
+              <span className="text-[11px] text-zinc-400">
+                {t('components.tmp.fontSize')}
+              </span>
               <input
                 type="number"
                 min={6}
@@ -790,16 +862,26 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[11px] text-zinc-400">Overflow</span>
+              <span className="text-[11px] text-zinc-400">
+                {t('components.tmp.overflow')}
+              </span>
               <select
                 value={component.overflowMode}
                 onChange={(e) => upd('overflowMode', e.target.value)}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
               >
-                <option value="Overflow">Overflow</option>
-                <option value="Ellipsis">Ellipsis</option>
-                <option value="Truncate">Truncate</option>
-                <option value="Masking">Masking</option>
+                <option value="Overflow">
+                  {t('components.tmp.overflow.Overflow')}
+                </option>
+                <option value="Ellipsis">
+                  {t('components.tmp.overflow.Ellipsis')}
+                </option>
+                <option value="Truncate">
+                  {t('components.tmp.overflow.Truncate')}
+                </option>
+                <option value="Masking">
+                  {t('components.tmp.overflow.Masking')}
+                </option>
               </select>
             </label>
           </div>
@@ -833,7 +915,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           </div>
 
           <ColorRow
-            label="Vertex Color"
+            label={t('components.tmp.vertexColor')}
             color={component.color}
             onChange={(c) => upd('color', c)}
           />
@@ -844,19 +926,21 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               onChange={(e) => upd('horizontalAlignment', e.target.value)}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="Left">Align Left</option>
-              <option value="Center">Align Center</option>
-              <option value="Right">Align Right</option>
-              <option value="Justified">Justified</option>
+              <option value="Left">{t('components.tmp.alignLeft')}</option>
+              <option value="Center">{t('components.tmp.alignCenter')}</option>
+              <option value="Right">{t('components.tmp.alignRight')}</option>
+              <option value="Justified">
+                {t('components.tmp.alignJustified')}
+              </option>
             </select>
             <select
               value={component.verticalAlignment}
               onChange={(e) => upd('verticalAlignment', e.target.value)}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="Top">Top</option>
-              <option value="Middle">Middle</option>
-              <option value="Bottom">Bottom</option>
+              <option value="Top">{t('common.top')}</option>
+              <option value="Middle">{t('common.middle')}</option>
+              <option value="Bottom">{t('common.bottom')}</option>
             </select>
           </div>
 
@@ -868,7 +952,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 onChange={(e) => upd('richText', e.target.checked)}
                 className="accent-blue-500"
               />
-              Rich Text
+              {t('components.tmp.richText')}
             </label>
             <label className="flex items-center gap-1.5 text-[11px] text-zinc-400 cursor-pointer">
               <input
@@ -877,7 +961,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 onChange={(e) => upd('wordWrapping', e.target.checked)}
                 className="accent-blue-500"
               />
-              Word Wrap
+              {t('components.tmp.wordWrap')}
             </label>
             <label className="flex items-center gap-1.5 text-[11px] text-zinc-400 cursor-pointer">
               <input
@@ -886,13 +970,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 onChange={(e) => upd('autoSize', e.target.checked)}
                 className="accent-blue-500"
               />
-              Auto Size
+              {t('components.tmp.autoSize')}
             </label>
           </div>
 
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Outline Width</span>
+              <span className="text-[10px] text-zinc-400">
+                {t('components.tmp.outlineWidth')}
+              </span>
               <input
                 type="range"
                 min={0}
@@ -904,7 +990,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               />
             </label>
             <ColorRow
-              label="Outline"
+              label={t('components.tmp.outline')}
               color={component.outlineColor}
               onChange={(c) => upd('outlineColor', c)}
             />
@@ -916,7 +1002,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {component.type === 'Button' && (
         <div className="space-y-2.5">
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Interactable</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.button.interactable')}
+            </span>
             <input
               type="checkbox"
               checked={component.interactable}
@@ -925,33 +1013,41 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             />
           </label>
           <div className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Transition</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.button.transition')}
+            </span>
             <select
               value={component.transition}
               onChange={(e) => upd('transition', e.target.value)}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="None">None</option>
-              <option value="ColorTint">Color Tint</option>
-              <option value="SpriteSwap">Sprite Swap</option>
-              <option value="Animation">Animation</option>
+              <option value="None">{t('components.button.transition.None')}</option>
+              <option value="ColorTint">
+                {t('components.button.transition.ColorTint')}
+              </option>
+              <option value="SpriteSwap">
+                {t('components.button.transition.SpriteSwap')}
+              </option>
+              <option value="Animation">
+                {t('components.button.transition.Animation')}
+              </option>
             </select>
           </div>
 
           {component.transition === 'ColorTint' && (
             <div className="space-y-1.5 pl-2 border-l border-zinc-700">
               <ColorRow
-                label="Highlighted"
+                label={t('components.button.highlighted')}
                 color={component.colors.highlightedColor}
                 onChange={(c) => upd('colors.highlightedColor', c)}
               />
               <ColorRow
-                label="Pressed"
+                label={t('components.button.pressed')}
                 color={component.colors.pressedColor}
                 onChange={(c) => upd('colors.pressedColor', c)}
               />
               <ColorRow
-                label="Disabled"
+                label={t('components.button.disabled')}
                 color={component.colors.disabledColor}
                 onChange={(c) => upd('colors.disabledColor', c)}
               />
@@ -964,14 +1060,14 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-blue-300 flex items-center gap-1">
                   <ArrowRight className="w-3 h-3" />
-                  On Click Screen Transition
+                  {t('components.button.onClickTransition')}
                 </span>
                 {existingTransition && (
                   <button
                     onClick={() => deleteTransition(existingTransition.id)}
                     className="text-[10px] text-red-400 hover:text-red-300 cursor-pointer"
                   >
-                    Clear
+                    {t('common.clear')}
                   </button>
                 )}
               </div>
@@ -1002,11 +1098,17 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 }}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
               >
-                <option value="">No Transition</option>
-                <option value="openScreen">Open Screen (100% Canvas)</option>
-                <option value="openPopup">Open Popup (Overlay)</option>
-                <option value="closePopup">Close Current Popup</option>
-                <option value="goBack">Go Back (Previous Screen)</option>
+                <option value="">{t('components.button.noTransition')}</option>
+                <option value="openScreen">
+                  {t('components.button.openScreen')}
+                </option>
+                <option value="openPopup">
+                  {t('components.button.openPopup')}
+                </option>
+                <option value="closePopup">
+                  {t('components.button.closePopup')}
+                </option>
+                <option value="goBack">{t('components.button.goBack')}</option>
               </select>
 
               {existingTransition &&
@@ -1025,7 +1127,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                     }
                     className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
                   >
-                    <option value="">Select destination...</option>
+                    <option value="">
+                      {t('components.button.selectDestination')}
+                    </option>
                     {Object.values(project.screens)
                       .filter((s) =>
                         existingTransition.action === 'openPopup'
@@ -1034,7 +1138,11 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                       )
                       .map((s) => (
                         <option key={s.id} value={s.id}>
-                          {s.name} ({s.kind})
+                          {s.name} (
+                          {s.kind === 'screen'
+                            ? t('common.screen')
+                            : t('common.popup')}
+                          )
                         </option>
                       ))}
                   </select>
@@ -1048,7 +1156,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {component.type === 'Toggle' && (
         <div className="space-y-2">
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Is On</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.toggle.isOn')}
+            </span>
             <input
               type="checkbox"
               checked={component.isOn}
@@ -1057,7 +1167,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             />
           </label>
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Interactable</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.button.interactable')}
+            </span>
             <input
               type="checkbox"
               checked={component.interactable}
@@ -1066,13 +1178,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             />
           </label>
           <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">Checkmark Graphic</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.toggle.checkmarkGraphic')}
+            </span>
             <select
               value={component.graphicNodeId ?? ''}
               onChange={(e) => upd('graphicNodeId', e.target.value || null)}
               className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="">None</option>
+              <option value="">{t('common.none')}</option>
               {nodeList.map((n) => (
                 <option key={n.id} value={n.id}>
                   {n.name}
@@ -1081,13 +1195,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             </select>
           </label>
           <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">Toggle Group</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.toggle.toggleGroup')}
+            </span>
             <select
               value={component.toggleGroupNodeId ?? ''}
               onChange={(e) => upd('toggleGroupNodeId', e.target.value || null)}
               className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="">None</option>
+              <option value="">{t('common.none')}</option>
               {nodeList
                 .filter((n) => n.components.some((c) => c.type === 'ToggleGroup'))
                 .map((n) => (
@@ -1104,7 +1220,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {component.type === 'ToggleGroup' && (
         <div className="space-y-2">
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Allow Switch Off</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.toggleGroup.allowSwitchOff')}
+            </span>
             <input
               type="checkbox"
               checked={component.allowSwitchOff}
@@ -1113,7 +1231,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             />
           </label>
           <div className="text-[10px] text-zinc-500">
-            Assign Toggles to this group in each Toggle&apos;s inspector for radio-button behavior.
+            {t('components.toggleGroup.hint')}
           </div>
         </div>
       )}
@@ -1122,13 +1240,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {component.type === 'RawImage' && (
         <div className="space-y-2">
           <div className="space-y-1">
-            <span className="text-[11px] text-zinc-400">Texture</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.rawImage.texture')}
+            </span>
             <select
               value={component.textureId ?? ''}
               onChange={(e) => upd('textureId', e.target.value || null)}
               className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
             >
-              <option value="">None (Solid Color)</option>
+              <option value="">{t('components.image.noneSolidColor')}</option>
               {sprites.map((sp) => (
                 <option key={sp.id} value={sp.id}>
                   {sp.name} ({sp.width}×{sp.height})
@@ -1138,13 +1258,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           </div>
 
           <ColorRow
-            label="Color"
+            label={t('common.color')}
             color={component.color}
             onChange={(c) => upd('color', c)}
           />
 
           <div className="space-y-1">
-            <span className="text-[11px] text-zinc-400">UV Rect (X / Y / W / H)</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.rawImage.uvRect')}
+            </span>
             <div className="grid grid-cols-4 gap-1">
               {(
                 [
@@ -1181,7 +1303,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 onChange={(e) => upd('raycastTarget', e.target.checked)}
                 className="accent-blue-500"
               />
-              Raycast Target
+              {t('components.image.raycastTarget')}
             </label>
             <label className="flex items-center gap-1.5 text-[11px] text-zinc-400">
               <input
@@ -1190,7 +1312,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 onChange={(e) => upd('maskable', e.target.checked)}
                 className="accent-blue-500"
               />
-              Maskable
+              {t('components.rawImage.maskable')}
             </label>
           </div>
         </div>
@@ -1200,7 +1322,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {component.type === 'TMP_Dropdown' && (
         <div className="space-y-2.5">
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Interactable</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.button.interactable')}
+            </span>
             <input
               type="checkbox"
               checked={component.interactable}
@@ -1210,18 +1334,20 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           </label>
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">Selected Index</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.dropdown.selectedIndex')}
+            </span>
             <select
               value={component.value}
               onChange={(e) => upd('value', Number(e.target.value) || 0)}
               className="flex-1 bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
             >
               {component.options.length === 0 ? (
-                <option value={0}>(No options)</option>
+                <option value={0}>{t('components.dropdown.noOptions')}</option>
               ) : (
                 component.options.map((opt, idx) => (
                   <option key={idx} value={idx}>
-                    [{idx}] {opt.text || '(Empty)'}
+                    [{idx}] {opt.text || t('components.dropdown.emptyOption')}
                   </option>
                 ))
               )}
@@ -1231,7 +1357,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] text-zinc-400">
-                Options ({component.options.length})
+                {t('components.dropdown.optionsCount', {
+                  count: component.options.length,
+                })}
               </span>
               <button
                 type="button"
@@ -1239,14 +1367,16 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                   upd('options', [
                     ...component.options,
                     {
-                      text: `Option ${String.fromCharCode(65 + component.options.length)}`,
+                      text: t('components.dropdown.newOptionName', {
+                        letter: String.fromCharCode(65 + component.options.length),
+                      }),
                       imageId: null,
                     },
                   ])
                 }
                 className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] text-blue-300 cursor-pointer"
               >
-                <Plus className="w-3 h-3" /> Add
+                <Plus className="w-3 h-3" /> {t('common.add')}
               </button>
             </div>
             <div className="space-y-1 max-h-36 overflow-y-auto">
@@ -1275,7 +1405,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                         upd('value', next.length - 1);
                       }
                     }}
-                    title="Remove Option"
+                    title={t('components.dropdown.removeOptionTooltip')}
                     className="p-0.5 rounded hover:bg-zinc-800 text-zinc-500 hover:text-red-400 cursor-pointer"
                   >
                     <X className="w-3 h-3" />
@@ -1286,7 +1416,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           </div>
 
           <label className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">Alpha Fade Speed</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.dropdown.alphaFadeSpeed')}
+            </span>
             <input
               type="number"
               min={0}
@@ -1301,13 +1433,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
 
           <div className="space-y-1.5 pt-1 border-t border-zinc-800/80">
             <label className="block space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Caption Text Node</span>
+              <span className="text-[10px] text-zinc-400">
+                {t('components.dropdown.captionTextNode')}
+              </span>
               <select
                 value={component.captionTextNodeId ?? ''}
                 onChange={(e) => upd('captionTextNodeId', e.target.value || null)}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
               >
-                <option value="">None</option>
+                <option value="">{t('common.none')}</option>
                 {nodeList.map((n) => (
                   <option key={n.id} value={n.id}>
                     {n.name}
@@ -1316,13 +1450,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               </select>
             </label>
             <label className="block space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Template Node</span>
+              <span className="text-[10px] text-zinc-400">
+                {t('components.dropdown.templateNode')}
+              </span>
               <select
                 value={component.templateNodeId ?? ''}
                 onChange={(e) => upd('templateNodeId', e.target.value || null)}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
               >
-                <option value="">None</option>
+                <option value="">{t('common.none')}</option>
                 {nodeList.map((n) => (
                   <option key={n.id} value={n.id}>
                     {n.name}
@@ -1331,13 +1467,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               </select>
             </label>
             <label className="block space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Item Text Node</span>
+              <span className="text-[10px] text-zinc-400">
+                {t('components.dropdown.itemTextNode')}
+              </span>
               <select
                 value={component.itemTextNodeId ?? ''}
                 onChange={(e) => upd('itemTextNodeId', e.target.value || null)}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
               >
-                <option value="">None</option>
+                <option value="">{t('common.none')}</option>
                 {nodeList.map((n) => (
                   <option key={n.id} value={n.id}>
                     {n.name}
@@ -1354,7 +1492,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
         <div className="space-y-2">
           <label className="flex items-center justify-between">
             <span className="text-[11px] text-zinc-300 font-medium">
-              Override Sorting
+              {t('components.canvas.overrideSorting')}
             </span>
             <input
               type="checkbox"
@@ -1366,7 +1504,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           {component.overrideSorting && (
             <>
               <label className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-zinc-400">Sort Order</span>
+                <span className="text-[11px] text-zinc-400">
+                  {t('canvasSettings.sortOrder')}
+                </span>
                 <input
                   type="number"
                   value={component.sortingOrder}
@@ -1377,7 +1517,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 />
               </label>
               <label className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-zinc-400">Sorting Layer</span>
+                <span className="text-[11px] text-zinc-400">
+                  {t('components.canvas.sortingLayer')}
+                </span>
                 <input
                   type="text"
                   value={component.sortingLayerName}
@@ -1391,7 +1533,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           )}
           <label className="flex items-center justify-between">
             <span className="text-[11px] text-zinc-400">
-              Override Pixel Perfect
+              {t('components.canvas.overridePixelPerfect')}
             </span>
             <input
               type="checkbox"
@@ -1402,7 +1544,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           </label>
           {component.overridePixelPerfect && (
             <label className="flex items-center justify-between pl-2">
-              <span className="text-[11px] text-zinc-400">Pixel Perfect</span>
+              <span className="text-[11px] text-zinc-400">
+                {t('canvasSettings.pixelPerfect')}
+              </span>
               <input
                 type="checkbox"
                 checked={component.pixelPerfect}
@@ -1419,7 +1563,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
         <div className="space-y-2">
           <label className="flex items-center justify-between">
             <span className="text-[11px] text-zinc-400">
-              Ignore Reversed Graphics
+              {t('components.raycaster.ignoreReversed')}
             </span>
             <input
               type="checkbox"
@@ -1429,16 +1573,20 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             />
           </label>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">Blocking Objects</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.raycaster.blockingObjects')}
+            </span>
             <select
               value={component.blockingObjects}
               onChange={(e) => upd('blockingObjects', e.target.value)}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="None">None</option>
-              <option value="TwoD">Two D</option>
-              <option value="ThreeD">Three D</option>
-              <option value="All">All</option>
+              <option value="None">{t('components.raycaster.blocking.None')}</option>
+              <option value="TwoD">{t('components.raycaster.blocking.TwoD')}</option>
+              <option value="ThreeD">
+                {t('components.raycaster.blocking.ThreeD')}
+              </option>
+              <option value="All">{t('components.raycaster.blocking.All')}</option>
             </select>
           </div>
         </div>
@@ -1448,21 +1596,31 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {component.type === 'Slider' && (
         <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Direction</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.slider.direction')}
+            </span>
             <select
               value={component.direction}
               onChange={(e) => upd('direction', e.target.value)}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="LeftToRight">Left To Right</option>
-              <option value="RightToLeft">Right To Left</option>
-              <option value="BottomToTop">Bottom To Top</option>
-              <option value="TopToBottom">Top To Bottom</option>
+              <option value="LeftToRight">
+                {t('components.slider.dir.LeftToRight')}
+              </option>
+              <option value="RightToLeft">
+                {t('components.slider.dir.RightToLeft')}
+              </option>
+              <option value="BottomToTop">
+                {t('components.slider.dir.BottomToTop')}
+              </option>
+              <option value="TopToBottom">
+                {t('components.slider.dir.TopToBottom')}
+              </option>
             </select>
           </div>
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Min</span>
+              <span className="text-[10px] text-zinc-400">{t('common.min')}</span>
               <input
                 type="number"
                 value={component.minValue}
@@ -1471,7 +1629,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               />
             </label>
             <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Max</span>
+              <span className="text-[10px] text-zinc-400">{t('common.max')}</span>
               <input
                 type="number"
                 value={component.maxValue}
@@ -1482,7 +1640,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           </div>
           <label className="block space-y-1">
             <div className="flex justify-between text-[11px] text-zinc-400">
-              <span>Value</span>
+              <span>{t('common.value')}</span>
               <span className="font-mono">{component.value.toFixed(2)}</span>
             </div>
             <input
@@ -1496,7 +1654,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             />
           </label>
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Whole Numbers</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.slider.wholeNumbers')}
+            </span>
             <input
               type="checkbox"
               checked={component.wholeNumbers}
@@ -1511,7 +1671,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {component.type === 'TMP_InputField' && (
         <div className="space-y-2">
           <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">Initial Text</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.input.initialText')}
+            </span>
             <input
               type="text"
               value={component.text}
@@ -1525,11 +1687,21 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               onChange={(e) => upd('contentType', e.target.value)}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="Standard">Standard</option>
-              <option value="IntegerNumber">Integer</option>
-              <option value="DecimalNumber">Decimal</option>
-              <option value="Password">Password</option>
-              <option value="EmailAddress">Email</option>
+              <option value="Standard">
+                {t('components.input.contentType.Standard')}
+              </option>
+              <option value="IntegerNumber">
+                {t('components.input.contentType.IntegerNumber')}
+              </option>
+              <option value="DecimalNumber">
+                {t('components.input.contentType.DecimalNumber')}
+              </option>
+              <option value="Password">
+                {t('components.input.contentType.Password')}
+              </option>
+              <option value="EmailAddress">
+                {t('components.input.contentType.EmailAddress')}
+              </option>
             </select>
             <input
               type="number"
@@ -1538,7 +1710,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               onChange={(e) =>
                 upd('characterLimit', Math.max(0, Number(e.target.value) || 0))
               }
-              title="Character Limit (0 = unlimited)"
+              title={t('components.input.charLimitTooltip')}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
             />
           </div>
@@ -1556,7 +1728,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 onChange={(e) => upd('horizontal', e.target.checked)}
                 className="accent-blue-500"
               />
-              Horizontal
+              {t('common.horizontal')}
             </label>
             <label className="flex items-center gap-1.5 text-[11px] text-zinc-300">
               <input
@@ -1565,29 +1737,39 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 onChange={(e) => upd('vertical', e.target.checked)}
                 className="accent-blue-500"
               />
-              Vertical
+              {t('common.vertical')}
             </label>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Movement Type</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.scroll.movementType')}
+            </span>
             <select
               value={component.movementType}
               onChange={(e) => upd('movementType', e.target.value)}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="Elastic">Elastic</option>
-              <option value="Clamped">Clamped</option>
-              <option value="Unrestricted">Unrestricted</option>
+              <option value="Elastic">
+                {t('components.scroll.movement.Elastic')}
+              </option>
+              <option value="Clamped">
+                {t('components.scroll.movement.Clamped')}
+              </option>
+              <option value="Unrestricted">
+                {t('components.scroll.movement.Unrestricted')}
+              </option>
             </select>
           </div>
           <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">Content Node</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.scroll.contentNode')}
+            </span>
             <select
               value={component.contentNodeId ?? ''}
               onChange={(e) => upd('contentNodeId', e.target.value || null)}
               className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="">None</option>
+              <option value="">{t('common.none')}</option>
               {nodeList.map((n) => (
                 <option key={n.id} value={n.id}>
                   {n.name}
@@ -1596,13 +1778,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             </select>
           </label>
           <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">Viewport Node</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.scroll.viewportNode')}
+            </span>
             <select
               value={component.viewportNodeId ?? ''}
               onChange={(e) => upd('viewportNodeId', e.target.value || null)}
               className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="">None</option>
+              <option value="">{t('common.none')}</option>
               {nodeList.map((n) => (
                 <option key={n.id} value={n.id}>
                   {n.name}
@@ -1616,7 +1800,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {/* RECTMASK2D */}
       {component.type === 'RectMask2D' && (
         <div className="text-[11px] text-zinc-400">
-          Clips child UI elements strictly to this RectTransform bounds.
+          {t('components.rectMask2D.desc')}
         </div>
       )}
 
@@ -1624,7 +1808,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {component.type === 'Mask' && (
         <div className="space-y-1.5">
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Show Mask Graphic</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.mask.showMaskGraphic')}
+            </span>
             <input
               type="checkbox"
               checked={component.showMaskGraphic}
@@ -1633,7 +1819,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             />
           </label>
           <p className="text-[10px] text-zinc-500">
-            Uses this node&apos;s Image graphic (and sprite alpha) as a stencil mask for child UI elements.
+            {t('components.mask.desc')}
           </p>
         </div>
       )}
@@ -1641,7 +1827,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {/* CANVASRENDERER */}
       {component.type === 'CanvasRenderer' && (
         <label className="flex items-center justify-between">
-          <span className="text-[11px] text-zinc-400">Cull Transparent Mesh</span>
+          <span className="text-[11px] text-zinc-400">
+            {t('components.canvasRenderer.cullTransparentMesh')}
+          </span>
           <input
             type="checkbox"
             checked={component.cullTransparentMesh}
@@ -1656,7 +1844,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
         <div className="space-y-2">
           <label className="block space-y-1">
             <div className="flex justify-between text-[11px] text-zinc-400">
-              <span>Alpha</span>
+              <span>{t('components.canvasGroup.alpha')}</span>
               <span className="font-mono">{component.alpha.toFixed(2)}</span>
             </div>
             <input
@@ -1670,7 +1858,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             />
           </label>
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Interactable</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.button.interactable')}
+            </span>
             <input
               type="checkbox"
               checked={component.interactable}
@@ -1679,7 +1869,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             />
           </label>
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Blocks Raycasts</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.canvasGroup.blocksRaycasts')}
+            </span>
             <input
               type="checkbox"
               checked={component.blocksRaycasts}
@@ -1700,7 +1892,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           />
 
           <label className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">Spacing</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.layout.spacing')}
+            </span>
             <input
               type="number"
               value={component.spacing}
@@ -1715,7 +1909,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           />
 
           <label className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400">Reverse Arrangement</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.layout.reverseArrangement')}
+            </span>
             <input
               type="checkbox"
               checked={component.reverseArrangement}
@@ -1726,7 +1922,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
 
           <div className="space-y-1.5 pt-1 border-t border-zinc-800/80">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="text-zinc-400">Control Child Size</span>
+              <span className="text-zinc-400">
+                {t('components.layout.controlChildSize')}
+              </span>
               <div className="flex items-center gap-3">
                 <label className="flex items-center gap-1 cursor-pointer">
                   <input
@@ -1750,7 +1948,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             </div>
 
             <div className="flex items-center justify-between text-[11px]">
-              <span className="text-zinc-400">Use Child Scale</span>
+              <span className="text-zinc-400">
+                {t('components.layout.useChildScale')}
+              </span>
               <div className="flex items-center gap-3">
                 <label className="flex items-center gap-1 cursor-pointer">
                   <input
@@ -1774,7 +1974,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             </div>
 
             <div className="flex items-center justify-between text-[11px]">
-              <span className="text-zinc-400">Child Force Expand</span>
+              <span className="text-zinc-400">
+                {t('components.layout.childForceExpand')}
+              </span>
               <div className="flex items-center gap-3">
                 <label className="flex items-center gap-1 cursor-pointer">
                   <input
@@ -1814,7 +2016,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Cell Width</span>
+              <span className="text-[10px] text-zinc-400">
+                {t('components.grid.cellWidth')}
+              </span>
               <input
                 type="number"
                 min={1}
@@ -1826,7 +2030,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               />
             </label>
             <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Cell Height</span>
+              <span className="text-[10px] text-zinc-400">
+                {t('components.grid.cellHeight')}
+              </span>
               <input
                 type="number"
                 min={1}
@@ -1838,7 +2044,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               />
             </label>
             <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Spacing X</span>
+              <span className="text-[10px] text-zinc-400">
+                {t('components.grid.spacingX')}
+              </span>
               <input
                 type="number"
                 value={component.spacing.x}
@@ -1847,7 +2055,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               />
             </label>
             <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Spacing Y</span>
+              <span className="text-[10px] text-zinc-400">
+                {t('components.grid.spacingY')}
+              </span>
               <input
                 type="number"
                 value={component.spacing.y}
@@ -1859,27 +2069,39 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Start Corner</span>
+              <span className="text-[10px] text-zinc-400">
+                {t('components.grid.startCorner')}
+              </span>
               <select
                 value={component.startCorner}
                 onChange={(e) => upd('startCorner', e.target.value)}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-1.5 py-1"
               >
-                <option value="UpperLeft">Upper Left</option>
-                <option value="UpperRight">Upper Right</option>
-                <option value="LowerLeft">Lower Left</option>
-                <option value="LowerRight">Lower Right</option>
+                <option value="UpperLeft">
+                  {t('components.layout.anchor.UpperLeft')}
+                </option>
+                <option value="UpperRight">
+                  {t('components.layout.anchor.UpperRight')}
+                </option>
+                <option value="LowerLeft">
+                  {t('components.layout.anchor.LowerLeft')}
+                </option>
+                <option value="LowerRight">
+                  {t('components.layout.anchor.LowerRight')}
+                </option>
               </select>
             </label>
             <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">Start Axis</span>
+              <span className="text-[10px] text-zinc-400">
+                {t('components.grid.startAxis')}
+              </span>
               <select
                 value={component.startAxis}
                 onChange={(e) => upd('startAxis', e.target.value)}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-1.5 py-1"
               >
-                <option value="Horizontal">Horizontal</option>
-                <option value="Vertical">Vertical</option>
+                <option value="Horizontal">{t('common.horizontal')}</option>
+                <option value="Vertical">{t('common.vertical')}</option>
               </select>
             </label>
           </div>
@@ -1890,21 +2112,31 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           />
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">Constraint</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.grid.constraint')}
+            </span>
             <select
               value={component.constraint}
               onChange={(e) => upd('constraint', e.target.value)}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="Flexible">Flexible</option>
-              <option value="FixedColumnCount">Fixed Column Count</option>
-              <option value="FixedRowCount">Fixed Row Count</option>
+              <option value="Flexible">
+                {t('components.grid.constraint.Flexible')}
+              </option>
+              <option value="FixedColumnCount">
+                {t('components.grid.constraint.FixedColumnCount')}
+              </option>
+              <option value="FixedRowCount">
+                {t('components.grid.constraint.FixedRowCount')}
+              </option>
             </select>
           </div>
 
           {component.constraint !== 'Flexible' && (
             <label className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-zinc-400">Constraint Count</span>
+              <span className="text-[11px] text-zinc-400">
+                {t('components.grid.constraintCount')}
+              </span>
               <input
                 type="number"
                 min={1}
@@ -1927,7 +2159,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
         <div className="space-y-2">
           <label className="flex items-center justify-between">
             <span className="text-[11px] text-zinc-300 font-medium">
-              Ignore Layout
+              {t('components.layoutElement.ignoreLayout')}
             </span>
             <input
               type="checkbox"
@@ -1940,45 +2172,47 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           {!component.ignoreLayout && (
             <div className="space-y-1.5 pt-1 border-t border-zinc-800/80">
               <OptionalLayoutNumberRow
-                label="Min Width"
+                label={t('components.layoutElement.minWidth')}
                 value={component.minWidth}
                 defaultActiveValue={80}
                 onChange={(v) => upd('minWidth', v)}
               />
               <OptionalLayoutNumberRow
-                label="Min Height"
+                label={t('components.layoutElement.minHeight')}
                 value={component.minHeight}
                 defaultActiveValue={80}
                 onChange={(v) => upd('minHeight', v)}
               />
               <OptionalLayoutNumberRow
-                label="Preferred Width"
+                label={t('components.layoutElement.preferredWidth')}
                 value={component.preferredWidth}
                 defaultActiveValue={160}
                 onChange={(v) => upd('preferredWidth', v)}
               />
               <OptionalLayoutNumberRow
-                label="Preferred Height"
+                label={t('components.layoutElement.preferredHeight')}
                 value={component.preferredHeight}
                 defaultActiveValue={120}
                 onChange={(v) => upd('preferredHeight', v)}
               />
               <OptionalLayoutNumberRow
-                label="Flexible Width"
+                label={t('components.layoutElement.flexibleWidth')}
                 value={component.flexibleWidth}
                 defaultActiveValue={1}
                 step={0.1}
                 onChange={(v) => upd('flexibleWidth', v)}
               />
               <OptionalLayoutNumberRow
-                label="Flexible Height"
+                label={t('components.layoutElement.flexibleHeight')}
                 value={component.flexibleHeight}
                 defaultActiveValue={1}
                 step={0.1}
                 onChange={(v) => upd('flexibleHeight', v)}
               />
               <label className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] text-zinc-400">Layout Priority</span>
+                <span className="text-[11px] text-zinc-400">
+                  {t('components.layoutElement.priority')}
+                </span>
                 <input
                   type="number"
                   value={component.layoutPriority}
@@ -2034,35 +2268,47 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           return (
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-zinc-400">Horizontal Fit</span>
+                <span className="text-[11px] text-zinc-400">
+                  {t('components.csf.horizontalFit')}
+                </span>
                 <select
                   data-testid="csf-horizontal-fit"
                   value={component.horizontalFit}
                   onChange={(e) => upd('horizontalFit', e.target.value)}
                   className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
                 >
-                  <option value="Unconstrained">Unconstrained</option>
-                  <option value="MinSize">Min Size</option>
-                  <option value="PreferredSize">Preferred Size</option>
+                  <option value="Unconstrained">
+                    {t('components.csf.mode.Unconstrained')}
+                  </option>
+                  <option value="MinSize">{t('components.csf.mode.MinSize')}</option>
+                  <option value="PreferredSize">
+                    {t('components.csf.mode.PreferredSize')}
+                  </option>
                 </select>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-zinc-400">Vertical Fit</span>
+                <span className="text-[11px] text-zinc-400">
+                  {t('components.csf.verticalFit')}
+                </span>
                 <select
                   data-testid="csf-vertical-fit"
                   value={component.verticalFit}
                   onChange={(e) => upd('verticalFit', e.target.value)}
                   className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
                 >
-                  <option value="Unconstrained">Unconstrained</option>
-                  <option value="MinSize">Min Size</option>
-                  <option value="PreferredSize">Preferred Size</option>
+                  <option value="Unconstrained">
+                    {t('components.csf.mode.Unconstrained')}
+                  </option>
+                  <option value="MinSize">{t('components.csf.mode.MinSize')}</option>
+                  <option value="PreferredSize">
+                    {t('components.csf.mode.PreferredSize')}
+                  </option>
                 </select>
               </div>
 
               {computed && (
                 <div className="flex items-center justify-between px-2 py-1 rounded bg-zinc-900/80 border border-zinc-800 text-[10px] text-zinc-400 font-mono">
-                  <span>Computed Size</span>
+                  <span>{t('components.csf.computedSize')}</span>
                   <span className="text-zinc-200">
                     {Math.round(computed.width)} × {Math.round(computed.height)}
                   </span>
@@ -2071,9 +2317,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
 
               {parentControlsConflict && (
                 <div className="px-2 py-1.5 rounded bg-amber-950/40 border border-amber-500/35 text-[10px] text-amber-200 leading-snug">
-                  Parent <strong>{parentLayoutComp?.type}</strong> already
-                  controls size on this axis (Unity recommends removing
-                  ContentSizeFitter on layout-controlled children).
+                  {t('components.csf.parentConflictPrefix')}{' '}
+                  <strong>{parentLayoutComp?.type}</strong>{' '}
+                  {t('components.csf.parentConflictSuffix')}
                 </div>
               )}
 
@@ -2081,9 +2327,10 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 (component.horizontalFit !== 'Unconstrained' ||
                   component.verticalFit !== 'Unconstrained') && (
                   <div className="px-2 py-1.5 rounded bg-zinc-900/90 border border-zinc-700/70 text-[10px] text-zinc-400 leading-snug">
-                    Requires a content source on this GameObject (
+                    {t('components.csf.missingSourcePrefix')}
                     <code>TMP_Text</code>, <code>Image</code>,{' '}
-                    <code>RawImage</code>, a <code>LayoutGroup</code>, or{' '}
+                    <code>RawImage</code>, <code>LayoutGroup</code>{' '}
+                    {t('components.csf.missingSourceOr')}{' '}
                     <code>LayoutElement</code>).
                   </div>
                 )}
@@ -2095,21 +2342,33 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {component.type === 'AspectRatioFitter' && (
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">Aspect Mode</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.arf.aspectMode')}
+            </span>
             <select
               value={component.aspectMode}
               onChange={(e) => upd('aspectMode', e.target.value)}
               className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
             >
-              <option value="None">None</option>
-              <option value="WidthControlsHeight">Width Controls Height</option>
-              <option value="HeightControlsWidth">Height Controls Width</option>
-              <option value="FitInParent">Fit In Parent</option>
-              <option value="EnvelopeParent">Envelope Parent</option>
+              <option value="None">{t('components.arf.mode.None')}</option>
+              <option value="WidthControlsHeight">
+                {t('components.arf.mode.WidthControlsHeight')}
+              </option>
+              <option value="HeightControlsWidth">
+                {t('components.arf.mode.HeightControlsWidth')}
+              </option>
+              <option value="FitInParent">
+                {t('components.arf.mode.FitInParent')}
+              </option>
+              <option value="EnvelopeParent">
+                {t('components.arf.mode.EnvelopeParent')}
+              </option>
             </select>
           </div>
           <label className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">Aspect Ratio</span>
+            <span className="text-[11px] text-zinc-400">
+              {t('components.arf.aspectRatio')}
+            </span>
             <input
               type="number"
               min={0.05}

@@ -32,81 +32,83 @@ import {
   Unlink,
   Upload,
 } from 'lucide-react';
+import { type TranslationKey, useI18n } from '../../i18n';
 
 const ADDABLE_COMPONENTS: {
   type: UIComponentType;
-  category: string;
-  desc: string;
+  categoryKey: TranslationKey;
+  descKey: TranslationKey;
   advancedOnly?: boolean;
 }[] = [
-  { type: 'Image', category: 'Visuals', desc: 'Sprite, 9-Sliced, Tiled, or Filled' },
-  { type: 'RawImage', category: 'Visuals', desc: 'Raw Texture2D with UV Rect crop/tiling' },
-  { type: 'TMP_Text', category: 'Visuals', desc: 'TextMeshPro text label' },
+  { type: 'Image', categoryKey: 'inspector.compCategory.visuals', descKey: 'inspector.compDesc.Image' },
+  { type: 'RawImage', categoryKey: 'inspector.compCategory.visuals', descKey: 'inspector.compDesc.RawImage' },
+  { type: 'TMP_Text', categoryKey: 'inspector.compCategory.visuals', descKey: 'inspector.compDesc.TMP_Text' },
   {
     type: 'CanvasRenderer',
-    category: 'Visuals',
-    desc: 'Renders UI Graphic meshes & Cull Transparent Mesh',
+    categoryKey: 'inspector.compCategory.visuals',
+    descKey: 'inspector.compDesc.CanvasRenderer',
   },
-  { type: 'Button', category: 'Interactive', desc: 'Clickable button with Screen Transition' },
-  { type: 'Toggle', category: 'Interactive', desc: 'On/Off checkbox or switch' },
-  { type: 'ToggleGroup', category: 'Interactive', desc: 'Radio group for mutually exclusive Toggles' },
-  { type: 'Slider', category: 'Interactive', desc: 'Draggable numeric slider' },
-  { type: 'TMP_InputField', category: 'Interactive', desc: 'Editable text input' },
-  { type: 'TMP_Dropdown', category: 'Interactive', desc: 'Selectable dropdown menu (TextMeshPro)' },
-  { type: 'ScrollRect', category: 'Interactive', desc: 'Scrollable viewport' },
-  { type: 'RectMask2D', category: 'Masking & Groups', desc: 'Fast rectangular clip mask' },
-  { type: 'Mask', category: 'Masking & Groups', desc: 'Graphic stencil mask' },
-  { type: 'CanvasGroup', category: 'Masking & Groups', desc: 'Group alpha & raycast control' },
+  { type: 'Button', categoryKey: 'inspector.compCategory.interactive', descKey: 'inspector.compDesc.Button' },
+  { type: 'Toggle', categoryKey: 'inspector.compCategory.interactive', descKey: 'inspector.compDesc.Toggle' },
+  { type: 'ToggleGroup', categoryKey: 'inspector.compCategory.interactive', descKey: 'inspector.compDesc.ToggleGroup' },
+  { type: 'Slider', categoryKey: 'inspector.compCategory.interactive', descKey: 'inspector.compDesc.Slider' },
+  { type: 'TMP_InputField', categoryKey: 'inspector.compCategory.interactive', descKey: 'inspector.compDesc.TMP_InputField' },
+  { type: 'TMP_Dropdown', categoryKey: 'inspector.compCategory.interactive', descKey: 'inspector.compDesc.TMP_Dropdown' },
+  { type: 'ScrollRect', categoryKey: 'inspector.compCategory.interactive', descKey: 'inspector.compDesc.ScrollRect' },
+  { type: 'RectMask2D', categoryKey: 'inspector.compCategory.masking', descKey: 'inspector.compDesc.RectMask2D' },
+  { type: 'Mask', categoryKey: 'inspector.compCategory.masking', descKey: 'inspector.compDesc.Mask' },
+  { type: 'CanvasGroup', categoryKey: 'inspector.compCategory.masking', descKey: 'inspector.compDesc.CanvasGroup' },
   {
     type: 'Canvas',
-    category: 'Sorting & Canvas',
-    desc: 'Nested sub-Canvas with Override Sorting & Sort Order',
+    categoryKey: 'inspector.compCategory.sorting',
+    descKey: 'inspector.compDesc.Canvas',
     advancedOnly: true,
   },
   {
     type: 'GraphicRaycaster',
-    category: 'Sorting & Canvas',
-    desc: 'Raycaster required for pointer clicks on an override Canvas',
+    categoryKey: 'inspector.compCategory.sorting',
+    descKey: 'inspector.compDesc.GraphicRaycaster',
     advancedOnly: true,
   },
   {
     type: 'HorizontalLayoutGroup',
-    category: 'Unity Layout',
-    desc: 'Arrange child elements side by side horizontally',
+    categoryKey: 'inspector.compCategory.layout',
+    descKey: 'inspector.compDesc.HorizontalLayoutGroup',
     advancedOnly: true,
   },
   {
     type: 'VerticalLayoutGroup',
-    category: 'Unity Layout',
-    desc: 'Stack child elements vertically top-to-bottom',
+    categoryKey: 'inspector.compCategory.layout',
+    descKey: 'inspector.compDesc.VerticalLayoutGroup',
     advancedOnly: true,
   },
   {
     type: 'GridLayoutGroup',
-    category: 'Unity Layout',
-    desc: 'Place child elements in uniform grid cells',
+    categoryKey: 'inspector.compCategory.layout',
+    descKey: 'inspector.compDesc.GridLayoutGroup',
     advancedOnly: true,
   },
   {
     type: 'LayoutElement',
-    category: 'Unity Layout',
-    desc: 'Override min/preferred/flexible size or ignore layout',
+    categoryKey: 'inspector.compCategory.layout',
+    descKey: 'inspector.compDesc.LayoutElement',
     advancedOnly: true,
   },
   {
     type: 'ContentSizeFitter',
-    category: 'Unity Layout',
-    desc: 'Resize RectTransform to fit its content size (TMP_Text, Image, LayoutGroup)',
+    categoryKey: 'inspector.compCategory.layout',
+    descKey: 'inspector.compDesc.ContentSizeFitter',
   },
   {
     type: 'AspectRatioFitter',
-    category: 'Unity Layout',
-    desc: 'Enforce fixed aspect ratio or fit/envelope parent',
+    categoryKey: 'inspector.compCategory.layout',
+    descKey: 'inspector.compDesc.AspectRatioFitter',
     advancedOnly: true,
   },
 ];
 
 export const RightInspector: React.FC = () => {
+  const { t } = useI18n();
   const project = useStudioStore((s) => s.project);
   const advancedMode = useStudioStore((s) => s.advancedMode);
   const rightPanelWidth = useStudioStore((s) => s.rightPanelWidth);
@@ -221,7 +223,7 @@ export const RightInspector: React.FC = () => {
         style={{ width: `${rightPanelWidth}px` }}
         className="bg-[#1c1d23] p-4 text-xs text-zinc-500 shrink-0"
       >
-        Select a GameObject to inspect its RectTransform and Unity Components.
+        {t('inspector.emptySelection')}
       </aside>
     );
   }
@@ -236,7 +238,7 @@ export const RightInspector: React.FC = () => {
       !attachedTypes.has(item.type) &&
       !(hasAnyLayoutGroup && isLayoutGroupComponent(item.type)) &&
       (item.type.toLowerCase().includes(compSearch.toLowerCase()) ||
-        item.desc.toLowerCase().includes(compSearch.toLowerCase()))
+        t(item.descKey).toLowerCase().includes(compSearch.toLowerCase()))
   );
 
   const visibleComponents = selectedNode.components.filter(
@@ -268,7 +270,7 @@ export const RightInspector: React.FC = () => {
             onChange={(e) =>
               updateNodeMeta(selectedId, { active: e.target.checked })
             }
-            title="GameObject Active (m_IsActive)"
+            title={t('inspector.activeTooltip')}
             className="accent-blue-500"
           />
           <input
@@ -282,7 +284,7 @@ export const RightInspector: React.FC = () => {
           {!ownership && selectedId !== editableRootId && (
             <button
               onClick={() => groupNodeAsPrefab(selectedId)}
-              title="Group as Reusable Template"
+              title={t('hierarchy.groupNodeAsTemplateTooltip')}
               className="p-1.5 rounded bg-purple-600/20 hover:bg-purple-600/35 text-purple-300 cursor-pointer"
             >
               <Package className="w-3.5 h-3.5" />
@@ -296,11 +298,13 @@ export const RightInspector: React.FC = () => {
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-purple-200 font-medium truncate">
                 <Box className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                Template: {ownerPrefab.name}
+                {t('inspector.templateHeader', { name: ownerPrefab.name })}
               </span>
               {overridesCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded bg-purple-600/40 text-purple-100 text-[10px] font-semibold">
-                  {overridesCount} override{overridesCount > 1 ? 's' : ''}
+                  {overridesCount === 1
+                    ? t('inspector.overridesSingular', { count: overridesCount })
+                    : t('inspector.overridesPlural', { count: overridesCount })}
                 </span>
               )}
             </div>
@@ -309,7 +313,7 @@ export const RightInspector: React.FC = () => {
                 onClick={() => openPrefabForEditing(ownerPrefab.id)}
                 className="flex items-center gap-1 px-2 py-0.5 rounded bg-purple-600/30 hover:bg-purple-600/50 text-purple-100 cursor-pointer"
               >
-                <Pencil className="w-3 h-3" /> Edit Source
+                <Pencil className="w-3 h-3" /> {t('inspector.editSource')}
               </button>
               {overridesCount > 0 && (
                 <>
@@ -319,7 +323,7 @@ export const RightInspector: React.FC = () => {
                     }
                     className="flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
                   >
-                    <Upload className="w-3 h-3" /> Apply
+                    <Upload className="w-3 h-3" /> {t('common.apply')}
                   </button>
                   <button
                     onClick={() =>
@@ -327,7 +331,7 @@ export const RightInspector: React.FC = () => {
                     }
                     className="flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
                   >
-                    <RotateCcw className="w-3 h-3" /> Revert
+                    <RotateCcw className="w-3 h-3" /> {t('common.revert')}
                   </button>
                 </>
               )}
@@ -335,7 +339,7 @@ export const RightInspector: React.FC = () => {
                 onClick={() => unpackPrefabInstance(ownership.instanceRootId)}
                 className="flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
               >
-                <Unlink className="w-3 h-3" /> Unpack
+                <Unlink className="w-3 h-3" /> {t('inspector.unpack')}
               </button>
             </div>
           </div>
@@ -367,12 +371,14 @@ export const RightInspector: React.FC = () => {
                   <GitBranch className="w-3.5 h-3.5 shrink-0" />
                 )}
                 {activeScreen.unityPrefabLink.mode === 'direct'
-                  ? 'Unity Prefab Direto'
-                  : 'Unity Prefab Variant'}
+                  ? t('inspector.unityDirectTitle')
+                  : t('inspector.unityVariantTitle')}
               </span>
               <span className="text-[9px] font-mono text-zinc-400">
-                {Object.keys(activeScreen.unityPrefabLink.originalNodeMap).length}{' '}
-                orig objs
+                {t('inspector.origObjsCount', {
+                  count: Object.keys(activeScreen.unityPrefabLink.originalNodeMap)
+                    .length,
+                })}
               </span>
             </div>
             <div className="font-mono text-[10px] text-zinc-300 space-y-0.5 break-all bg-black/25 p-1.5 rounded border border-zinc-800">
@@ -386,8 +392,8 @@ export const RightInspector: React.FC = () => {
             </div>
             <p className="text-[10px] text-zinc-300/90 leading-snug">
               {activeScreen.unityPrefabLink.mode === 'direct'
-                ? 'Exportar esta feature alterará diretamente o prefab original na Unity, mantendo a GUID.'
-                : 'Exportar esta feature gerará um Prefab Variant na pasta da Feature herdando da GUID original (sem alterar o original).'}
+                ? t('inspector.unityDirectDesc')
+                : t('inspector.unityVariantDesc')}
             </p>
             <div className="flex items-center gap-1.5 flex-wrap">
               {activeScreen.unityPrefabLink.mode === 'direct' ? (
@@ -398,7 +404,7 @@ export const RightInspector: React.FC = () => {
                   }
                   className="flex items-center gap-1 px-2 py-1 rounded bg-cyan-700/40 hover:bg-cyan-600/50 text-cyan-100 text-[10px] font-medium cursor-pointer"
                 >
-                  <GitBranch className="w-3 h-3" /> Mudar para Variant
+                  <GitBranch className="w-3 h-3" /> {t('inspector.switchToVariant')}
                 </button>
               ) : (
                 <button
@@ -406,7 +412,14 @@ export const RightInspector: React.FC = () => {
                   onClick={() => {
                     if (
                       window.confirm(
-                        `ATENÇÃO: Mudar "${activeScreen.name}" para Prefab Direto fará com que exportar esta feature MODIFIQUE diretamente o prefab original "${activeScreen.unityPrefabLink?.unityAssetPath ?? activeScreen.unityPrefabLink?.sourcePrefabName}" (GUID: ${activeScreen.unityPrefabLink?.unityPrefabGuid}) na Unity.\n\nDeseja continuar?`
+                        t('inspector.switchToDirectConfirm', {
+                          screenName: activeScreen.name,
+                          asset:
+                            activeScreen.unityPrefabLink?.unityAssetPath ??
+                            activeScreen.unityPrefabLink?.sourcePrefabName ??
+                            '',
+                          guid: activeScreen.unityPrefabLink?.unityPrefabGuid ?? '',
+                        })
                       )
                     ) {
                       setScreenUnityPrefabLinkMode(activeScreen.id, 'direct');
@@ -414,7 +427,7 @@ export const RightInspector: React.FC = () => {
                   }}
                   className="flex items-center gap-1 px-2 py-1 rounded bg-red-700/40 hover:bg-red-600/50 text-red-100 text-[10px] font-medium cursor-pointer"
                 >
-                  <AlertTriangle className="w-3 h-3" /> Mudar para Direto
+                  <AlertTriangle className="w-3 h-3" /> {t('inspector.switchToDirect')}
                 </button>
               )}
               <button
@@ -422,7 +435,9 @@ export const RightInspector: React.FC = () => {
                 onClick={() => {
                   if (
                     window.confirm(
-                      `Desvincular "${activeScreen.name}" do prefab da Unity? Ela se tornará uma tela independente e não afetará mais o prefab original.`
+                      t('inspector.unlinkConfirm', {
+                        screenName: activeScreen.name,
+                      })
                     )
                   ) {
                     unlinkScreenFromUnityPrefab(activeScreen.id);
@@ -430,7 +445,7 @@ export const RightInspector: React.FC = () => {
                 }}
                 className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[10px] cursor-pointer"
               >
-                <Unlink className="w-3 h-3" /> Desvincular
+                <Unlink className="w-3 h-3" /> {t('inspector.unlink')}
               </button>
             </div>
           </div>
@@ -451,7 +466,7 @@ export const RightInspector: React.FC = () => {
                   <ChevronRight className="w-3.5 h-3.5" />
                 )}
                 <Sliders className="w-3 h-3" />
-                Canvas &amp; CanvasScaler
+                {t('topBar.canvasAndScaler')}
               </span>
               <span className="text-[10px] font-mono text-indigo-300/80">
                 {project.canvasConfig.referenceResolution.x}×
@@ -473,10 +488,12 @@ export const RightInspector: React.FC = () => {
         {isPopupRoot && activeScreen && activePopupOptions && (
           <div className="border-b border-zinc-800 p-3 bg-amber-950/20 space-y-2 text-xs">
             <div className="text-[11px] font-semibold uppercase text-amber-300">
-              Popup Overlay Settings
+              {t('inspector.popupOverlaySettings')}
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-[11px] text-zinc-400">Backdrop Dim</span>
+              <span className="text-[11px] text-zinc-400">
+                {t('inspector.backdropDim')}
+              </span>
               <div className="flex items-center gap-1.5">
                 <input
                   type="color"
@@ -511,7 +528,7 @@ export const RightInspector: React.FC = () => {
             </div>
             <label className="flex items-center justify-between">
               <span className="text-[11px] text-zinc-400">
-                Close on Backdrop Tap
+                {t('inspector.closeOnBackdropTap')}
               </span>
               <input
                 type="checkbox"
@@ -554,13 +571,17 @@ export const RightInspector: React.FC = () => {
           <div className="border-b border-zinc-800 p-3 bg-emerald-950/15 space-y-1.5 text-[11px]">
             <div className="flex items-center gap-1.5 text-emerald-300 font-semibold">
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              Preserved Unity Data (Lossless Round-Trip)
+              {t('inspector.preservedDataTitle')}
             </div>
             {(preservedData.tag || preservedData.layer !== undefined) && (
               <div className="text-[10px] text-zinc-400 font-mono">
-                {preservedData.tag ? `Tag: ${preservedData.tag}` : ''}
+                {preservedData.tag
+                  ? t('inspector.preservedTag', { tag: preservedData.tag })
+                  : ''}
                 {preservedData.tag && preservedData.layer !== undefined ? ' · ' : ''}
-                {preservedData.layer !== undefined ? `Layer: ${preservedData.layer}` : ''}
+                {preservedData.layer !== undefined
+                  ? t('inspector.preservedLayer', { layer: preservedData.layer })
+                  : ''}
               </div>
             )}
             {preservedCustomCount > 0 && (
@@ -578,8 +599,13 @@ export const RightInspector: React.FC = () => {
             )}
             {preservedEventCount > 0 && (
               <div className="text-[10px] text-emerald-300/80">
-                {preservedEventCount} persistent UnityEvent binding
-                {preservedEventCount > 1 ? 's' : ''} preserved
+                {preservedEventCount === 1
+                  ? t('inspector.preservedEventsSingular', {
+                      count: preservedEventCount,
+                    })
+                  : t('inspector.preservedEventsPlural', {
+                      count: preservedEventCount,
+                    })}
               </div>
             )}
           </div>
@@ -593,7 +619,7 @@ export const RightInspector: React.FC = () => {
               className="w-full py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-semibold text-zinc-100 flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 text-blue-400" />
-              Add Component
+              {t('inspector.addComponent')}
             </button>
 
             {addCompOpen && (
@@ -601,7 +627,7 @@ export const RightInspector: React.FC = () => {
                 <input
                   type="text"
                   autoFocus
-                  placeholder="Search Unity UI component..."
+                  placeholder={t('inspector.searchComponentPlaceholder')}
                   value={compSearch}
                   onChange={(e) => setCompSearch(e.target.value)}
                   className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
@@ -622,19 +648,19 @@ export const RightInspector: React.FC = () => {
                           {item.type}
                         </span>
                         <span className="text-[9px] text-zinc-500">
-                          {item.category}
+                          {t(item.categoryKey)}
                         </span>
                       </div>
                       <span className="text-[10px] text-zinc-400">
-                        {item.desc}
+                        {t(item.descKey)}
                       </span>
                     </button>
                   ))}
                   {filteredAddables.length === 0 && (
                     <div className="text-[11px] text-zinc-500 p-2 text-center">
                       {advancedMode
-                        ? 'No matching components.'
-                        : 'No matching components. Enable Advanced Mode in the top bar for Canvas & Unity Layouts.'}
+                        ? t('inspector.noMatchingComponents')
+                        : t('inspector.noMatchingComponentsAdvancedHint')}
                     </div>
                   )}
                 </div>

@@ -14,7 +14,16 @@ import {
 import {
   createBridgeServer,
   detectLocalUnityProject,
+  loadWorkspaceConfig,
+  saveWorkspaceLocale,
 } from '@unity-ui-studio/bridge-server';
+import {
+  LOCALE_METADATA,
+  normalizeLocale,
+  SUPPORTED_LOCALES,
+  type SupportedLocale,
+} from '@unity-ui-studio/schema';
+import { tDesktop } from './i18n.js';
 
 const desktopRoot = app.getAppPath();
 const studioRoot = path.resolve(desktopRoot, '..', '..');
@@ -50,6 +59,7 @@ let mainWindow: BrowserWindow | null = null;
 let ownedServer: http.Server | null = null;
 let getActiveProjectsRoot: () => string | null = () => null;
 let activeUrl = `http://localhost:${BRIDGE_PORT}`;
+let currentLocale: SupportedLocale = 'en';
 
 // Prevent duplicate desktop windows when a user double-clicks the launcher again
 const gotLock = app.requestSingleInstanceLock();
@@ -123,7 +133,22 @@ async function ensureBackendRunning(): Promise<string> {
   return `http://localhost:${BRIDGE_PORT}`;
 }
 
-function buildAppMenu() {
+function applyDesktopLocale(
+  nextLocale: SupportedLocale,
+  notifyRenderer = false
+) {
+  currentLocale = normalizeLocale(nextLocale);
+  buildAppMenu(currentLocale);
+  void saveWorkspaceLocale(currentLocale).catch(() => undefined);
+  if (notifyRenderer && mainWindow && !mainWindow.isDestroyed()) {
+    void mainWindow.webContents.executeJavaScript(
+      `window.__uistudioI18n?.setLocale(${JSON.stringify(currentLocale)})`
+    );
+  }
+}
+
+function buildAppMenu(locale: SupportedLocale = currentLocale) {
+  const t = (key: Parameters<typeof tDesktop>[1]) => tDesktop(locale, key);
   const isMac = process.platform === 'darwin';
   const template: Electron.MenuItemConstructorOptions[] = [
     ...(isMac
@@ -131,28 +156,28 @@ function buildAppMenu() {
           {
             label: app.name,
             submenu: [
-              { role: 'about' as const },
+              { role: 'about' as const, label: t('menu.about') },
               { type: 'separator' as const },
-              { role: 'hide' as const },
-              { role: 'hideOthers' as const },
-              { role: 'unhide' as const },
+              { role: 'hide' as const, label: t('menu.hide') },
+              { role: 'hideOthers' as const, label: t('menu.hideOthers') },
+              { role: 'unhide' as const, label: t('menu.unhide') },
               { type: 'separator' as const },
-              { role: 'quit' as const },
+              { role: 'quit' as const, label: t('menu.quit') },
             ],
           },
         ]
       : []),
     {
-      label: 'File',
+      label: t('menu.file'),
       submenu: [
         {
-          label: 'Open in Browser',
+          label: t('menu.openInBrowser'),
           click: () => {
             void shell.openExternal(activeUrl);
           },
         },
         {
-          label: 'Open Features Root Folder',
+          label: t('menu.openFeaturesRoot'),
           click: () => {
             const currentRoot = getActiveProjectsRoot();
             if (currentRoot && fs.existsSync(currentRoot)) {
@@ -160,22 +185,26 @@ function buildAppMenu() {
             } else {
               void dialog.showMessageBox({
                 type: 'info',
-                title: 'Features Root Folder Not Configured',
-                message:
-                  'No features root folder has been configured yet. Choose a folder inside Unity UI Studio first.',
+                title: tDesktop(currentLocale, 'dialog.rootNotConfiguredTitle'),
+                message: tDesktop(
+                  currentLocale,
+                  'dialog.rootNotConfiguredMessage'
+                ),
               });
             }
           },
         },
         { type: 'separator' },
-        isMac ? { role: 'close' } : { role: 'quit' },
+        isMac
+          ? { role: 'close', label: t('menu.close') }
+          : { role: 'quit', label: t('menu.quit') },
       ],
     },
     {
-      label: 'Edit',
+      label: t('menu.edit'),
       submenu: [
         {
-          label: 'Undo',
+          label: t('menu.undo'),
           accelerator: 'CmdOrCtrl+Z',
           click: () => {
             if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -185,7 +214,7 @@ function buildAppMenu() {
           },
         },
         {
-          label: 'Redo',
+          label: t('menu.redo'),
           accelerator: isMac ? 'Cmd+Shift+Z' : 'Ctrl+Y',
           click: () => {
             if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -195,29 +224,42 @@ function buildAppMenu() {
           },
         },
         { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        { role: 'selectAll' },
+        { role: 'cut', label: t('menu.cut') },
+        { role: 'copy', label: t('menu.copy') },
+        { role: 'paste', label: t('menu.paste') },
+        { role: 'selectAll', label: t('menu.selectAll') },
       ],
     },
     {
-      label: 'View',
+      label: t('menu.view'),
       submenu: [
-        { role: 'reload' },
-        { role: 'forceReload' },
-        { role: 'toggleDevTools' },
+        { role: 'reload', label: t('menu.reload') },
+        { role: 'forceReload', label: t('menu.forceReload') },
+        { role: 'toggleDevTools', label: t('menu.toggleDevTools') },
         { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
+        { role: 'resetZoom', label: t('menu.resetZoom') },
+        { role: 'zoomIn', label: t('menu.zoomIn') },
+        { role: 'zoomOut', label: t('menu.zoomOut') },
         { type: 'separator' },
-        { role: 'togglefullscreen' },
+        { role: 'togglefullscreen', label: t('menu.toggleFullscreen') },
+        { type: 'separator' },
+        {
+          label: t('menu.language'),
+          submenu: SUPPORTED_LOCALES.map((code) => ({
+            label: LOCALE_METADATA[code].nativeName,
+            type: 'radio' as const,
+            checked: locale === code,
+            click: () => applyDesktopLocale(code, true),
+          })),
+        },
       ],
     },
     {
-      label: 'Window',
-      submenu: [{ role: 'minimize' }, { role: 'close' }],
+      label: t('menu.window'),
+      submenu: [
+        { role: 'minimize', label: t('menu.minimize') },
+        { role: 'close', label: t('menu.close') },
+      ],
     },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -271,7 +313,7 @@ ipcMain.handle(
   ): Promise<string | null> => {
     const win = mainWindow ?? BrowserWindow.getFocusedWindow() ?? undefined;
     const opts: Electron.OpenDialogOptions = {
-      title: title || 'Select Folder',
+      title: title || tDesktop(currentLocale, 'dialog.selectFolder'),
       properties: ['openDirectory', 'createDirectory'],
     };
     if (defaultPath && fs.existsSync(defaultPath)) {
@@ -285,14 +327,20 @@ ipcMain.handle(
   }
 );
 
+ipcMain.handle('uistudio:set-locale', async (_event, nextLocale: string) => {
+  applyDesktopLocale(normalizeLocale(nextLocale), false);
+});
+
 app.whenReady().then(async () => {
   app.setName('Unity UI Studio');
-  buildAppMenu();
+  const savedConfig = loadWorkspaceConfig();
+  currentLocale = savedConfig.locale ?? normalizeLocale(app.getLocale());
+  buildAppMenu(currentLocale);
 
   if (!fs.existsSync(path.join(webDistDir, 'index.html'))) {
     dialog.showErrorBox(
-      'Unity UI Studio — Build Required',
-      `The Web Editor bundle was not found at:\n${webDistDir}\n\nRun "npm run build" in the Unity UI Studio repository or double-click "Unity UI Studio.cmd" to build automatically.`
+      tDesktop(currentLocale, 'dialog.buildRequiredTitle'),
+      tDesktop(currentLocale, 'dialog.buildRequiredMessage', { webDistDir })
     );
     app.quit();
     return;
@@ -303,10 +351,11 @@ app.whenReady().then(async () => {
     createMainWindow(activeUrl);
   } catch (err) {
     dialog.showErrorBox(
-      'Unity UI Studio — Failed to Start',
-      `Could not start the embedded Bridge Server on port ${BRIDGE_PORT}.\n\n${
-        err instanceof Error ? err.message : String(err)
-      }`
+      tDesktop(currentLocale, 'dialog.failedStartTitle'),
+      tDesktop(currentLocale, 'dialog.failedStartMessage', {
+        port: BRIDGE_PORT,
+        error: err instanceof Error ? err.message : String(err),
+      })
     );
     app.quit();
   }

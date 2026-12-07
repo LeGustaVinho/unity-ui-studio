@@ -25,6 +25,7 @@ import {
   SquareStack,
   XCircle,
 } from 'lucide-react';
+import { useI18n } from '../../i18n';
 
 export interface ScreenFlowNodeData extends Record<string, unknown> {
   screen: ScreenDocument;
@@ -34,6 +35,7 @@ export interface ScreenFlowNodeData extends Record<string, unknown> {
 }
 
 export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
+  const { t } = useI18n();
   const { screen, featureName, featureColor, transitions } =
     data as ScreenFlowNodeData;
 
@@ -165,24 +167,34 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
                   : 'bg-amber-500/25 text-amber-300 border border-amber-500/40'
               }`}
             >
-              {screen.kind === 'screen' ? '100%' : 'Popup'}
+              {screen.kind === 'screen' ? '100%' : t('common.popup')}
             </span>
             {screen.unityPrefabLink?.mode === 'direct' && (
               <span
-                title={`Prefab Direto Unity: ${screen.unityPrefabLink.unityAssetPath ?? screen.unityPrefabLink.sourcePrefabName} (GUID: ${screen.unityPrefabLink.unityPrefabGuid})`}
+                title={t('flow.node.directTooltip', {
+                  asset:
+                    screen.unityPrefabLink.unityAssetPath ??
+                    screen.unityPrefabLink.sourcePrefabName,
+                  guid: screen.unityPrefabLink.unityPrefabGuid,
+                })}
                 className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[8px] font-bold uppercase bg-red-500/25 text-red-200 border border-red-500/50 shrink-0"
               >
                 <AlertTriangle className="w-2.5 h-2.5" />
-                Direct
+                {t('common.direct')}
               </span>
             )}
             {screen.unityPrefabLink?.mode === 'variant' && (
               <span
-                title={`Prefab Variant Unity: ${screen.unityPrefabLink.unityAssetPath ?? screen.unityPrefabLink.sourcePrefabName} (GUID: ${screen.unityPrefabLink.unityPrefabGuid})`}
+                title={t('flow.node.variantTooltip', {
+                  asset:
+                    screen.unityPrefabLink.unityAssetPath ??
+                    screen.unityPrefabLink.sourcePrefabName,
+                  guid: screen.unityPrefabLink.unityPrefabGuid,
+                })}
                 className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[8px] font-bold uppercase bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 shrink-0"
               >
                 <GitBranch className="w-2.5 h-2.5" />
-                Variant
+                {t('common.variant')}
               </span>
             )}
           </div>
@@ -197,7 +209,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
         </div>
         <button
           onClick={openInDesign}
-          title="Edit in Design Mode"
+          title={t('flow.node.editDesignTooltip')}
           className="p-1.5 rounded bg-zinc-800 hover:bg-blue-600 text-zinc-300 hover:text-white cursor-pointer shrink-0"
         >
           <Pencil className="w-3 h-3" />
@@ -217,7 +229,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
               : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          Default
+          {t('common.default')}
         </button>
         {alternatives.map((alt) => {
           const isSel = effectiveAltId === alt.id;
@@ -246,11 +258,14 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
         <button
           onClick={() => {
             const name = window.prompt(
-              `Add Alternative / State for ${screen.name}:`,
-              'Empty State'
+              t('flow.node.addAltPrompt', { name: screen.name }),
+              t('sidebar.addAlternativeDefault')
             );
             if (!name) return;
-            const isState = /state|empty|load|error|disabled/i.test(name);
+            const isState =
+              /state|estado|empty|vazio|vacío|vacio|load|carreg|carg|error|erro|disabled|desativ|deshab/i.test(
+                name
+              );
             const id = addScreenAlternative(
               screen.id,
               name,
@@ -259,10 +274,10 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
             );
             if (id) setPreviewAltId(id);
           }}
-          title="Create Alternative / State"
+          title={t('flow.node.addAltTooltip')}
           className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[9px] flex items-center gap-0.5 cursor-pointer"
         >
-          <Plus className="w-2.5 h-2.5" /> Alt
+          <Plus className="w-2.5 h-2.5" /> {t('flow.node.altShort')}
         </button>
       </div>
 
@@ -304,18 +319,23 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
       {/* Button Output Handles (Drag from any button to wire transitions!) */}
       <div className="px-2.5 py-2 border-t border-zinc-800 space-y-1 bg-[#191b22] rounded-b-xl">
         <div className="text-[10px] uppercase font-semibold text-zinc-500 px-1">
-          Buttons (Drag to Connect)
+          {t('flow.node.buttonsHeader')}
         </div>
         {buttonNodes.length === 0 ? (
           <div className="text-[10px] text-zinc-500 px-1 py-0.5">
-            No buttons on this {screen.kind}
+            {t('flow.node.noButtons', {
+              kind:
+                screen.kind === 'popup'
+                  ? t('common.popup')
+                  : t('common.screen'),
+            })}
           </div>
         ) : (
           buttonNodes.map((btn) => {
             const tr = transitions.find(
-              (t) =>
-                t.sourceScreenId === screen.id &&
-                t.sourceButtonNodeId === btn.id
+              (trItem) =>
+                trItem.sourceScreenId === screen.id &&
+                trItem.sourceButtonNodeId === btn.id
             );
             return (
               <div
@@ -327,11 +347,11 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
                 </span>
                 {tr?.action === 'closePopup' ? (
                   <span className="flex items-center gap-0.5 text-[9px] text-amber-300 font-semibold">
-                    <XCircle className="w-3 h-3" /> Close
+                    <XCircle className="w-3 h-3" /> {t('common.close')}
                   </span>
                 ) : tr?.action === 'goBack' ? (
                   <span className="flex items-center gap-0.5 text-[9px] text-zinc-300 font-semibold">
-                    <CornerDownLeft className="w-3 h-3" /> Back
+                    <CornerDownLeft className="w-3 h-3" /> {t('common.back')}
                   </span>
                 ) : null}
 

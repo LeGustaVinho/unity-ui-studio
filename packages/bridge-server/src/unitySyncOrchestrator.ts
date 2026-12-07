@@ -3,7 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createId,
+  DEFAULT_LOCALE,
+  normalizeLocale,
   UNITY_SYNC_PROTOCOL_VERSION,
+  type SupportedLocale,
   type UnityEnvironmentStatus,
   type UnitySyncActionRequired,
   type UnitySyncCatalog,
@@ -14,6 +17,7 @@ import {
   type UnitySyncStepState,
   type UnitySyncStepStatus,
 } from '@unity-ui-studio/schema';
+import { tBridge } from './i18n.js';
 import {
   computeIncrementalDiskDiff,
   type DiskFileFingerprint,
@@ -49,6 +53,7 @@ interface PendingLiveJob {
 
 interface ActiveJobRuntime {
   snapshot: UnitySyncJobSnapshot;
+  locale: SupportedLocale;
   abortController: AbortController;
   startedAtMs: number;
   diskFingerprints?: Map<string, DiskFileFingerprint>;
@@ -74,16 +79,16 @@ export interface UnitySyncOrchestratorOptions {
   packageCacheDir?: string;
 }
 
-function createInitialSteps(): UnitySyncStepState[] {
+function createInitialSteps(locale: SupportedLocale): UnitySyncStepState[] {
   return [
-    { id: 'cli', label: 'Unity CLI', status: 'pending' },
-    { id: 'project', label: 'Validate Unity project', status: 'pending' },
-    { id: 'diff', label: 'Detect incremental changes', status: 'pending' },
-    { id: 'editor', label: 'Unity Editor version', status: 'pending' },
-    { id: 'license', label: 'Unity license', status: 'pending' },
-    { id: 'package', label: 'Unity UI Studio package', status: 'pending' },
-    { id: 'unity-sync', label: 'Sync changed assets from Unity', status: 'pending' },
-    { id: 'apply', label: 'Update Studio catalog', status: 'pending' },
+    { id: 'cli', label: tBridge(locale, 'sync.step.cli'), status: 'pending' },
+    { id: 'project', label: tBridge(locale, 'sync.step.project'), status: 'pending' },
+    { id: 'diff', label: tBridge(locale, 'sync.step.diff'), status: 'pending' },
+    { id: 'editor', label: tBridge(locale, 'sync.step.editor'), status: 'pending' },
+    { id: 'license', label: tBridge(locale, 'sync.step.license'), status: 'pending' },
+    { id: 'package', label: tBridge(locale, 'sync.step.package'), status: 'pending' },
+    { id: 'unity-sync', label: tBridge(locale, 'sync.step.unitySync'), status: 'pending' },
+    { id: 'apply', label: tBridge(locale, 'sync.step.apply'), status: 'pending' },
   ];
 }
 
@@ -278,6 +283,7 @@ export class UnitySyncOrchestrator {
     scanFolders?: string[];
     forceFull?: boolean;
     editorVersionOverride?: string;
+    locale?: SupportedLocale;
   }): UnitySyncJobSnapshot {
     if (this.currentActiveJobId) {
       const existing = this.jobs.get(this.currentActiveJobId);
@@ -293,6 +299,9 @@ export class UnitySyncOrchestrator {
     const jobId = createId('sync');
     const resolvedProjectPath = path.resolve(params.projectPath.trim());
     const scanFolders = normalizeScanFolders(params.scanFolders ?? ['Assets']);
+    const locale: SupportedLocale = params.locale
+      ? normalizeLocale(params.locale)
+      : DEFAULT_LOCALE;
 
     const rt: ActiveJobRuntime = {
       snapshot: {
@@ -303,12 +312,13 @@ export class UnitySyncOrchestrator {
         editorVersion: params.editorVersionOverride,
         status: 'running',
         progress: 2,
-        stageLabel: 'Starting Unity Sync...',
-        steps: createInitialSteps(),
+        stageLabel: tBridge(locale, 'sync.starting'),
+        steps: createInitialSteps(locale),
         logs: [],
         startedAt: new Date().toISOString(),
         elapsedMs: 0,
       },
+      locale,
       abortController: new AbortController(),
       startedAtMs: Date.now(),
       resolvedEditorVersion: params.editorVersionOverride,
@@ -319,7 +329,11 @@ export class UnitySyncOrchestrator {
     this.emitJobUpdate(rt);
 
     void this.runJobPipeline(rt).catch((err) => {
-      this.failJob(rt, 'Unity Sync failed', err instanceof Error ? err.message : String(err));
+      this.failJob(
+        rt,
+        tBridge(rt.locale, 'sync.failedTitle'),
+        err instanceof Error ? err.message : String(err)
+      );
     });
 
     return this.materializeSnapshot(rt);
@@ -331,18 +345,19 @@ export class UnitySyncOrchestrator {
    */
   resolveEditorChoice(
     jobId: string,
-    choice: UnitySyncEditorResolution
+    choice: UnitySyncEditorResolution,
+    locale: SupportedLocale = DEFAULT_LOCALE
   ): UnitySyncJobSnapshot {
     const rt = this.jobs.get(jobId);
     if (!rt) {
-      throw new Error(`Sync job '${jobId}' not found.`);
+      throw new Error(tBridge(locale, 'error.syncJobIdNotFound', { jobId }));
     }
     if (
       rt.snapshot.status !== 'awaiting-action' ||
       rt.snapshot.actionRequired?.kind !== 'missing-editor-version' ||
       !rt.editorResolutionResolve
     ) {
-      throw new Error('This sync job is not waiting for a Unity Editor version choice.');
+      throw new Error(tBridge(rt.locale, 'error.syncJobNotAwaitingEditor'));
     }
 
     rt.snapshot.status = 'running';
@@ -358,9 +373,14 @@ export class UnitySyncOrchestrator {
   /**
    * Resumes a job paused for auth-login or license-activate.
    */
-  resumePausedJob(jobId: string): UnitySyncJobSnapshot {
+  resumePausedJob(
+    jobId: string,
+    locale: SupportedLocale = DEFAULT_LOCALE
+  ): UnitySyncJobSnapshot {
     const rt = this.jobs.get(jobId);
-    if (!rt) throw new Error(`Sync job '${jobId}' not found.`);
+    if (!rt) {
+      throw new Error(tBridge(locale, 'error.syncJobIdNotFound', { jobId }));
+    }
     if (rt.snapshot.status === 'awaiting-action' && rt.actionResumeResolve) {
       rt.snapshot.status = 'running';
       rt.snapshot.actionRequired = undefined;
@@ -403,13 +423,14 @@ export class UnitySyncOrchestrator {
     rt.abortController.abort();
     rt.snapshot.status = 'cancelled';
     rt.snapshot.actionRequired = undefined;
-    rt.snapshot.stageLabel = 'Sync cancelled by user.';
+    const cancelMsg = tBridge(rt.locale, 'sync.cancelled');
+    rt.snapshot.stageLabel = cancelMsg;
     rt.snapshot.finishedAt = new Date().toISOString();
     rt.snapshot.elapsedMs = Date.now() - rt.startedAtMs;
     if (this.currentActiveJobId === jobId) {
       this.currentActiveJobId = null;
     }
-    rt.deltaPromiseReject?.(new Error('Sync cancelled by user.'));
+    rt.deltaPromiseReject?.(new Error(cancelMsg));
     this.emitJobUpdate(rt);
     void this.cleanupTempFiles(rt);
     return true;
@@ -431,7 +452,8 @@ export class UnitySyncOrchestrator {
         : 0;
     const globalPct = Math.round(52 + localPct * 40);
     rt.snapshot.progress = Math.max(rt.snapshot.progress, globalPct);
-    const label = payload.stageLabel || 'Syncing assets in Unity...';
+    const label =
+      payload.stageLabel || tBridge(rt.locale, 'sync.syncingInUnity');
     this.setStep(rt, 'unity-sync', 'running', label, Math.round(localPct * 100));
   }
 
@@ -467,18 +489,20 @@ export class UnitySyncOrchestrator {
 
   private checkAborted(rt: ActiveJobRuntime): void {
     if (rt.abortController.signal.aborted) {
-      throw new Error('Sync cancelled by user.');
+      throw new Error(tBridge(rt.locale, 'sync.cancelled'));
     }
   }
 
   private async runJobPipeline(rt: ActiveJobRuntime): Promise<void> {
     const signal = rt.abortController.signal;
+    const t = (key: Parameters<typeof tBridge>[1], params?: Parameters<typeof tBridge>[2]) =>
+      tBridge(rt.locale, key, params);
 
     try {
       // -------------------------------------------------------------------
       // Step 1: Resolve or auto-install Unity CLI (Windows & macOS)
       // -------------------------------------------------------------------
-      this.setStep(rt, 'cli', 'running', 'Checking Unity CLI...');
+      this.setStep(rt, 'cli', 'running', t('sync.cli.checking'));
       rt.snapshot.progress = 5;
       let cliPath = await this.cli.resolveCliPath();
       this.checkAborted(rt);
@@ -488,7 +512,9 @@ export class UnitySyncOrchestrator {
           rt,
           'cli',
           'running',
-          `Installing Unity CLI automatically (${process.platform === 'win32' ? 'Windows' : 'macOS'})...`
+          t('sync.cli.installing', {
+            platform: process.platform === 'win32' ? 'Windows' : 'macOS',
+          })
         );
         rt.snapshot.progress = 10;
         cliPath = await this.cli.installCli((line) => {
@@ -503,22 +529,24 @@ export class UnitySyncOrchestrator {
         rt,
         'cli',
         'done',
-        cliVer ? `Unity CLI ${cliVer} ready` : 'Unity CLI ready'
+        cliVer
+          ? t('sync.cli.readyWithVersion', { version: cliVer })
+          : t('sync.cli.ready')
       );
       rt.snapshot.progress = 15;
 
       // -------------------------------------------------------------------
       // Step 2: Validate Unity project & ProjectVersion.txt (Unity 6+)
       // -------------------------------------------------------------------
-      this.setStep(rt, 'project', 'running', 'Validating Unity project...');
+      this.setStep(rt, 'project', 'running', t('sync.project.validating'));
       try {
         await fs.access(path.join(rt.snapshot.projectPath, 'Assets'));
       } catch {
         this.failJob(
           rt,
-          'Invalid Unity project folder',
-          `The folder "${rt.snapshot.projectPath}" does not contain an Assets/ directory.`,
-          'Select the root Unity project directory that directly contains Assets/ and ProjectSettings/.'
+          t('sync.project.invalidTitle'),
+          t('sync.project.invalidMessage', { projectPath: rt.snapshot.projectPath }),
+          t('sync.project.invalidHint')
         );
         return;
       }
@@ -527,9 +555,11 @@ export class UnitySyncOrchestrator {
       if (!versionInfo) {
         this.failJob(
           rt,
-          'Missing ProjectVersion.txt',
-          `Could not read ProjectSettings/ProjectVersion.txt inside "${rt.snapshot.projectPath}".`,
-          'Make sure this is a valid Unity project directory.'
+          t('sync.project.missingVersionTitle'),
+          t('sync.project.missingVersionMessage', {
+            projectPath: rt.snapshot.projectPath,
+          }),
+          t('sync.project.missingVersionHint')
         );
         return;
       }
@@ -539,13 +569,15 @@ export class UnitySyncOrchestrator {
           rt,
           'project',
           'error',
-          `Unsupported Unity version (${versionInfo.editorVersion})`
+          t('sync.project.unsupportedDetail', { version: versionInfo.editorVersion })
         );
         this.failJob(
           rt,
-          'Unity 6+ required',
-          `This project targets Unity ${versionInfo.editorVersion}, but Unity UI Studio requires Unity 6 (6000.0 or newer).`,
-          'Upgrade the project to Unity 6 to use automatic Unity Sync and deterministic uGUI 2.0 export.'
+          t('sync.project.unity6RequiredTitle'),
+          t('sync.project.unity6RequiredMessage', {
+            version: versionInfo.editorVersion,
+          }),
+          t('sync.project.unity6RequiredHint')
         );
         return;
       }
@@ -558,19 +590,14 @@ export class UnitySyncOrchestrator {
         rt,
         'project',
         'done',
-        `Unity ${versionInfo.editorVersion} project validated`
+        t('sync.project.validated', { version: versionInfo.editorVersion })
       );
       rt.snapshot.progress = 22;
 
       // -------------------------------------------------------------------
       // Step 3: Fast Stage 1 Pre-flight Incremental Disk Diff (~100ms)
       // -------------------------------------------------------------------
-      this.setStep(
-        rt,
-        'diff',
-        'running',
-        'Scanning for added, modified, or removed assets...'
-      );
+      this.setStep(rt, 'diff', 'running', t('sync.diff.scanning'));
       const { catalog: cachedCatalog, syncState } =
         await this.catalogManager.loadProjectState(rt.snapshot.projectPath);
       const diskDiff = await computeIncrementalDiskDiff(
@@ -587,12 +614,12 @@ export class UnitySyncOrchestrator {
 
       // Fast-Path A: Zero changes -> complete immediately without launching Unity!
       if (diskDiff.classification === 'noop' && cachedCatalog) {
-        this.setStep(rt, 'diff', 'done', 'No changes detected');
-        this.setStep(rt, 'editor', 'skipped', 'Skipped (already up to date)');
-        this.setStep(rt, 'license', 'skipped', 'Skipped');
-        this.setStep(rt, 'package', 'skipped', 'Skipped');
-        this.setStep(rt, 'unity-sync', 'skipped', 'Skipped (no Unity launch needed)');
-        this.setStep(rt, 'apply', 'done', 'Catalog already up to date');
+        this.setStep(rt, 'diff', 'done', t('sync.diff.noChanges'));
+        this.setStep(rt, 'editor', 'skipped', t('sync.skippedUpToDate'));
+        this.setStep(rt, 'license', 'skipped', t('sync.skipped'));
+        this.setStep(rt, 'package', 'skipped', t('sync.skipped'));
+        this.setStep(rt, 'unity-sync', 'skipped', t('sync.skippedNoLaunch'));
+        this.setStep(rt, 'apply', 'done', t('sync.apply.alreadyUpToDate'));
 
         const unchangedCount = Object.values(syncState?.assetsByGuid ?? {}).filter(
           (r) => r.kind !== 'other'
@@ -605,7 +632,7 @@ export class UnitySyncOrchestrator {
           unchanged: unchangedCount,
           rasterized: 0,
         };
-        this.completeJob(rt, cachedCatalog, 'Already up to date (0 changes detected)');
+        this.completeJob(rt, cachedCatalog, t('sync.complete.alreadyUpToDate'));
         this.broadcast('unity:catalog-updated', {
           source: cachedCatalog.source,
           spriteCount: cachedCatalog.sprites.length,
@@ -620,11 +647,11 @@ export class UnitySyncOrchestrator {
       // Fast-Path B: Removals only -> prune catalog cleanly without launching Unity!
       if (diskDiff.classification === 'removals-only' && cachedCatalog) {
         this.setStep(rt, 'diff', 'done', diskDiff.reason);
-        this.setStep(rt, 'editor', 'skipped', 'Skipped (removals only)');
-        this.setStep(rt, 'license', 'skipped', 'Skipped');
-        this.setStep(rt, 'package', 'skipped', 'Skipped');
-        this.setStep(rt, 'unity-sync', 'skipped', 'Skipped (fast prune)');
-        this.setStep(rt, 'apply', 'running', 'Removing deleted assets from catalog...');
+        this.setStep(rt, 'editor', 'skipped', t('sync.skippedRemovalsOnly'));
+        this.setStep(rt, 'license', 'skipped', t('sync.skipped'));
+        this.setStep(rt, 'package', 'skipped', t('sync.skipped'));
+        this.setStep(rt, 'unity-sync', 'skipped', t('sync.skippedFastPrune'));
+        this.setStep(rt, 'apply', 'running', t('sync.apply.removingDeleted'));
 
         const { catalog: prunedCatalog, stats } =
           await this.catalogManager.applyRemovalsOnly(
@@ -633,7 +660,12 @@ export class UnitySyncOrchestrator {
             rt.snapshot.scanFolders,
             diskDiff.scriptSignature
           );
-        this.setStep(rt, 'apply', 'done', `Removed ${stats.removed} deleted asset(s)`);
+        this.setStep(
+          rt,
+          'apply',
+          'done',
+          t('sync.apply.removedCount', { count: stats.removed })
+        );
         rt.snapshot.mode = 'fast-prune';
         rt.snapshot.stats = stats;
         this.broadcast('unity:catalog-updated', {
@@ -647,7 +679,7 @@ export class UnitySyncOrchestrator {
         this.completeJob(
           rt,
           prunedCatalog,
-          `Removed ${stats.removed} deleted asset(s) without opening Unity`
+          t('sync.complete.removedWithoutUnity', { count: stats.removed })
         );
         return;
       }
@@ -660,7 +692,7 @@ export class UnitySyncOrchestrator {
       // (Pause & confirm with user before installing a missing Unity version,
       //  offering any already-installed Unity 6+ editor!)
       // -------------------------------------------------------------------
-      this.setStep(rt, 'editor', 'running', 'Checking installed Unity Editors...');
+      this.setStep(rt, 'editor', 'running', t('sync.editor.checking'));
       const [installedEditors, runningEditors] = await Promise.all([
         this.cli.listInstalledEditors(cliPath),
         this.cli.listRunningEditors(cliPath),
@@ -681,9 +713,12 @@ export class UnitySyncOrchestrator {
           rt,
           'editor',
           'done',
-          `Reusing open Unity Editor (${rt.resolvedEditorVersion ?? 'running'})`
+          t('sync.editor.reusingOpen', {
+            version:
+              rt.resolvedEditorVersion ?? t('sync.editor.runningFallback'),
+          })
         );
-        this.setStep(rt, 'license', 'skipped', 'Active in open Unity Editor');
+        this.setStep(rt, 'license', 'skipped', t('sync.license.activeInOpenEditor'));
         rt.snapshot.progress = 42;
       } else {
         const targetVer = rt.resolvedEditorVersion ?? rt.requiredVersion!;
@@ -698,7 +733,7 @@ export class UnitySyncOrchestrator {
             rt,
             'editor',
             'done',
-            `Unity ${exactInstalled.version} installed`
+            t('sync.editor.installed', { version: exactInstalled.version })
           );
         } else {
           // Confirm with the user before downloading ~3-6 GB, and offer already-installed Unity 6+ versions!
@@ -709,15 +744,19 @@ export class UnitySyncOrchestrator {
             rt,
             'editor',
             'warning',
-            `Unity ${targetVer} is not installed — awaiting your choice`
+            t('sync.editor.missingDetail', { version: targetVer })
           );
           const choice = await this.waitForEditorChoice(rt, {
             kind: 'missing-editor-version',
-            title: `Unity ${targetVer} is not installed`,
+            title: t('sync.editor.missingTitle', { version: targetVer }),
             message:
               compatibleInstalled.length > 0
-                ? `This project uses Unity ${targetVer}, which is not installed on this machine. You can install Unity ${targetVer} now (~3–6 GB) or run Sync using one of your already-installed Unity 6+ versions.`
-                : `This project uses Unity ${targetVer}, which is not installed on this machine. Confirm below to download and install Unity ${targetVer} automatically (~3–6 GB).`,
+                ? t('sync.editor.missingMessageWithAlternatives', {
+                    version: targetVer,
+                  })
+                : t('sync.editor.missingMessageNoAlternatives', {
+                    version: targetVer,
+                  }),
             requiredEditorVersion: targetVer,
             installedEditors: compatibleInstalled,
           });
@@ -734,14 +773,14 @@ export class UnitySyncOrchestrator {
               rt,
               'editor',
               'done',
-              `Using installed Unity ${choice.editorVersion}`
+              t('sync.editor.usingInstalled', { version: choice.editorVersion })
             );
           } else {
             this.setStep(
               rt,
               'editor',
               'running',
-              `Downloading & installing Unity ${targetVer}...`,
+              t('sync.editor.downloading', { version: targetVer }),
               0
             );
             const installRes = await this.cli.installEditor(
@@ -757,20 +796,30 @@ export class UnitySyncOrchestrator {
             );
             this.checkAborted(rt);
             if (!installRes.ok) {
-              this.setStep(rt, 'editor', 'error', 'Unity Editor installation failed');
+              this.setStep(
+                rt,
+                'editor',
+                'error',
+                t('sync.editor.installFailedDetail')
+              );
               this.failJob(
                 rt,
-                `Failed to install Unity ${targetVer}`,
-                installRes.error || 'Unity Editor installation failed.',
+                t('sync.editor.installFailedTitle', { version: targetVer }),
+                installRes.error || t('sync.editor.installFailedMessage'),
                 process.platform === 'win32'
-                  ? 'If Windows prompted for administrator permission (UAC), approve it and try again.'
-                  : 'Check your internet connection and disk space, then try again.'
+                  ? t('sync.editor.installFailedHintWin')
+                  : t('sync.editor.installFailedHintOther')
               );
               return;
             }
             rt.resolvedEditorVersion = targetVer;
             rt.snapshot.editorVersion = targetVer;
-            this.setStep(rt, 'editor', 'done', `Unity ${targetVer} installed`);
+            this.setStep(
+              rt,
+              'editor',
+              'done',
+              t('sync.editor.installed', { version: targetVer })
+            );
           }
         }
         rt.snapshot.progress = 38;
@@ -778,7 +827,7 @@ export class UnitySyncOrchestrator {
         // -----------------------------------------------------------------
         // Step 5: Verify active Unity license before headless launch
         // -----------------------------------------------------------------
-        this.setStep(rt, 'license', 'running', 'Checking Unity license...');
+        this.setStep(rt, 'license', 'running', t('sync.license.checking'));
         let lic = await this.cli.getLicenseStatus(cliPath);
         this.checkAborted(rt);
 
@@ -790,38 +839,33 @@ export class UnitySyncOrchestrator {
             'license',
             'warning',
             needsLogin
-              ? 'Unity sign-in required'
-              : 'Unity license activation required'
+              ? t('sync.license.signInRequiredDetail')
+              : t('sync.license.activationRequiredDetail')
           );
           await this.waitForUserAction(rt, {
             kind: needsLogin ? 'auth-login' : 'license-activate',
             title: needsLogin
-              ? 'Sign in to Unity required'
-              : 'Active Unity license required',
+              ? t('sync.license.signInRequiredTitle')
+              : t('sync.license.activationRequiredTitle'),
             message: needsLogin
-              ? 'Headless Unity Sync needs a signed-in Unity account with an active license. Click below to sign in via your browser, then Sync will resume automatically.'
-              : 'You are signed in to Unity, but no active license was found on this machine. Activate your Unity license (or free Unity Personal license) to continue.',
+              ? t('sync.license.signInRequiredMessage')
+              : t('sync.license.activationRequiredMessage'),
             canAutoFix: true,
           });
           this.checkAborted(rt);
-          this.setStep(rt, 'license', 'running', 'Re-checking Unity license...');
+          this.setStep(rt, 'license', 'running', t('sync.license.rechecking'));
           lic = await this.cli.getLicenseStatus(cliPath);
           this.checkAborted(rt);
         }
 
-        this.setStep(rt, 'license', 'done', 'Unity license active');
+        this.setStep(rt, 'license', 'done', t('sync.license.active'));
         rt.snapshot.progress = 44;
       }
 
       // -------------------------------------------------------------------
       // Step 6: Ensure com.cozyorchards.unity-ui-studio package is installed
       // -------------------------------------------------------------------
-      this.setStep(
-        rt,
-        'package',
-        'running',
-        'Ensuring Unity UI Studio package is installed in project...'
-      );
+      this.setStep(rt, 'package', 'running', t('sync.package.ensuring'));
       const pkgRes = await ensureUnityPackageInstalled(
         rt.snapshot.projectPath,
         this.bundledUnityPackageDir,
@@ -837,8 +881,13 @@ export class UnitySyncOrchestrator {
         'package',
         'done',
         pkgRes.status === 'already-installed'
-          ? `Package ready (v${pkgRes.installedVersion ?? UNITY_SYNC_PROTOCOL_VERSION})`
-          : `Package ${pkgRes.status} automatically (v${pkgRes.installedVersion ?? UNITY_SYNC_PROTOCOL_VERSION})`
+          ? t('sync.package.ready', {
+              version: pkgRes.installedVersion ?? UNITY_SYNC_PROTOCOL_VERSION,
+            })
+          : t('sync.package.autoStatus', {
+              status: pkgRes.status,
+              version: pkgRes.installedVersion ?? UNITY_SYNC_PROTOCOL_VERSION,
+            })
       );
       rt.snapshot.progress = 50;
 
@@ -884,7 +933,7 @@ export class UnitySyncOrchestrator {
           rt,
           'unity-sync',
           'running',
-          `Running Unity ${chosenVer} headless in background...`,
+          t('sync.headless.running', { version: chosenVer }),
           5
         );
         const runRes = await this.cli.runHeadlessSync(
@@ -899,21 +948,22 @@ export class UnitySyncOrchestrator {
         this.checkAborted(rt);
 
         if (!runRes.ok) {
-          this.setStep(rt, 'unity-sync', 'error', 'Headless Unity Sync failed');
+          this.setStep(rt, 'unity-sync', 'error', t('sync.headless.failedTitle'));
           if (runRes.compileErrors.length > 0) {
             this.failJob(
               rt,
-              'Unity project has C# compile errors',
-              'Unity could not run the sync exporter because the project has C# compilation errors.',
-              'Fix the compile errors listed below in your Unity project and run Sync again.',
+              t('sync.headless.compileErrorsTitle'),
+              t('sync.headless.compileErrorsMessage'),
+              t('sync.headless.compileErrorsHint'),
               runRes.compileErrors
             );
           } else {
             this.failJob(
               rt,
-              'Headless Unity Sync failed',
-              runRes.error || `Unity exited with code ${runRes.exitCode}.`,
-              `Inspect the sync log at: ${logFile}`
+              t('sync.headless.failedTitle'),
+              runRes.error ||
+                t('sync.headless.exitCode', { code: runRes.exitCode }),
+              t('sync.headless.inspectLogHint', { logFile })
             );
           }
           return;
@@ -923,32 +973,32 @@ export class UnitySyncOrchestrator {
       // -------------------------------------------------------------------
       // Step 8: Confirm delta applied & finish
       // -------------------------------------------------------------------
-      this.setStep(rt, 'apply', 'running', 'Finalizing Studio catalog...');
+      this.setStep(rt, 'apply', 'running', t('sync.apply.finalizing'));
       rt.snapshot.progress = 95;
 
       const updatedCatalog = await Promise.race([
         deltaPromise,
         new Promise<never>((_, reject) => {
-          const t = setTimeout(
-            () =>
-              reject(
-                new Error(
-                  'Unity completed without delivering a sync delta to Bridge Server.'
-                )
-              ),
+          const tmr = setTimeout(
+            () => reject(new Error(t('sync.deltaTimeout'))),
             15_000
           );
-          t.unref();
+          tmr.unref();
         }),
       ]);
 
-      this.setStep(rt, 'unity-sync', 'done', 'Unity assets synced');
-      this.setStep(rt, 'apply', 'done', 'Studio catalog updated');
+      this.setStep(rt, 'unity-sync', 'done', t('sync.unitySync.done'));
+      this.setStep(rt, 'apply', 'done', t('sync.apply.done'));
       rt.snapshot.stats = updatedCatalog.lastSyncStats;
       const st = updatedCatalog.lastSyncStats;
       const msg = st
-        ? `Synced +${st.added} added, ~${st.modified} modified, -${st.removed} removed (${st.unchanged} unchanged)`
-        : 'Sync completed';
+        ? t('sync.complete.stats', {
+            added: st.added,
+            modified: st.modified,
+            removed: st.removed,
+            unchanged: st.unchanged,
+          })
+        : t('sync.complete.generic');
       this.completeJob(rt, updatedCatalog, msg);
     } catch (err) {
       if (rt.abortController.signal.aborted || rt.snapshot.status === 'cancelled') {
@@ -956,7 +1006,7 @@ export class UnitySyncOrchestrator {
       }
       this.failJob(
         rt,
-        'Unity Sync failed',
+        t('sync.failedTitle'),
         err instanceof Error ? err.message : String(err)
       );
     } finally {
@@ -974,6 +1024,8 @@ export class UnitySyncOrchestrator {
     deltaPromise: Promise<UnitySyncCatalog>
   ): Promise<void> {
     const signal = rt.abortController.signal;
+    const t = (key: Parameters<typeof tBridge>[1], params?: Parameters<typeof tBridge>[2]) =>
+      tBridge(rt.locale, key, params);
 
     // Path 1: Open Unity Editor with com.unity.pipeline ready -> instant CLI command!
     if (hasPipeline) {
@@ -982,9 +1034,16 @@ export class UnitySyncOrchestrator {
         rt.snapshot.projectPath
       );
       if (pipeStatus.safeModeErrors && pipeStatus.safeModeErrors.length > 0) {
-        this.setStep(rt, 'unity-sync', 'error', 'Open Unity Editor is in Safe Mode');
+        this.setStep(
+          rt,
+          'unity-sync',
+          'error',
+          t('sync.openEditor.safeModeDetail')
+        );
         throw new Error(
-          `Open Unity Editor is in Safe Mode due to C# compile errors:\n${pipeStatus.safeModeErrors.join('\n')}`
+          t('sync.openEditor.safeModeMessage', {
+            errors: pipeStatus.safeModeErrors.join('\n'),
+          })
         );
       }
 
@@ -995,7 +1054,7 @@ export class UnitySyncOrchestrator {
             rt,
             'unity-sync',
             'running',
-            'Resolving & compiling Unity UI Studio package in open Unity Editor...'
+            t('sync.openEditor.resolvingPackage')
           );
           await this.cli.runPackageResolve(
             cliPath,
@@ -1009,7 +1068,9 @@ export class UnitySyncOrchestrator {
           );
           if (!rec.ok && rec.compileErrors?.length) {
             throw new Error(
-              `Unity compile errors:\n${rec.compileErrors.join('\n')}`
+              t('sync.openEditor.compileErrors', {
+                errors: rec.compileErrors.join('\n'),
+              })
             );
           }
         }
@@ -1018,7 +1079,7 @@ export class UnitySyncOrchestrator {
           rt,
           'unity-sync',
           'running',
-          'Running incremental sync in open Unity Editor (Pipeline)...'
+          t('sync.openEditor.runningPipeline')
         );
         const cmdRes = await this.cli.runPipelineSync(
           cliPath,
@@ -1041,7 +1102,7 @@ export class UnitySyncOrchestrator {
             rt,
             'unity-sync',
             'running',
-            'Refreshing Unity UI Studio commands in open Unity Editor...'
+            t('sync.openEditor.refreshingCommands')
           );
           await this.cli.runPackageResolve(
             cliPath,
@@ -1077,13 +1138,12 @@ export class UnitySyncOrchestrator {
         rt,
         'unity-sync',
         'warning',
-        'Waiting for open Unity Editor to load the Unity UI Studio package...'
+        t('sync.openEditor.waitingPackage')
       );
       await this.waitForUserAction(rt, {
         kind: 'focus-unity-editor',
-        title: 'Focus the open Unity Editor once',
-        message:
-          'Your Unity project is already open and Unity UI Studio just installed/updated its sync package. Click the Unity Editor window once so Unity imports the package (or close Unity to run headless sync automatically). Sync will continue automatically as soon as Unity connects.',
+        title: t('sync.openEditor.focusTitle'),
+        message: t('sync.openEditor.focusMessage'),
       });
       this.checkAborted(rt);
       live = this.getFreshLiveEditor(rt.snapshot.projectPath);
@@ -1097,7 +1157,7 @@ export class UnitySyncOrchestrator {
         rt,
         'unity-sync',
         'running',
-        `Running Unity ${chosenVer} headless in background...`
+        t('sync.headless.running', { version: chosenVer })
       );
       const runRes = await this.cli.runHeadlessSync(
         cliPath,
@@ -1109,7 +1169,9 @@ export class UnitySyncOrchestrator {
         signal
       );
       if (!runRes.ok) {
-        throw new Error(runRes.error || `Headless sync failed (exit ${runRes.exitCode}).`);
+        throw new Error(
+          runRes.error || t('sync.headless.exitShort', { code: runRes.exitCode })
+        );
       }
       return;
     }
@@ -1119,7 +1181,7 @@ export class UnitySyncOrchestrator {
       rt,
       'unity-sync',
       'running',
-      'Running incremental sync inside open Unity Editor...'
+      t('sync.openEditor.runningBridge')
     );
     this.pendingLiveJobs.set(live.normalizedPath, {
       jobId: rt.snapshot.jobId,
@@ -1131,17 +1193,13 @@ export class UnitySyncOrchestrator {
     await Promise.race([
       deltaPromise,
       new Promise<never>((_, reject) => {
-        const onAbort = () => reject(new Error('Sync cancelled by user.'));
+        const onAbort = () => reject(new Error(t('sync.cancelled')));
         signal.addEventListener('abort', onAbort, { once: true });
-        const t = setTimeout(() => {
+        const tmr = setTimeout(() => {
           signal.removeEventListener('abort', onAbort);
-          reject(
-            new Error(
-              'Timed out waiting for the open Unity Editor to finish syncing.'
-            )
-          );
+          reject(new Error(t('sync.openEditor.timeout')));
         }, 300_000);
-        t.unref();
+        tmr.unref();
       }),
     ]);
   }
@@ -1157,7 +1215,7 @@ export class UnitySyncOrchestrator {
     return new Promise<UnitySyncEditorResolution>((resolve, reject) => {
       const onAbort = () => {
         rt.editorResolutionResolve = undefined;
-        reject(new Error('Sync cancelled by user.'));
+        reject(new Error(tBridge(rt.locale, 'sync.cancelled')));
       };
       rt.abortController.signal.addEventListener('abort', onAbort, { once: true });
       rt.editorResolutionResolve = (choice) => {
@@ -1178,7 +1236,7 @@ export class UnitySyncOrchestrator {
     return new Promise<void>((resolve, reject) => {
       const onAbort = () => {
         rt.actionResumeResolve = undefined;
-        reject(new Error('Sync cancelled by user.'));
+        reject(new Error(tBridge(rt.locale, 'sync.cancelled')));
       };
       rt.abortController.signal.addEventListener('abort', onAbort, { once: true });
       rt.actionResumeResolve = () => {

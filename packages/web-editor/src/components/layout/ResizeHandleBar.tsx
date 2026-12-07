@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useI18n } from '../../i18n';
 
 interface ResizeHandleBarProps {
   side: 'left' | 'right';
@@ -18,6 +19,7 @@ export const ResizeHandleBar: React.FC<ResizeHandleBarProps> = ({
   maxWidth,
   onResize,
 }) => {
+  const { t } = useI18n();
   const [dragging, setDragging] = useState(false);
 
   const onPointerDown = (e: React.PointerEvent) => {
@@ -48,7 +50,7 @@ export const ResizeHandleBar: React.FC<ResizeHandleBarProps> = ({
   return (
     <div
       onPointerDown={onPointerDown}
-      title="Drag to resize panel"
+      title={t('resize.tooltip')}
       className={`group relative w-1.5 shrink-0 cursor-col-resize select-none z-20 transition-colors ${
         dragging ? 'bg-blue-500/60' : 'bg-transparent hover:bg-blue-500/40'
       }`}

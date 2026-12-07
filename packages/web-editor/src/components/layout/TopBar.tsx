@@ -9,6 +9,7 @@ import {
   Download,
   FolderOpen,
   GitBranch,
+  Globe,
   Grid,
   Hand,
   Image as ImageIcon,
@@ -35,55 +36,69 @@ import {
 } from 'lucide-react';
 import { CanvasTool, useStudioStore, WorkspaceMode } from '../../store/useStudioStore';
 import { CanvasSettingsFields } from '../inspector/CanvasSettingsFields';
+import {
+  LOCALE_METADATA,
+  SUPPORTED_LOCALES,
+  type SupportedLocale,
+  type TranslationKey,
+  useI18n,
+} from '../../i18n';
 
 const CREATION_TOOLS: {
   id: CanvasTool;
-  label: string;
+  labelKey: TranslationKey;
   shortcut?: string;
   advancedOnly?: boolean;
   icon: React.FC<{ className?: string }>;
 }[] = [
-  { id: 'select', label: 'Select', shortcut: 'V', icon: MousePointer2 },
-  { id: 'hand', label: 'Pan', shortcut: 'H', icon: Hand },
-  { id: 'Empty', label: 'Empty GO', shortcut: 'F', icon: Square },
-  { id: 'Image', label: 'Image', shortcut: 'R', icon: ImageIcon },
-  { id: 'RawImage', label: 'Raw Image', icon: ImagePlus },
-  { id: 'TMP_Text', label: 'Text (TMP)', shortcut: 'T', icon: Type },
-  { id: 'Button', label: 'Button', shortcut: 'B', icon: Box },
-  { id: 'Toggle', label: 'Toggle', icon: CheckSquare },
-  { id: 'ToggleGroup', label: 'Toggle Group', icon: ListChecks },
-  { id: 'Slider', label: 'Slider', icon: SlidersHorizontal },
-  { id: 'TMP_InputField', label: 'Input Field', icon: TextCursorInput },
-  { id: 'TMP_Dropdown', label: 'Dropdown (TMP)', icon: ChevronDownSquare },
-  { id: 'ScrollRect', label: 'Scroll View', icon: ScrollText },
-  { id: 'Mask', label: 'Mask', icon: Crop },
+  { id: 'select', labelKey: 'topBar.tool.select', shortcut: 'V', icon: MousePointer2 },
+  { id: 'hand', labelKey: 'topBar.tool.hand', shortcut: 'H', icon: Hand },
+  { id: 'Empty', labelKey: 'topBar.tool.Empty', shortcut: 'F', icon: Square },
+  { id: 'Image', labelKey: 'topBar.tool.Image', shortcut: 'R', icon: ImageIcon },
+  { id: 'RawImage', labelKey: 'topBar.tool.RawImage', icon: ImagePlus },
+  { id: 'TMP_Text', labelKey: 'topBar.tool.TMP_Text', shortcut: 'T', icon: Type },
+  { id: 'Button', labelKey: 'topBar.tool.Button', shortcut: 'B', icon: Box },
+  { id: 'Toggle', labelKey: 'topBar.tool.Toggle', icon: CheckSquare },
+  { id: 'ToggleGroup', labelKey: 'topBar.tool.ToggleGroup', icon: ListChecks },
+  { id: 'Slider', labelKey: 'topBar.tool.Slider', icon: SlidersHorizontal },
+  { id: 'TMP_InputField', labelKey: 'topBar.tool.TMP_InputField', icon: TextCursorInput },
+  { id: 'TMP_Dropdown', labelKey: 'topBar.tool.TMP_Dropdown', icon: ChevronDownSquare },
+  { id: 'ScrollRect', labelKey: 'topBar.tool.ScrollRect', icon: ScrollText },
+  { id: 'Mask', labelKey: 'topBar.tool.Mask', icon: Crop },
   {
     id: 'Canvas',
-    label: 'Sub-Canvas (Override Sorting)',
+    labelKey: 'topBar.tool.Canvas',
     advancedOnly: true,
     icon: SquareStack,
   },
   {
     id: 'HorizontalLayout',
-    label: 'Horizontal Layout Group',
+    labelKey: 'topBar.tool.HorizontalLayout',
     advancedOnly: true,
     icon: Columns3,
   },
   {
     id: 'VerticalLayout',
-    label: 'Vertical Layout Group',
+    labelKey: 'topBar.tool.VerticalLayout',
     advancedOnly: true,
     icon: Rows3,
   },
   {
     id: 'GridLayout',
-    label: 'Grid Layout Group',
+    labelKey: 'topBar.tool.GridLayout',
     advancedOnly: true,
     icon: LayoutGrid,
   },
 ];
 
+const LOCALIZED_DEVICE_PRESET_KEYS: Record<string, TranslationKey> = {
+  'mobile-tall': 'topBar.devicePreset.mobile-tall',
+  'ipad-portrait': 'topBar.devicePreset.ipad-portrait',
+  'hd-landscape': 'topBar.devicePreset.hd-landscape',
+};
+
 export const TopBar: React.FC = () => {
+  const { locale, setLocale, t } = useI18n();
   const project = useStudioStore((s) => s.project);
   const mode = useStudioStore((s) => s.mode);
   const advancedMode = useStudioStore((s) => s.advancedMode);
@@ -119,7 +134,10 @@ export const TopBar: React.FC = () => {
   const [scalerMenuOpen, setScalerMenuOpen] = useState(false);
 
   const handleNewProject = () => {
-    const name = window.prompt('New Project Name:', 'New Feature UI');
+    const name = window.prompt(
+      t('topBar.newProjectPrompt'),
+      t('topBar.newProjectDefault')
+    );
     if (name) void createNewProject(name);
     setProjectsMenuOpen(false);
   };
@@ -149,28 +167,28 @@ export const TopBar: React.FC = () => {
           }`}
         >
           {saveStatus === 'saved'
-            ? 'Saved'
+            ? t('topBar.saveStatus.saved')
             : saveStatus === 'saving'
-              ? 'Saving...'
-              : 'Local IDB'}
+              ? t('topBar.saveStatus.saving')
+              : t('topBar.saveStatus.localIdb')}
         </span>
 
         {projectsMenuOpen && (
           <div className="absolute left-0 top-10 w-72 bg-[#22242c] border border-zinc-700 rounded-lg shadow-2xl p-2 z-50">
             <div className="flex items-center justify-between px-2 py-1 mb-1">
               <span className="text-[11px] font-semibold text-zinc-400 uppercase">
-                Projects
+                {t('topBar.projects')}
               </span>
               <button
                 onClick={handleNewProject}
                 className="flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
               >
-                <Plus className="w-3 h-3" /> New
+                <Plus className="w-3 h-3" /> {t('topBar.new')}
               </button>
             </div>
             {projectList.length === 0 ? (
               <div className="px-2 py-2 text-xs text-zinc-400">
-                Current: {project.name}
+                {t('topBar.currentProject', { name: project.name })}
               </div>
             ) : (
               projectList.map((p) => (
@@ -190,17 +208,20 @@ export const TopBar: React.FC = () => {
                   >
                     <span className="truncate">{p.name}</span>
                     <span className="text-[10px] text-zinc-400 shrink-0">
-                      {p.screenCount} scr
+                      {t('topBar.screenCountShort', { count: p.screenCount })}
                     </span>
                   </button>
                   <button
                     type="button"
                     data-testid={`delete-project-${p.id}`}
-                    title={`Delete "${p.name}"`}
+                    title={t('topBar.deleteProjectTitle', { name: p.name })}
                     onClick={(e) => {
                       e.stopPropagation();
                       const ok = window.confirm(
-                        `Delete project "${p.name}" (${p.screenCount} screen(s))?\nThis permanently removes its folder from disk.`
+                        t('topBar.deleteProjectConfirm', {
+                          name: p.name,
+                          count: p.screenCount,
+                        })
                       );
                       if (ok) {
                         void deleteProjectById(p.id);
@@ -216,13 +237,13 @@ export const TopBar: React.FC = () => {
             <div className="mt-2 pt-2 border-t border-zinc-700/80 space-y-1.5">
               <div className="px-2">
                 <div className="text-[10px] font-semibold uppercase text-zinc-400">
-                  Features Root Folder
+                  {t('topBar.featuresRootFolder')}
                 </div>
                 <div
                   className="text-[10px] text-zinc-300 font-mono truncate mt-0.5"
-                  title={workspaceRootPath ?? 'Not configured'}
+                  title={workspaceRootPath ?? t('topBar.notConfigured')}
                 >
-                  {workspaceRootPath ?? 'Not configured'}
+                  {workspaceRootPath ?? t('topBar.notConfigured')}
                 </div>
               </div>
               <button
@@ -235,7 +256,7 @@ export const TopBar: React.FC = () => {
                 className="w-full text-left px-2 py-1.5 rounded text-xs text-blue-300 hover:bg-zinc-700/70 flex items-center gap-1.5 cursor-pointer"
               >
                 <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-                Change Root Folder...
+                {t('topBar.changeRootFolder')}
               </button>
             </div>
           </div>
@@ -248,9 +269,9 @@ export const TopBar: React.FC = () => {
         <div className="flex items-center bg-zinc-900/90 border border-zinc-800 rounded-lg p-0.5 shrink-0">
           {(
             [
-              { id: 'design', label: 'Design', icon: Layers },
-              { id: 'flow', label: 'Flow', icon: GitBranch },
-              { id: 'play', label: 'Play', icon: Play },
+              { id: 'design', label: t('topBar.mode.design'), icon: Layers },
+              { id: 'flow', label: t('topBar.mode.flow'), icon: GitBranch },
+              { id: 'play', label: t('topBar.mode.play'), icon: Play },
             ] as { id: WorkspaceMode; label: string; icon: React.FC<{ className?: string }> }[]
           ).map((m) => {
             const Icon = m.icon;
@@ -277,27 +298,31 @@ export const TopBar: React.FC = () => {
         {/* Creation Toolbar (Design Mode) */}
         {mode === 'design' && (
           <div className="flex items-center gap-0.5 bg-zinc-900/70 border border-zinc-800 rounded-lg px-1 py-0.5 min-w-0 overflow-x-auto">
-            {CREATION_TOOLS.filter((t) => !t.advancedOnly || advancedMode).map((t) => {
-              const Icon = t.icon;
-              const isSelected = activeTool === t.id;
+            {CREATION_TOOLS.filter((tool) => !tool.advancedOnly || advancedMode).map((tool) => {
+              const Icon = tool.icon;
+              const isSelected = activeTool === tool.id;
+              const toolLabel = t(tool.labelKey);
               return (
                 <button
-                  key={t.id}
-                  draggable={t.id !== 'select' && t.id !== 'hand'}
+                  key={tool.id}
+                  draggable={tool.id !== 'select' && tool.id !== 'hand'}
                   onDragStart={(e) => {
-                    if (t.id !== 'select' && t.id !== 'hand') {
+                    if (tool.id !== 'select' && tool.id !== 'hand') {
                       e.dataTransfer.setData(
                         'application/x-uistudio-asset',
-                        JSON.stringify({ kind: 'widget', id: t.id })
+                        JSON.stringify({ kind: 'widget', id: tool.id })
                       );
                     }
                   }}
-                  onClick={() => setActiveTool(t.id)}
-                  title={`${t.label}${t.shortcut ? ` (${t.shortcut})` : ''} — Click canvas or drag`}
+                  onClick={() => setActiveTool(tool.id)}
+                  title={t('topBar.toolTooltip', {
+                    label: toolLabel,
+                    shortcut: tool.shortcut ? ` (${tool.shortcut})` : '',
+                  })}
                   className={`p-1.5 rounded transition cursor-pointer ${
                     isSelected
                       ? 'bg-blue-600 text-white'
-                      : t.advancedOnly
+                      : tool.advancedOnly
                         ? 'text-indigo-300 hover:text-white hover:bg-indigo-600/30'
                         : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
                   }`}
@@ -310,7 +335,7 @@ export const TopBar: React.FC = () => {
             <button
               onClick={undo}
               disabled={pastLen === 0}
-              title="Undo (Ctrl+Z)"
+              title={t('topBar.undoTooltip')}
               className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
             >
               <Undo2 className="w-3.5 h-3.5" />
@@ -318,7 +343,7 @@ export const TopBar: React.FC = () => {
             <button
               onClick={redo}
               disabled={futureLen === 0}
-              title="Redo (Ctrl+Shift+Z)"
+              title={t('topBar.redoTooltip')}
               className="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
             >
               <Redo2 className="w-3.5 h-3.5" />
@@ -326,7 +351,7 @@ export const TopBar: React.FC = () => {
             <div className="w-px h-4 bg-zinc-700 mx-1" />
             <button
               onClick={() => setShowAnchors(!showAnchors)}
-              title="Toggle Unity Anchor Pins"
+              title={t('topBar.toggleAnchorsTooltip')}
               className={`p-1.5 rounded cursor-pointer ${
                 showAnchors
                   ? 'bg-amber-500/20 text-amber-300'
@@ -337,7 +362,7 @@ export const TopBar: React.FC = () => {
             </button>
             <button
               onClick={() => setShowGrid(!showGrid)}
-              title="Toggle Stage Grid"
+              title={t('topBar.toggleGridTooltip')}
               className={`p-1.5 rounded cursor-pointer ${
                 showGrid
                   ? 'bg-zinc-700/70 text-zinc-200'
@@ -350,7 +375,7 @@ export const TopBar: React.FC = () => {
         )}
       </div>
 
-      {/* Right: Device & CanvasScaler + Unity Sync + Export */}
+      {/* Right: Device & CanvasScaler + Language + Unity Sync + Export */}
       <div className="flex items-center gap-1.5 relative shrink-0">
         {/* Device Resolution Selector */}
         <div className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-lg px-1.5 py-1 gap-1">
@@ -360,16 +385,19 @@ export const TopBar: React.FC = () => {
             onChange={(e) => setActiveDevicePreset(e.target.value)}
             className="bg-transparent text-xs text-zinc-200 max-w-[140px] focus:outline-none cursor-pointer"
           >
-            {project.devicePresets.map((d) => (
-              <option key={d.id} value={d.id} className="bg-zinc-900">
-                {d.name}
-              </option>
-            ))}
+            {project.devicePresets.map((d) => {
+              const presetKey = LOCALIZED_DEVICE_PRESET_KEYS[d.id];
+              return (
+                <option key={d.id} value={d.id} className="bg-zinc-900">
+                  {presetKey ? t(presetKey) : d.name}
+                </option>
+              );
+            })}
           </select>
           {advancedMode && (
             <button
               onClick={() => setScalerMenuOpen((v) => !v)}
-              title="Configure Canvas, CanvasScaler & Reference Resolution (Advanced Mode)"
+              title={t('topBar.configureCanvasTooltip')}
               className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-400/40 text-indigo-200 font-medium cursor-pointer whitespace-nowrap"
             >
               {project.canvasConfig.referenceResolution.x}×
@@ -383,7 +411,7 @@ export const TopBar: React.FC = () => {
           <div className="absolute right-28 top-10 w-76 bg-[#22242c] border border-zinc-700 rounded-lg shadow-2xl p-3 z-50 space-y-2.5 text-xs max-h-[80vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-1 border-b border-zinc-800">
               <span className="font-semibold text-zinc-100">
-                Canvas &amp; CanvasScaler
+                {t('topBar.canvasAndScaler')}
               </span>
               <button
                 onClick={() => setScalerMenuOpen(false)}
@@ -400,6 +428,27 @@ export const TopBar: React.FC = () => {
           </div>
         )}
 
+        {/* Language Switcher (EN / PT / ES) */}
+        <div
+          title={t('app.languageTooltip')}
+          className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-lg px-1.5 py-1 gap-1"
+        >
+          <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          <select
+            aria-label={t('app.language')}
+            data-testid="locale-selector"
+            value={locale}
+            onChange={(e) => setLocale(e.target.value as SupportedLocale)}
+            className="bg-transparent text-xs text-zinc-200 font-medium focus:outline-none cursor-pointer"
+          >
+            {SUPPORTED_LOCALES.map((code) => (
+              <option key={code} value={code} className="bg-zinc-900">
+                {LOCALE_METADATA[code].shortLabel} — {LOCALE_METADATA[code].nativeName}
+              </option>
+            ))}
+          </select>
+        </div>
+
         {/* Advanced Mode Toggle (Unlocks Unity Layouts, Canvas & CanvasScaler, Sub-Canvas Override Sorting) */}
         <button
           onClick={() => {
@@ -407,7 +456,7 @@ export const TopBar: React.FC = () => {
             setAdvancedMode(next);
             if (!next) setScalerMenuOpen(false);
           }}
-          title="Advanced Mode: unlock Canvas & CanvasScaler properties, Sub-Canvas Override Sorting, and Unity Layout components"
+          title={t('topBar.advancedTooltip')}
           className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer whitespace-nowrap ${
             advancedMode
               ? 'bg-indigo-600/25 border-indigo-400/60 text-indigo-200 shadow-sm'
@@ -419,7 +468,7 @@ export const TopBar: React.FC = () => {
               advancedMode ? 'text-indigo-300' : 'text-zinc-400'
             }`}
           />
-          <span>Advanced</span>
+          <span>{t('topBar.advanced')}</span>
         </button>
 
         {/* Unified Sync Unity Button */}
@@ -427,10 +476,13 @@ export const TopBar: React.FC = () => {
           onClick={() => setUnitySyncModalOpen(true)}
           title={
             activeUnitySyncJob?.status === 'running'
-              ? `Syncing with Unity (${activeUnitySyncJob.progress}%): ${activeUnitySyncJob.stageLabel}`
+              ? t('topBar.syncTooltipRunning', {
+                  progress: activeUnitySyncJob.progress,
+                  stage: activeUnitySyncJob.stageLabel,
+                })
               : activeUnitySyncJob?.status === 'awaiting-action'
-                ? 'Unity Sync needs your confirmation'
-                : 'Sync with Unity Project'
+                ? t('topBar.syncTooltipAction')
+                : t('topBar.syncTooltipIdle')
           }
           className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap transition ${
             activeUnitySyncJob?.status === 'awaiting-action'
@@ -462,10 +514,10 @@ export const TopBar: React.FC = () => {
           />
           <span>
             {activeUnitySyncJob?.status === 'running'
-              ? `Syncing ${activeUnitySyncJob.progress}%`
+              ? t('topBar.syncingPct', { progress: activeUnitySyncJob.progress })
               : activeUnitySyncJob?.status === 'awaiting-action'
-                ? 'Sync Action'
-                : 'Sync'}
+                ? t('topBar.syncAction')
+                : t('topBar.sync')}
           </span>
         </button>
 
@@ -475,7 +527,7 @@ export const TopBar: React.FC = () => {
           className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white shadow cursor-pointer whitespace-nowrap"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>Export</span>
+          <span>{t('topBar.export')}</span>
         </button>
       </div>
     </header>

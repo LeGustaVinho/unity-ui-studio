@@ -13,12 +13,14 @@ import {
 import { useStudioStore } from '../../store/useStudioStore';
 import { ScreenFlowNode, ScreenFlowNodeData } from './ScreenFlowNode';
 import { LayoutGrid, Play, Plus, Smartphone, SquareStack } from 'lucide-react';
+import { useI18n } from '../../i18n';
 
 const nodeTypes = {
   screenFlowNode: ScreenFlowNode,
 };
 
 export const FlowMapView: React.FC = () => {
+  const { t, locale } = useI18n();
   const project = useStudioStore((s) => s.project);
   const flowFilterFeatureId = useStudioStore((s) => s.flowFilterFeatureId);
   const setFlowFilterFeatureId = useStudioStore(
@@ -60,13 +62,13 @@ export const FlowMapView: React.FC = () => {
         position: screen.flowPosition ?? { x: 80, y: 80 },
         data: {
           screen,
-          featureName: feat?.name ?? 'Feature',
+          featureName: feat?.name ?? t('common.feature'),
           featureColor: feat?.color ?? '#3b82f6',
           transitions: transitionsList,
         },
       };
     });
-  }, [visibleScreens, project.features, transitionsList]);
+  }, [visibleScreens, project.features, transitionsList, locale, t]);
 
   const edges: Edge[] = useMemo(() => {
     return transitionsList
@@ -87,7 +89,8 @@ export const FlowMapView: React.FC = () => {
           target: tr.targetScreenId!,
           targetHandle: 'screen-in',
           label:
-            tr.label || (isPopup ? 'Open Popup' : 'Open Screen'),
+            tr.label ||
+            (isPopup ? t('flow.edge.openPopup') : t('flow.edge.openScreen')),
           animated: isPopup,
           style: {
             stroke: color,
@@ -109,7 +112,7 @@ export const FlowMapView: React.FC = () => {
           },
         };
       });
-  }, [transitionsList, visibleScreenIds]);
+  }, [transitionsList, visibleScreenIds, locale, t]);
 
   const dragSnapshotPushedRef = React.useRef(false);
 
@@ -142,10 +145,14 @@ export const FlowMapView: React.FC = () => {
         targetScreen.kind === 'popup' ? 'openPopup' : 'openScreen';
       upsertButtonTransition(conn.source, buttonNodeId, action, conn.target);
       showToast(
-        `Connected button → ${targetScreen.name} (${action === 'openPopup' ? 'Popup' : 'Screen'})`
+        t('flow.connectedToast', {
+          target: targetScreen.name,
+          kind:
+            action === 'openPopup' ? t('common.popup') : t('common.screen'),
+        })
       );
     },
-    [project.screens, upsertButtonTransition, showToast]
+    [project.screens, upsertButtonTransition, showToast, t]
   );
 
   const handleAutoArrange = () => {
@@ -167,7 +174,7 @@ export const FlowMapView: React.FC = () => {
       });
       rowY += 540;
     }
-    showToast('Arranged flow map by Feature');
+    showToast(t('flow.arrangedToast'));
   };
 
   const targetFeatureId =
@@ -179,7 +186,7 @@ export const FlowMapView: React.FC = () => {
       <div className="h-11 px-4 border-b border-zinc-800 bg-[#191a20] flex items-center justify-between text-xs">
         <div className="flex items-center gap-2">
           <span className="font-semibold text-zinc-200">
-            Macro Screen Flow
+            {t('flow.title')}
           </span>
           <select
             value={flowFilterFeatureId ?? ''}
@@ -187,20 +194,19 @@ export const FlowMapView: React.FC = () => {
             className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs text-zinc-100"
           >
             <option value="">
-              All Features ({project.featureOrder.length})
+              {t('flow.allFeatures', { count: project.featureOrder.length })}
             </option>
             {project.featureOrder.map((fid) => {
               const f = project.features[fid];
               return f ? (
                 <option key={fid} value={fid}>
-                  Feature: {f.name}
+                  {t('flow.featureOption', { name: f.name })}
                 </option>
               ) : null;
             })}
           </select>
           <span className="text-[11px] text-zinc-400 hidden md:inline">
-            Drag from any Button dot to another Screen/Popup · Click an arrow to
-            delete · Double-click a card to edit
+            {t('flow.instructions')}
           </span>
         </div>
 
@@ -209,23 +215,29 @@ export const FlowMapView: React.FC = () => {
             <>
               <button
                 onClick={() => {
-                  const name = window.prompt('New Screen Name:', 'NewScreen');
+                  const name = window.prompt(
+                    t('sidebar.newScreenPrompt', { kind: t('common.screen') }),
+                    t('sidebar.newScreenDefault')
+                  );
                   if (name) addScreenOrPopup(targetFeatureId, name, 'screen');
                 }}
                 className="flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600/20 hover:bg-blue-600/35 text-blue-300 border border-blue-500/30 cursor-pointer"
               >
                 <Smartphone className="w-3.5 h-3.5" />
-                <Plus className="w-3 h-3" /> Screen
+                <Plus className="w-3 h-3" /> {t('common.screen')}
               </button>
               <button
                 onClick={() => {
-                  const name = window.prompt('New Popup Name:', 'NewPopup');
+                  const name = window.prompt(
+                    t('sidebar.newScreenPrompt', { kind: t('common.popup') }),
+                    t('sidebar.newPopupDefault')
+                  );
                   if (name) addScreenOrPopup(targetFeatureId, name, 'popup');
                 }}
                 className="flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600/20 hover:bg-amber-600/35 text-amber-300 border border-amber-500/30 cursor-pointer"
               >
                 <SquareStack className="w-3.5 h-3.5" />
-                <Plus className="w-3 h-3" /> Popup
+                <Plus className="w-3 h-3" /> {t('common.popup')}
               </button>
             </>
           )}
@@ -234,14 +246,14 @@ export const FlowMapView: React.FC = () => {
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
           >
             <LayoutGrid className="w-3.5 h-3.5" />
-            Auto Arrange
+            {t('flow.autoArrange')}
           </button>
           <button
             onClick={() => setMode('play')}
             className="flex items-center gap-1 px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
           >
             <Play className="w-3.5 h-3.5" />
-            Test Flow
+            {t('flow.testFlow')}
           </button>
         </div>
       </div>
@@ -255,7 +267,13 @@ export const FlowMapView: React.FC = () => {
           onNodesChange={onNodesChange}
           onConnect={onConnect}
           onEdgeClick={(_, edge) => {
-            if (window.confirm(`Remove transition "${edge.label}"?`)) {
+            if (
+              window.confirm(
+                t('flow.removeTransitionConfirm', {
+                  label: String(edge.label ?? ''),
+                })
+              )
+            ) {
               deleteTransition(edge.id);
             }
           }}

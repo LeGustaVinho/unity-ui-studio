@@ -8,11 +8,16 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   createId,
   createStarterProject,
+  detectLocaleFromAcceptLanguage,
+  isSupportedLocale,
+  normalizeLocale,
+  type SupportedLocale,
   UIStudioProject,
   unitySyncCatalogSchema,
   unitySyncDeltaSchema,
   type UnitySyncEditorResolution,
 } from '@unity-ui-studio/schema';
+import { tBridge } from './i18n.js';
 import { LocalProjectStore } from './projectStore.js';
 import { UnityCatalogManager } from './unityCatalogManager.js';
 import { UnitySyncOrchestrator } from './unitySyncOrchestrator.js';
@@ -28,6 +33,7 @@ import {
 } from './bundleExporter.js';
 import {
   getDefaultWorkspaceConfigPath,
+  loadWorkspaceConfig,
   resolveInitialProjectsRoot,
   saveWorkspaceConfig,
 } from './workspaceConfig.js';
@@ -37,7 +43,9 @@ export {
   loadWorkspaceConfig,
   resolveInitialProjectsRoot,
   saveWorkspaceConfig,
+  saveWorkspaceLocale,
 } from './workspaceConfig.js';
+export { BRIDGE_TRANSLATIONS, tBridge } from './i18n.js';
 
 export interface BridgeServerOptions {
   port: number;
@@ -213,11 +221,31 @@ export function createBridgeServer(options: BridgeServerOptions) {
     void hydrateAllStoredProjects();
   }
 
-  const requireStore = (res: express.Response): LocalProjectStore | null => {
+  const getRequestLocale = (req: express.Request): SupportedLocale => {
+    const bodyLocale = (req.body as { locale?: unknown } | undefined)?.locale;
+    if (typeof bodyLocale === 'string' && bodyLocale.trim()) {
+      return normalizeLocale(bodyLocale);
+    }
+    const queryLocale = req.query?.locale;
+    if (typeof queryLocale === 'string' && queryLocale.trim()) {
+      return normalizeLocale(queryLocale);
+    }
+    const acceptLang = req.headers['accept-language'];
+    if (typeof acceptLang === 'string' && acceptLang.trim()) {
+      return detectLocaleFromAcceptLanguage(acceptLang);
+    }
+    const saved = loadWorkspaceConfig(configFilePath).locale;
+    return isSupportedLocale(saved) ? saved : 'en';
+  };
+
+  const requireStore = (
+    req: express.Request,
+    res: express.Response
+  ): LocalProjectStore | null => {
     if (!activeStore) {
+      const locale = getRequestLocale(req);
       res.status(412).json({
-        error:
-          'Features root folder is not configured. Please declare a root folder where all features and projects should be saved.',
+        error: tBridge(locale, 'error.workspaceNotConfigured'),
         code: 'WORKSPACE_NOT_CONFIGURED',
       });
       return null;
@@ -246,17 +274,20 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.put('/api/workspace', async (req, res) => {
+    const locale = getRequestLocale(req);
     try {
       const rawPath = req.body?.projectsRoot;
       const createIfMissing = req.body?.createIfMissing !== false;
       if (typeof rawPath !== 'string' || !rawPath.trim()) {
-        res.status(400).json({ error: 'A valid absolute folder path is required.' });
+        res
+          .status(400)
+          .json({ error: tBridge(locale, 'error.workspaceAbsoluteRequired') });
         return;
       }
       const trimmed = rawPath.trim();
       if (!path.isAbsolute(trimmed)) {
         res.status(400).json({
-          error: 'Please enter an absolute folder path (e.g. D:\\Projects\\MyUIStudio).',
+          error: tBridge(locale, 'error.workspaceAbsoluteExample'),
         });
         return;
       }
@@ -267,7 +298,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
         const stat = await fs.stat(resolved);
         if (!stat.isDirectory()) {
           res.status(400).json({
-            error: `Path "${resolved}" exists but is a file, not a folder.`,
+            error: tBridge(locale, 'error.workspacePathIsFile', {
+              path: resolved,
+            }),
           });
           return;
         }
@@ -278,7 +311,11 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
       if (!exists) {
         if (!createIfMissing) {
-          res.status(400).json({ error: `Folder does not exist: "${resolved}"` });
+          res.status(400).json({
+            error: tBridge(locale, 'error.workspaceFolderMissing', {
+              path: resolved,
+            }),
+          });
           return;
         }
         await fs.mkdir(resolved, { recursive: true });
@@ -303,8 +340,8 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   // Projects CRUD
-  app.get('/api/projects', async (_req, res) => {
-    const store = requireStore(res);
+  app.get('/api/projects', async (req, res) => {
+    const store = requireStore(req, res);
     if (!store) return;
     try {
       const list = await store.listProjects();
@@ -315,13 +352,14 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.post('/api/projects', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
+    const locale = getRequestLocale(req);
     try {
       const name =
         typeof req.body?.name === 'string' && req.body.name.trim()
           ? req.body.name.trim()
-          : 'Untitled UI Project';
+          : tBridge(locale, 'project.untitled');
       const project = req.body?.project ?? createStarterProject(name);
       const saved = await store.saveProject(project);
       res.status(201).json({ project: saved });
@@ -331,18 +369,20 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.get('/api/projects/:id', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
     const project = await store.loadProject(req.params.id);
     if (!project) {
-      res.status(404).json({ error: 'Project not found' });
+      res
+        .status(404)
+        .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
       return;
     }
     res.json({ project: hydrateProjectAssets(project) });
   });
 
   app.put('/api/projects/:id', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
     try {
       const project = req.body?.project ?? req.body;
@@ -358,7 +398,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
   // Incremental per-screen save (writes only the changed screen JSON file)
   app.put('/api/projects/:id/screens/:screenId', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
     try {
       const screen = req.body?.screen ?? req.body;
@@ -370,7 +410,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
         updatedAt
       );
       if (!result) {
-        res.status(404).json({ error: 'Project not found' });
+        res
+          .status(404)
+          .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
         return;
       }
       res.json({ ok: true, ...result });
@@ -381,7 +423,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
   // Incremental per-template save (writes only the changed template JSON file)
   app.put('/api/projects/:id/templates/:templateId', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
     try {
       const prefab = req.body?.prefab ?? req.body?.template ?? req.body;
@@ -393,7 +435,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
         updatedAt
       );
       if (!result) {
-        res.status(404).json({ error: 'Project not found' });
+        res
+          .status(404)
+          .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
         return;
       }
       res.json({ ok: true, ...result });
@@ -403,7 +447,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.delete('/api/projects/:id', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
     await store.deleteProject(req.params.id);
     res.json({ ok: true });
@@ -411,12 +455,14 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
   // Local Asset Upload (base64 JSON payload for simple zero-multipart ergonomics)
   app.post('/api/projects/:id/assets/sprite', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
     try {
       const { filename, base64 } = req.body ?? {};
       if (typeof filename !== 'string' || typeof base64 !== 'string') {
-        res.status(400).json({ error: 'filename and base64 are required' });
+        res.status(400).json({
+          error: tBridge(getRequestLocale(req), 'error.filenameBase64Required'),
+        });
         return;
       }
       const cleanBase64 = base64.replace(/^data:[^;]+;base64,/, '');
@@ -435,12 +481,14 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.post('/api/projects/:id/assets/font', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
     try {
       const { filename, base64 } = req.body ?? {};
       if (typeof filename !== 'string' || typeof base64 !== 'string') {
-        res.status(400).json({ error: 'filename and base64 are required' });
+        res.status(400).json({
+          error: tBridge(getRequestLocale(req), 'error.filenameBase64Required'),
+        });
         return;
       }
       const cleanBase64 = base64.replace(/^data:[^;]+;base64,/, '');
@@ -460,20 +508,21 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
   // Serve project-local assets
   app.get('/api/projects/:id/file/*', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
+    const locale = getRequestLocale(req);
     const rawParam = (req.params as unknown as Record<string, string | string[]>)['0'];
     const relPath = Array.isArray(rawParam) ? rawParam.join('/') : rawParam ?? '';
     const resolved = store.resolveProjectAssetPath(req.params.id, relPath);
     if (!resolved) {
-      res.status(403).json({ error: 'Forbidden path' });
+      res.status(403).json({ error: tBridge(locale, 'error.forbiddenPath') });
       return;
     }
     try {
       await fs.access(resolved);
       res.sendFile(resolved);
     } catch {
-      res.status(404).json({ error: 'Asset file not found' });
+      res.status(404).json({ error: tBridge(locale, 'error.assetNotFound') });
     }
   });
 
@@ -495,13 +544,16 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.post('/api/unity/sync', (req, res) => {
+    const locale = getRequestLocale(req);
     try {
       const projectPath =
         typeof req.body?.projectPath === 'string' && req.body.projectPath.trim()
           ? req.body.projectPath.trim()
           : options.defaultUnityProjectPath;
       if (!projectPath) {
-        res.status(400).json({ error: 'projectPath is required' });
+        res
+          .status(400)
+          .json({ error: tBridge(locale, 'error.projectPathRequired') });
         return;
       }
       const scanFolders: string[] = Array.isArray(req.body?.scanFolders)
@@ -519,6 +571,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         scanFolders,
         forceFull,
         editorVersionOverride,
+        locale,
       });
       res.status(202).json({ job });
     } catch (err) {
@@ -527,13 +580,16 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.get('/api/unity/sync/state', async (req, res) => {
+    const locale = getRequestLocale(req);
     try {
       const projectPath =
         typeof req.query.projectPath === 'string' && req.query.projectPath.trim()
           ? req.query.projectPath.trim()
           : options.defaultUnityProjectPath;
       if (!projectPath) {
-        res.status(400).json({ error: 'projectPath query parameter is required' });
+        res
+          .status(400)
+          .json({ error: tBridge(locale, 'error.projectPathQueryRequired') });
         return;
       }
       const reqPayload = await unityCatalog.buildIncrementalSyncRequest({
@@ -552,7 +608,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
   app.get('/api/unity/sync/jobs/:jobId', (req, res) => {
     const job = syncOrchestrator.getJobSnapshot(req.params.jobId);
     if (!job) {
-      res.status(404).json({ error: 'Sync job not found' });
+      res
+        .status(404)
+        .json({ error: tBridge(getRequestLocale(req), 'error.syncJobNotFound') });
       return;
     }
     res.json({ job });
@@ -564,6 +622,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.post('/api/unity/sync/jobs/:jobId/resolve-editor', (req, res) => {
+    const locale = getRequestLocale(req);
     try {
       const action = req.body?.action;
       let choice: UnitySyncEditorResolution;
@@ -580,12 +639,15 @@ export function createBridgeServer(options: BridgeServerOptions) {
         };
       } else {
         res.status(400).json({
-          error:
-            'Provide { action: "install" } or { action: "use-installed", editorVersion: "<version>" }.',
+          error: tBridge(locale, 'error.resolveEditorInvalidBody'),
         });
         return;
       }
-      const job = syncOrchestrator.resolveEditorChoice(req.params.jobId, choice);
+      const job = syncOrchestrator.resolveEditorChoice(
+        req.params.jobId,
+        choice,
+        locale
+      );
       res.json({ job });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -593,8 +655,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.post('/api/unity/sync/jobs/:jobId/resume', (req, res) => {
+    const locale = getRequestLocale(req);
     try {
-      const job = syncOrchestrator.resumePausedJob(req.params.jobId);
+      const job = syncOrchestrator.resumePausedJob(req.params.jobId, locale);
       res.json({ job });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -616,7 +679,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
     const parsed = unitySyncDeltaSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
-        error: 'Invalid UnitySyncDeltaPayload',
+        error: tBridge(getRequestLocale(req), 'error.invalidDeltaPayload'),
         issues: parsed.error.issues,
       });
       return;
@@ -640,7 +703,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
   app.post('/api/unity/editor/poll', (req, res) => {
     const projectPath = req.body?.projectPath;
     if (typeof projectPath !== 'string' || !projectPath.trim()) {
-      res.status(400).json({ error: 'projectPath is required' });
+      res.status(400).json({
+        error: tBridge(getRequestLocale(req), 'error.projectPathRequired'),
+      });
       return;
     }
     const result = syncOrchestrator.handleLiveEditorPoll({
@@ -686,7 +751,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
     const parsed = unitySyncCatalogSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
-        error: 'Invalid UnitySyncCatalog payload',
+        error: tBridge(getRequestLocale(req), 'error.invalidCatalogPayload'),
         issues: parsed.error.issues,
       });
       return;
@@ -720,7 +785,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
     const mode = req.query.mode === 'preview' ? 'preview' : 'full';
     const prefab = unityCatalog.getPrefabById(req.params.id, mode);
     if (!prefab) {
-      res.status(404).json({ error: 'Unity prefab not found in catalog' });
+      res.status(404).json({
+        error: tBridge(getRequestLocale(req), 'error.unityPrefabNotFound'),
+      });
       return;
     }
     res.json({ prefab });
@@ -741,15 +808,18 @@ export function createBridgeServer(options: BridgeServerOptions) {
       limit: '64mb',
     }),
     async (req, res) => {
+      const locale = getRequestLocale(req);
       try {
         const guid = req.params.guid;
         if (!guid || !Buffer.isBuffer(req.body) || req.body.length < 24) {
-          res.status(400).json({ error: 'Valid PNG binary body is required' });
+          res.status(400).json({
+            error: tBridge(locale, 'error.validPngBodyRequired'),
+          });
           return;
         }
         if (!activeRasterCache) {
           res.status(412).json({
-            error: 'Features root folder is not configured yet.',
+            error: tBridge(locale, 'error.workspaceNotConfiguredShort'),
             code: 'WORKSPACE_NOT_CONFIGURED',
           });
           return;
@@ -768,6 +838,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
   );
 
   app.get('/api/unity/asset/:guid', async (req, res) => {
+    const locale = getRequestLocale(req);
     let entry = unityCatalog.getAssetByGuid(req.params.guid);
     if (!entry) {
       await hydrateAllStoredProjects();
@@ -783,7 +854,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
         res.sendFile(cachedOnly.pngPath);
         return;
       }
-      res.status(404).json({ error: 'Unity asset GUID not indexed' });
+      res
+        .status(404)
+        .json({ error: tBridge(locale, 'error.unityGuidNotIndexed') });
       return;
     }
 
@@ -800,7 +873,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
         return;
       }
       res.status(415).json({
-        error: `Asset "${path.basename(entry.absolutePath)}" requires rasterization via Unity Editor Sync.`,
+        error: tBridge(locale, 'error.assetRequiresRasterization', {
+          name: path.basename(entry.absolutePath),
+        }),
       });
       return;
     }
@@ -810,19 +885,23 @@ export function createBridgeServer(options: BridgeServerOptions) {
       res.type(entry.mimeType);
       res.sendFile(entry.absolutePath);
     } catch {
-      res.status(404).json({ error: 'Unity asset file missing on disk' });
+      res
+        .status(404)
+        .json({ error: tBridge(locale, 'error.unityAssetMissingOnDisk') });
     }
   });
 
   // Export Endpoints
   app.post('/api/projects/:id/export/zip', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
     try {
       const project =
         req.body?.project ?? (await store.loadProject(req.params.id));
       if (!project) {
-        res.status(404).json({ error: 'Project not found' });
+        res
+          .status(404)
+          .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
         return;
       }
       const { zipBuffer } = await buildUnityExportBundle(project, store);
@@ -839,7 +918,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.post('/api/projects/:id/export/unity', async (req, res) => {
-    const store = requireStore(res);
+    const store = requireStore(req, res);
     if (!store) return;
     try {
       const project =
@@ -847,9 +926,12 @@ export function createBridgeServer(options: BridgeServerOptions) {
       const unityProjectPath =
         req.body?.unityProjectPath || options.defaultUnityProjectPath;
       if (!project || !unityProjectPath) {
-        res
-          .status(400)
-          .json({ error: 'project and unityProjectPath are required' });
+        res.status(400).json({
+          error: tBridge(
+            getRequestLocale(req),
+            'error.projectAndUnityPathRequired'
+          ),
+        });
         return;
       }
       const result = await exportDirectToUnityProject(

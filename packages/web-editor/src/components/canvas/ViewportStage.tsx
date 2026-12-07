@@ -32,6 +32,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AlternativeKind } from '@unity-ui-studio/schema';
+import { useI18n } from '../../i18n';
 
 interface SnapGuide {
   orientation: 'v' | 'h';
@@ -54,6 +55,7 @@ const RESIZE_HANDLES: {
 ];
 
 export const ViewportStage: React.FC = () => {
+  const { t } = useI18n();
   const project = useStudioStore((s) => s.project);
   const advancedMode = useStudioStore((s) => s.advancedMode);
   const activeScreenId = useStudioStore((s) => s.activeScreenId);
@@ -633,7 +635,7 @@ export const ViewportStage: React.FC = () => {
         <div className="relative flex items-center justify-between gap-2 px-3 py-1.5 bg-[#191a20] border-b border-zinc-800 text-xs shrink-0">
           <div className="flex items-center gap-1.5 overflow-x-auto min-w-0">
             <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500 shrink-0 mr-1">
-              Variants
+              {t('viewport.variants')}
             </span>
 
             {/* Default Pill */}
@@ -645,7 +647,7 @@ export const ViewportStage: React.FC = () => {
                   : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
               }`}
             >
-              Default
+              {t('common.default')}
             </button>
 
             {/* Alternative / State Pills */}
@@ -683,7 +685,7 @@ export const ViewportStage: React.FC = () => {
               className="flex items-center gap-1 px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium cursor-pointer shrink-0"
             >
               <Plus className="w-3 h-3 text-purple-400" />
-              Alternative / State
+              {t('viewport.alternativeStateBtn')}
             </button>
           </div>
 
@@ -698,18 +700,21 @@ export const ViewportStage: React.FC = () => {
                     activeAlt.kind === 'state' ? 'visual' : 'state'
                   )
                 }
-                title="Switch between State and Visual Alternative"
+                title={t('viewport.switchKindTooltip')}
                 className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] text-zinc-300 cursor-pointer"
               >
-                {activeAlt.kind === 'state' ? 'State' : 'Visual'}
+                {activeAlt.kind === 'state' ? t('common.state') : t('common.visual')}
               </button>
               <button
                 onClick={() => {
-                  const next = window.prompt('Rename alternative:', activeAlt.name);
+                  const next = window.prompt(
+                    t('viewport.renamePrompt'),
+                    activeAlt.name
+                  );
                   if (next)
                     renameScreenAlternative(activeScreen.id, activeAlt.id, next);
                 }}
-                title="Rename Alternative"
+                title={t('viewport.renameTooltip')}
                 className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
               >
                 <Pencil className="w-3 h-3" />
@@ -718,7 +723,7 @@ export const ViewportStage: React.FC = () => {
                 onClick={() =>
                   duplicateScreenAlternative(activeScreen.id, activeAlt.id)
                 }
-                title="Duplicate Alternative"
+                title={t('viewport.duplicateTooltip')}
                 className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
               >
                 <Copy className="w-3 h-3" />
@@ -727,18 +732,22 @@ export const ViewportStage: React.FC = () => {
                 onClick={() =>
                   promoteAlternativeToDefault(activeScreen.id, activeAlt.id)
                 }
-                title="Promote to Default (keeps old default as alternative)"
+                title={t('viewport.promoteTooltip')}
                 className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[10px] font-medium cursor-pointer"
               >
-                <Star className="w-3 h-3" /> Set Default
+                <Star className="w-3 h-3" /> {t('viewport.setDefault')}
               </button>
               <button
                 onClick={() => {
-                  if (window.confirm(`Delete "${activeAlt.name}"?`)) {
+                  if (
+                    window.confirm(
+                      t('viewport.deleteAltConfirm', { name: activeAlt.name })
+                    )
+                  ) {
                     deleteScreenAlternative(activeScreen.id, activeAlt.id);
                   }
                 }}
-                title="Delete Alternative"
+                title={t('sidebar.deleteAlternativeTooltip')}
                 className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-red-400 cursor-pointer"
               >
                 <Trash2 className="w-3 h-3" />
@@ -751,7 +760,7 @@ export const ViewportStage: React.FC = () => {
             <div className="absolute left-3 top-10 w-80 bg-[#22242c] border border-zinc-700 rounded-xl shadow-2xl p-3 z-50 space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-zinc-100">
-                  New Screen / Popup Alternative
+                  {t('viewport.newAltTitle')}
                 </span>
                 <button
                   onClick={() => setNewAltOpen(false)}
@@ -765,7 +774,7 @@ export const ViewportStage: React.FC = () => {
                 autoFocus
                 value={newAltName}
                 onChange={(e) => setNewAltName(e.target.value)}
-                placeholder='e.g. "Empty State", "Loading", "Visual Option B"'
+                placeholder={t('viewport.newAltPlaceholder')}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
               />
               <div className="grid grid-cols-2 gap-1.5">
@@ -777,7 +786,7 @@ export const ViewportStage: React.FC = () => {
                       : 'bg-zinc-900 border-zinc-700 text-zinc-400'
                   }`}
                 >
-                  <Activity className="w-3.5 h-3.5" /> UI State
+                  <Activity className="w-3.5 h-3.5" /> {t('viewport.uiState')}
                 </button>
                 <button
                   onClick={() => setNewAltKind('visual')}
@@ -787,7 +796,7 @@ export const ViewportStage: React.FC = () => {
                       : 'bg-zinc-900 border-zinc-700 text-zinc-400'
                   }`}
                 >
-                  <Palette className="w-3.5 h-3.5" /> Visual Option
+                  <Palette className="w-3.5 h-3.5" /> {t('viewport.visualOption')}
                 </button>
               </div>
               <div className="flex items-center gap-3 text-[11px] text-zinc-300">
@@ -798,7 +807,7 @@ export const ViewportStage: React.FC = () => {
                     onChange={() => setNewAltSource('current')}
                     className="accent-blue-500"
                   />
-                  Clone current view
+                  {t('viewport.cloneCurrentView')}
                 </label>
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input
@@ -807,7 +816,7 @@ export const ViewportStage: React.FC = () => {
                     onChange={() => setNewAltSource('blank')}
                     className="accent-blue-500"
                   />
-                  Start blank
+                  {t('viewport.startBlank')}
                 </label>
               </div>
               <div className="flex justify-end gap-1.5 pt-1">
@@ -815,15 +824,21 @@ export const ViewportStage: React.FC = () => {
                   onClick={() => setNewAltOpen(false)}
                   className="px-2.5 py-1 rounded bg-zinc-800 text-zinc-300 cursor-pointer"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
                 <button
                   onClick={() => {
                     const finalName =
                       newAltName.trim() ||
                       (newAltKind === 'state'
-                        ? `State ${screenAlternatives.length + 1}`
-                        : `Option ${String.fromCharCode(66 + screenAlternatives.length)}`);
+                        ? t('viewport.defaultStateName', {
+                            index: screenAlternatives.length + 1,
+                          })
+                        : t('viewport.defaultVisualName', {
+                            letter: String.fromCharCode(
+                              66 + screenAlternatives.length
+                            ),
+                          }));
                     addScreenAlternative(
                       activeScreen.id,
                       finalName,
@@ -834,7 +849,7 @@ export const ViewportStage: React.FC = () => {
                   }}
                   className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
                 >
-                  Create
+                  {t('common.create')}
                 </button>
               </div>
             </div>
@@ -861,24 +876,26 @@ export const ViewportStage: React.FC = () => {
             <span className="truncate">
               {activeScreen.unityPrefabLink.mode === 'direct' ? (
                 <>
-                  <strong>Prefab Direto Unity:</strong>{' '}
+                  <strong>{t('viewport.banner.directPrefix')}</strong>{' '}
                   <code className="px-1 py-0.5 rounded bg-black/30 text-[10px]">
                     {activeScreen.unityPrefabLink.unityAssetPath ??
                       activeScreen.unityPrefabLink.sourcePrefabName}
                   </code>{' '}
-                  — exportar esta feature <strong>alterará este prefab original na Unity</strong>{' '}
+                  {t('viewport.banner.directMiddle')}{' '}
+                  <strong>{t('viewport.banner.directStrong')}</strong>{' '}
                   {activeAlt
-                    ? '(apenas a aba Default altera o prefab original)'
-                    : '(retendo GUID)'}
+                    ? t('viewport.banner.directAltNote')
+                    : t('viewport.banner.directGuidNote')}
                 </>
               ) : (
                 <>
-                  <strong>Prefab Variant Unity:</strong> herdando de{' '}
+                  <strong>{t('viewport.banner.variantPrefix')}</strong>{' '}
+                  {t('viewport.banner.variantInheriting')}{' '}
                   <code className="px-1 py-0.5 rounded bg-black/30 text-[10px]">
                     {activeScreen.unityPrefabLink.unityAssetPath ??
                       activeScreen.unityPrefabLink.sourcePrefabName}
                   </code>{' '}
-                  — exportará como Prefab Variant na pasta da Feature (original intacto)
+                  {t('viewport.banner.variantSuffix')}
                 </>
               )}
             </span>
@@ -898,10 +915,11 @@ export const ViewportStage: React.FC = () => {
           <div className="flex items-center gap-2 text-purple-200 font-medium">
             <Box className="w-4 h-4 text-purple-400" />
             <span>
-              Template Isolation Mode: <strong>{editingPrefab.name}</strong>
+              {t('viewport.templateIsolationPrefix')}{' '}
+              <strong>{editingPrefab.name}</strong>
             </span>
             <span className="text-purple-300/70">
-              (edits propagate to all instances automatically)
+              {t('viewport.templateIsolationNote')}
             </span>
           </div>
           <button
@@ -909,7 +927,7 @@ export const ViewportStage: React.FC = () => {
             className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white font-medium cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Screen
+            {t('viewport.backToScreen')}
           </button>
         </div>
       )}
@@ -919,13 +937,16 @@ export const ViewportStage: React.FC = () => {
           <div className="flex items-center gap-2">
             <Layers className="w-3.5 h-3.5 text-amber-400" />
             <span>
-              Editing <strong>Popup</strong> (overlay — floats above active
-              Screen, does not occupy 100% of Canvas)
+              {t('viewport.editingPopupPrefix')}{' '}
+              <strong>{t('common.popup')}</strong>{' '}
+              {t('viewport.editingPopupSuffix')}
             </span>
           </div>
           <div className="flex items-center gap-2">
             <Eye className="w-3.5 h-3.5 text-amber-300" />
-            <span className="text-amber-200/80">Preview over screen:</span>
+            <span className="text-amber-200/80">
+              {t('viewport.previewOverScreen')}
+            </span>
             <select
               value={activePopupOptions?.previewBackdropScreenId ?? ''}
               onChange={(e) =>
@@ -935,7 +956,7 @@ export const ViewportStage: React.FC = () => {
               }
               className="bg-zinc-900 border border-amber-500/40 rounded px-2 py-0.5 text-xs text-zinc-100"
             >
-              <option value="">Checkerboard (None)</option>
+              <option value="">{t('viewport.checkerboardNone')}</option>
               {availableBackdropScreens.map((sc) => (
                 <option key={sc.id} value={sc.id}>
                   {sc.name}
@@ -982,12 +1003,12 @@ export const ViewportStage: React.FC = () => {
             <div className="flex items-center gap-2 font-medium text-zinc-200">
               <span>
                 {editingPrefab
-                  ? `Template: ${editingPrefab.name}`
+                  ? t('inspector.templateHeader', { name: editingPrefab.name })
                   : activeScreen
                     ? activeAlt
                       ? `${activeScreen.name} · ${activeAlt.name}`
                       : activeScreen.name
-                    : 'No Screen'}
+                    : t('viewport.noScreen')}
               </span>
               {!editingPrefab && activeAlt && (
                 <span
@@ -997,7 +1018,9 @@ export const ViewportStage: React.FC = () => {
                       : 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
                   }`}
                 >
-                  {activeAlt.kind === 'state' ? 'State' : 'Visual Alt'}
+                  {activeAlt.kind === 'state'
+                    ? t('common.state')
+                    : t('viewport.visualAltBadge')}
                 </span>
               )}
               {!editingPrefab && activeScreen && (
@@ -1009,16 +1032,19 @@ export const ViewportStage: React.FC = () => {
                   }`}
                 >
                   {activeScreen.kind === 'screen'
-                    ? 'Screen · 100% Canvas'
-                    : 'Popup · Overlay'}
+                    ? t('viewport.screenFullBadge')
+                    : t('viewport.popupOverlayBadge')}
                 </span>
               )}
             </div>
             <div className="text-zinc-400 font-mono text-[0.85em]">
-              Canvas {Math.round(metrics.canvasWidth)}×
-              {Math.round(metrics.canvasHeight)}u · Scale{' '}
-              {metrics.scaleFactor.toFixed(3)}x ({activePreset.width}×
-              {activePreset.height}px)
+              {t('viewport.canvasMeta', {
+                width: Math.round(metrics.canvasWidth),
+                height: Math.round(metrics.canvasHeight),
+                scale: metrics.scaleFactor.toFixed(3),
+                presetW: activePreset.width,
+                presetH: activePreset.height,
+              })}
             </div>
           </div>
 
@@ -1261,7 +1287,7 @@ export const ViewportStage: React.FC = () => {
                                 primarySelectedRect
                               )
                             }
-                            title="Rotate (Shift for 15° snap)"
+                            title={t('viewport.rotateTooltip')}
                             className="pointer-events-auto absolute left-1/2 -translate-x-1/2 rounded-full bg-white cursor-grab shadow"
                             style={{
                               top: `${-32 * invZoom}px`,
@@ -1333,11 +1359,11 @@ export const ViewportStage: React.FC = () => {
           <div className="w-px h-3.5 bg-zinc-700 mx-1" />
           <button
             onClick={fitToViewport}
-            title="Fit Canvas to Viewport"
+            title={t('viewport.fitTooltip')}
             className="p-1 hover:bg-zinc-700/70 rounded cursor-pointer flex items-center gap-1"
           >
             <Maximize2 className="w-3.5 h-3.5" />
-            <span>Fit</span>
+            <span>{t('viewport.fit')}</span>
           </button>
         </div>
       </div>

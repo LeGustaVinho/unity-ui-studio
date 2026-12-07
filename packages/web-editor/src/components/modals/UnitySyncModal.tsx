@@ -25,25 +25,38 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { type TranslationKey, useI18n } from '../../i18n';
 
-function formatModeLabel(mode?: UnitySyncJobSnapshot['mode']): string {
+const STEP_LABEL_KEYS: Record<string, TranslationKey> = {
+  cli: 'modal.unitySync.step.cli',
+  project: 'modal.unitySync.step.project',
+  diff: 'modal.unitySync.step.diff',
+  editor: 'modal.unitySync.step.editor',
+  license: 'modal.unitySync.step.license',
+  package: 'modal.unitySync.step.package',
+  'unity-sync': 'modal.unitySync.step.unity-sync',
+  apply: 'modal.unitySync.step.apply',
+};
+
+function getModeLabelKey(mode?: UnitySyncJobSnapshot['mode']): TranslationKey {
   switch (mode) {
     case 'fast-noop':
-      return 'Instant Cache Check';
+      return 'modal.unitySync.mode.fast-noop';
     case 'fast-prune':
-      return 'Fast Incremental Prune';
+      return 'modal.unitySync.mode.fast-prune';
     case 'headless-cli':
-      return 'Headless Unity CLI';
+      return 'modal.unitySync.mode.headless-cli';
     case 'live-pipeline':
-      return 'Live Unity Editor (Pipeline)';
+      return 'modal.unitySync.mode.live-pipeline';
     case 'live-bridge':
-      return 'Live Unity Editor';
+      return 'modal.unitySync.mode.live-bridge';
     default:
-      return 'Unity Sync';
+      return 'modal.unitySync.mode.default';
   }
 }
 
 export const UnitySyncModal: React.FC = () => {
+  const { t } = useI18n();
   const open = useStudioStore((s) => s.unitySyncModalOpen);
   const project = useStudioStore((s) => s.project);
   const bridgeOnline = useStudioStore((s) => s.bridgeOnline);
@@ -145,7 +158,7 @@ export const UnitySyncModal: React.FC = () => {
       list.push({
         name: r.projectName || r.projectPath.split(/[\\/]/).pop() || r.projectPath,
         path: r.projectPath,
-        badge: 'Open',
+        badge: t('modal.unitySync.openBadge'),
       });
     }
     for (const p of envStatus?.registeredProjects ?? []) {
@@ -165,9 +178,7 @@ export const UnitySyncModal: React.FC = () => {
     setLocalError(null);
     const trimmedPath = projectPath.trim();
     if (!trimmedPath) {
-      setLocalError(
-        'Enter the absolute path to your local Unity project folder (must contain an Assets/ folder).'
-      );
+      setLocalError(t('modal.unitySync.pathRequiredError'));
       return;
     }
 
@@ -205,7 +216,7 @@ export const UnitySyncModal: React.FC = () => {
       await bridgeApi.cancelUnitySyncJob(activeJob.jobId);
       const fresh = await bridgeApi.getUnitySyncJob(activeJob.jobId);
       setActiveJob(fresh);
-      showToast('Unity Sync cancelled.');
+      showToast(t('modal.unitySync.cancelledToast'));
     } catch {
       // ignore
     } finally {
@@ -241,9 +252,9 @@ export const UnitySyncModal: React.FC = () => {
     try {
       const res = await bridgeApi.startUnityAuthLogin();
       if (!res.ok) {
-        setLocalError(res.message || 'Unity sign-in did not complete.');
+        setLocalError(res.message || t('modal.unitySync.authIncomplete'));
       } else {
-        showToast('Signed in to Unity. Resuming sync...');
+        showToast(t('modal.unitySync.authResuming'));
         const updated = await bridgeApi.resumeUnitySyncJob(activeJob.jobId);
         setActiveJob(updated);
       }
@@ -263,9 +274,9 @@ export const UnitySyncModal: React.FC = () => {
     try {
       const res = await bridgeApi.activateUnityLicense(mode);
       if (!res.ok) {
-        setLocalError(res.message || 'Unity license activation failed.');
+        setLocalError(res.message || t('modal.unitySync.licenseFailed'));
       } else {
-        showToast('Unity license activated. Resuming sync...');
+        showToast(t('modal.unitySync.licenseResuming'));
         const updated = await bridgeApi.resumeUnitySyncJob(activeJob.jobId);
         setActiveJob(updated);
       }
@@ -295,7 +306,7 @@ export const UnitySyncModal: React.FC = () => {
     const text = [
       err.title,
       err.message,
-      err.hint ? `Hint: ${err.hint}` : '',
+      err.hint ? t('modal.export.copyHintPrefix', { hint: err.hint }) : '',
       ...(err.details ?? []),
     ]
       .filter(Boolean)
@@ -330,14 +341,14 @@ export const UnitySyncModal: React.FC = () => {
         <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800 shrink-0">
           <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
             <FolderSync className="w-4 h-4 text-blue-400" />
-            <span>Sync with Unity Project</span>
+            <span>{t('modal.unitySync.title')}</span>
           </div>
           <button
             onClick={() => setOpen(false)}
             title={
               isRunning
-                ? 'Close dialog (sync continues in background)'
-                : 'Close'
+                ? t('modal.unitySync.closeRunningTooltip')
+                : t('common.close')
             }
             className="p-1 rounded hover:bg-zinc-800 text-zinc-400 cursor-pointer"
           >
@@ -361,7 +372,11 @@ export const UnitySyncModal: React.FC = () => {
                   bridgeOnline ? 'bg-emerald-400' : 'bg-red-400'
                 }`}
               />
-              Bridge: {bridgeOnline ? 'Connected' : 'Offline'}
+              {t('modal.unitySync.bridgeLabel', {
+                status: bridgeOnline
+                  ? t('modal.unitySync.connected')
+                  : t('modal.unitySync.offline'),
+              })}
             </span>
 
             <span
@@ -382,16 +397,22 @@ export const UnitySyncModal: React.FC = () => {
               )}
               Unity CLI:{' '}
               {loadingEnv
-                ? 'Checking...'
+                ? t('modal.unitySync.cliChecking')
                 : envStatus?.cliInstalled
-                  ? `v${envStatus.cliVersion || 'ready'}`
-                  : 'Will auto-install on Sync'}
+                  ? t('modal.unitySync.cliReady', {
+                      version: envStatus.cliVersion || 'ready',
+                    })
+                  : t('modal.unitySync.cliAutoInstall')}
             </span>
 
             {matchingRunningEditor && (
               <span className="px-2 py-1 rounded-full flex items-center gap-1.5 font-medium bg-purple-500/15 text-purple-300 border border-purple-500/30">
                 <span className="w-2 h-2 rounded-full bg-purple-400" />
-                Open Unity Editor ({matchingRunningEditor.editorVersion || 'active'})
+                {t('modal.unitySync.openEditorBadge', {
+                  version:
+                    matchingRunningEditor.editorVersion ||
+                    t('modal.unitySync.active'),
+                })}
               </span>
             )}
           </div>
@@ -400,7 +421,7 @@ export const UnitySyncModal: React.FC = () => {
           <div className="space-y-1.5">
             <label className="block space-y-1">
               <span className="text-zinc-300 font-medium">
-                Local Unity Project Folder
+                {t('modal.unitySync.projectFolderLabel')}
               </span>
               <div className="flex items-center gap-1.5">
                 <input
@@ -408,7 +429,7 @@ export const UnitySyncModal: React.FC = () => {
                   disabled={isRunning}
                   value={projectPath}
                   onChange={(e) => setProjectPath(e.target.value)}
-                  placeholder="D:\path\to\YourUnityProject (or /Users/.../YourUnityProject)"
+                  placeholder={t('modal.unitySync.projectFolderPlaceholder')}
                   className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 font-mono focus:outline-none focus:border-blue-500 disabled:opacity-50"
                 />
                 {window.uistudioDesktop?.isDesktop && (
@@ -417,14 +438,15 @@ export const UnitySyncModal: React.FC = () => {
                     disabled={isRunning}
                     onClick={async () => {
                       const picked = await window.uistudioDesktop?.pickFolder(
-                        projectPath.trim() || undefined
+                        projectPath.trim() || undefined,
+                        t('modal.unitySync.pickProjectTitle')
                       );
                       if (picked) setProjectPath(picked);
                     }}
                     className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs text-zinc-100 cursor-pointer shrink-0 disabled:opacity-40"
                   >
                     <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
-                    Browse...
+                    {t('common.browse')}
                   </button>
                 )}
               </div>
@@ -432,7 +454,9 @@ export const UnitySyncModal: React.FC = () => {
 
             {detectedProjects.length > 0 && !isRunning && (
               <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                <span className="text-[10px] text-zinc-500">Detected:</span>
+                <span className="text-[10px] text-zinc-500">
+                  {t('modal.unitySync.detected')}
+                </span>
                 {detectedProjects.map((proj) => (
                   <button
                     key={proj.path}
@@ -458,7 +482,7 @@ export const UnitySyncModal: React.FC = () => {
           {/* Scan Folders */}
           <label className="block space-y-1">
             <span className="text-zinc-300 font-medium">
-              Asset Folders to Sync (one per line, relative to Unity project)
+              {t('modal.unitySync.scanFoldersLabel')}
             </span>
             <textarea
               rows={2}
@@ -472,11 +496,9 @@ export const UnitySyncModal: React.FC = () => {
           {/* Concise Explanation */}
           {!activeJob && (
             <div className="p-3 rounded-lg bg-zinc-900/75 border border-zinc-800 text-[11px] text-zinc-400 leading-relaxed">
-              Automatically syncs sprites (with exact 9-slice &amp; PPU), fonts,
-              SpriteAtlases, nested prefabs, prefab variants, and round-trip
-              components using <strong className="text-zinc-200">Unity CLI</strong>{' '}
-              — no need to open Unity manually. Only added, modified, or removed
-              assets are synced.
+              {t('modal.unitySync.explanationPrefix')}{' '}
+              <strong className="text-zinc-200">Unity CLI</strong>{' '}
+              {t('modal.unitySync.explanationSuffix')}
             </div>
           )}
 
@@ -562,7 +584,11 @@ export const UnitySyncModal: React.FC = () => {
                       )}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="font-medium truncate">{step.label}</div>
+                      <div className="font-medium truncate">
+                        {STEP_LABEL_KEYS[step.id]
+                          ? t(STEP_LABEL_KEYS[step.id])
+                          : step.label}
+                      </div>
                       {step.detail && (
                         <div className="text-[10px] opacity-80 truncate">
                           {step.detail}
@@ -598,7 +624,7 @@ export const UnitySyncModal: React.FC = () => {
                             0 && (
                             <div className="space-y-1.5">
                               <div className="text-[10px] uppercase tracking-wider text-amber-200/80 font-semibold">
-                                Option 1 — Use an already-installed Unity 6+ version
+                                {t('modal.unitySync.option1Installed')}
                               </div>
                               <div className="flex items-center gap-2 flex-wrap">
                                 <select
@@ -626,12 +652,11 @@ export const UnitySyncModal: React.FC = () => {
                                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
                                 >
                                   <Play className="w-3.5 h-3.5" />
-                                  Use Installed Version
+                                  {t('modal.unitySync.useInstalledBtn')}
                                 </button>
                               </div>
                               <div className="text-[10px] text-amber-200/75">
-                                Note: Using a different Unity version may cause
-                                Unity to reimport project assets on first run.
+                                {t('modal.unitySync.reimportNote')}
                               </div>
                             </div>
                           )}
@@ -639,8 +664,8 @@ export const UnitySyncModal: React.FC = () => {
                         <div className="space-y-1.5 pt-1 border-t border-amber-500/15">
                           <div className="text-[10px] uppercase tracking-wider text-amber-200/80 font-semibold">
                             {activeJob.actionRequired.installedEditors?.length
-                              ? 'Option 2 — Install exact project version'
-                              : 'Install exact project version'}
+                              ? t('modal.unitySync.option2Install')
+                              : t('modal.unitySync.installExactTitle')}
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
                             <button
@@ -650,11 +675,14 @@ export const UnitySyncModal: React.FC = () => {
                               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5" />
-                              Confirm &amp; Install Unity{' '}
-                              {activeJob.actionRequired.requiredEditorVersion}
+                              {t('modal.unitySync.confirmInstallBtn', {
+                                version:
+                                  activeJob.actionRequired
+                                    .requiredEditorVersion ?? '',
+                              })}
                             </button>
                             <span className="text-[10px] text-amber-200/75">
-                              Downloads ~3–6 GB. You can cancel at any time.
+                              {t('modal.unitySync.downloadSizeNote')}
                             </span>
                           </div>
                         </div>
@@ -675,7 +703,7 @@ export const UnitySyncModal: React.FC = () => {
                           ) : (
                             <KeyRound className="w-3.5 h-3.5" />
                           )}
-                          Sign in to Unity &amp; Resume
+                          {t('modal.unitySync.signInBtn')}
                         </button>
                         <button
                           type="button"
@@ -683,7 +711,7 @@ export const UnitySyncModal: React.FC = () => {
                           onClick={() => void handleResumeManually()}
                           className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
                         >
-                          I already signed in
+                          {t('modal.unitySync.alreadySignedInBtn')}
                         </button>
                       </div>
                     )}
@@ -699,7 +727,7 @@ export const UnitySyncModal: React.FC = () => {
                           }
                           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
                         >
-                          Activate Account License
+                          {t('modal.unitySync.activateAccountLicense')}
                         </button>
                         <button
                           type="button"
@@ -709,7 +737,7 @@ export const UnitySyncModal: React.FC = () => {
                           }
                           className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
                         >
-                          Activate Free Personal License
+                          {t('modal.unitySync.activatePersonalLicense')}
                         </button>
                       </div>
                     )}
@@ -719,7 +747,7 @@ export const UnitySyncModal: React.FC = () => {
                       <div className="flex items-center gap-2 pt-1">
                         <Loader2 className="w-3.5 h-3.5 text-amber-300 animate-spin" />
                         <span className="text-[10px] text-amber-200/90">
-                          Waiting automatically for Unity Editor to connect...
+                          {t('modal.unitySync.waitingEditor')}
                         </span>
                         <button
                           type="button"
@@ -727,7 +755,7 @@ export const UnitySyncModal: React.FC = () => {
                           onClick={() => void handleResumeManually()}
                           className="ml-auto px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 cursor-pointer"
                         >
-                          Retry Now
+                          {t('modal.unitySync.retryNow')}
                         </button>
                       </div>
                     )}
@@ -749,8 +777,10 @@ export const UnitySyncModal: React.FC = () => {
                     )}
                     <Terminal className="w-3 h-3" />
                     <span>
-                      {showLogs ? 'Hide' : 'Show'} technical log (
-                      {activeJob.logs.length})
+                      {t('modal.unitySync.technicalLogToggle', {
+                        action: showLogs ? t('common.hide') : t('common.show'),
+                        count: activeJob.logs.length,
+                      })}
                     </span>
                   </button>
                   {showLogs && (
@@ -786,7 +816,7 @@ export const UnitySyncModal: React.FC = () => {
                   className="flex items-center gap-1 px-2 py-1 rounded bg-red-900/60 hover:bg-red-800/70 text-[10px] text-red-100 shrink-0 cursor-pointer"
                 >
                   <Copy className="w-3 h-3" />
-                  {copiedError ? 'Copied' : 'Copy'}
+                  {copiedError ? t('common.copied') : t('common.copy')}
                 </button>
               </div>
               {activeJob.error.details && activeJob.error.details.length > 0 && (
@@ -818,24 +848,33 @@ export const UnitySyncModal: React.FC = () => {
                 )}
                 <div className="space-y-1">
                   <div>
-                    Completed via{' '}
-                    <strong>{formatModeLabel(activeJob.mode)}</strong> in{' '}
+                    {t('modal.unitySync.completedVia')}{' '}
+                    <strong>{t(getModeLabelKey(activeJob.mode))}</strong>{' '}
+                    {t('modal.unitySync.inSeconds')}{' '}
                     <strong>{displayElapsedSec}s</strong>
                     {activeJob.stats && (
                       <span className="ml-1.5 font-mono text-[10px] opacity-90">
-                        (+{activeJob.stats.added} added · ~
-                        {activeJob.stats.modified} modified · -
-                        {activeJob.stats.removed} removed ·{' '}
-                        {activeJob.stats.unchanged} unchanged)
+                        {t('modal.unitySync.statsSummary', {
+                          added: activeJob.stats.added,
+                          modified: activeJob.stats.modified,
+                          removed: activeJob.stats.removed,
+                          unchanged: activeJob.stats.unchanged,
+                        })}
                       </span>
                     )}
                   </div>
                   <div className="opacity-90">
-                    Catalog total: <strong>{activeJob.summary.sprites}</strong>{' '}
-                    sprites ({activeJob.summary.nineSlice} 9-sliced),{' '}
-                    <strong>{activeJob.summary.atlases}</strong> atlases,{' '}
-                    <strong>{activeJob.summary.fonts}</strong> fonts,{' '}
-                    <strong>{activeJob.summary.prefabs}</strong> UI templates.
+                    {t('modal.unitySync.catalogTotal')}{' '}
+                    <strong>{activeJob.summary.sprites}</strong>{' '}
+                    {t('modal.unitySync.catalogSprites', {
+                      nineSlice: activeJob.summary.nineSlice,
+                    })}{' '}
+                    <strong>{activeJob.summary.atlases}</strong>{' '}
+                    {t('modal.unitySync.catalogAtlases')}{' '}
+                    <strong>{activeJob.summary.fonts}</strong>{' '}
+                    {t('modal.unitySync.catalogFonts')}{' '}
+                    <strong>{activeJob.summary.prefabs}</strong>{' '}
+                    {t('modal.unitySync.catalogTemplates')}
                   </div>
                 </div>
               </div>
@@ -846,8 +885,10 @@ export const UnitySyncModal: React.FC = () => {
                     onClick={() => setShowWarnings((w) => !w)}
                     className="text-[10px] font-semibold underline cursor-pointer"
                   >
-                    {showWarnings ? 'Hide' : 'Show'} Warnings (
-                    {activeJob.summary.warnings.length})
+                    {t('modal.export.warningsToggle', {
+                      action: showWarnings ? t('common.hide') : t('common.show'),
+                      count: activeJob.summary.warnings.length,
+                    })}
                   </button>
                   {showWarnings && (
                     <ul className="list-disc pl-5 mt-1 space-y-0.5 text-[10px] max-h-28 overflow-y-auto">
@@ -856,8 +897,9 @@ export const UnitySyncModal: React.FC = () => {
                       ))}
                       {activeJob.summary.warnings.length > 30 && (
                         <li>
-                          ... and {activeJob.summary.warnings.length - 30} more
-                          warning(s)
+                          {t('modal.unitySync.moreWarnings', {
+                            count: activeJob.summary.warnings.length - 30,
+                          })}
                         </li>
                       )}
                     </ul>
@@ -878,7 +920,7 @@ export const UnitySyncModal: React.FC = () => {
               onChange={(e) => setForceFull(e.target.checked)}
               className="rounded border-zinc-600 bg-zinc-800 accent-blue-500"
             />
-            <span>Force full resync</span>
+            <span>{t('modal.unitySync.forceFull')}</span>
           </label>
 
           <div className="flex items-center gap-2">
@@ -886,7 +928,9 @@ export const UnitySyncModal: React.FC = () => {
               onClick={() => setOpen(false)}
               className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer"
             >
-              {isRunning ? 'Run in Background' : 'Close'}
+              {isRunning
+                ? t('modal.unitySync.runInBackground')
+                : t('common.close')}
             </button>
 
             {isRunning ? (
@@ -896,7 +940,7 @@ export const UnitySyncModal: React.FC = () => {
                 className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
               >
                 <Square className="w-3 h-3 fill-current" />
-                Cancel Sync
+                {t('modal.unitySync.cancelSync')}
               </button>
             ) : (
               <button
@@ -909,7 +953,7 @@ export const UnitySyncModal: React.FC = () => {
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5" />
                 )}
-                Sync with Unity
+                {t('modal.unitySync.syncWithUnity')}
               </button>
             )}
           </div>

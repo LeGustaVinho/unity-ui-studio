@@ -11,6 +11,7 @@ import {
   UnitySyncEditorResolution,
   UnitySyncJobSnapshot,
 } from '@unity-ui-studio/schema';
+import { getLocale, t } from '../i18n';
 
 export type {
   UnityEnvironmentStatus,
@@ -68,7 +69,8 @@ async function parseErrorResponse(res: Response): Promise<BridgeApiError> {
         const details = Array.isArray(parsed.issues)
           ? parsed.issues.slice(0, 10).map((iss) => {
               const p = Array.isArray(iss.path) ? iss.path.join('.') : '';
-              return p ? `${p}: ${iss.message ?? 'Invalid value'}` : (iss.message ?? 'Invalid value');
+              const msg = iss.message ?? t('bridge.invalidValue');
+              return p ? `${p}: ${msg}` : msg;
             })
           : [];
         return new BridgeApiError(parsed.error, res.status, details);
@@ -78,14 +80,11 @@ async function parseErrorResponse(res: Response): Promise<BridgeApiError> {
     }
   }
   if (res.status === 413) {
-    return new BridgeApiError(
-      'Payload Too Large (HTTP 413): The project or catalog exceeded the Bridge Server limit.',
-      413
-    );
+    return new BridgeApiError(t('bridge.payloadTooLarge'), 413);
   }
   if (res.status >= 500) {
     return new BridgeApiError(
-      raw || `Bridge Server internal error (HTTP ${res.status}).`,
+      raw || t('bridge.internalError', { status: res.status }),
       res.status
     );
   }
@@ -99,15 +98,14 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
       ...init,
       headers: {
         'Content-Type': 'application/json',
+        'Accept-Language': getLocale(),
         ...(init?.headers ?? {}),
       },
     });
   } catch (err) {
-    throw new BridgeApiError(
-      'Cannot reach Companion Bridge Server (:4173). Make sure Unity UI Studio is running locally.',
-      0,
-      [err instanceof Error ? err.message : String(err)]
-    );
+    throw new BridgeApiError(t('bridge.cannotReach'), 0, [
+      err instanceof Error ? err.message : String(err),
+    ]);
   }
   if (!res.ok) {
     throw await parseErrorResponse(res);
@@ -265,6 +263,7 @@ export const bridgeApi = {
           scanFolders,
           forceFull: Boolean(options?.forceFull),
           editorVersionOverride: options?.editorVersionOverride,
+          locale: getLocale(),
         }),
       }
     );
@@ -357,23 +356,24 @@ export const bridgeApi = {
     project: UIStudioProject,
     onProgress?: (percent: number, stage: string) => void
   ): Promise<Blob> {
-    onProgress?.(20, 'Sending project to Bridge Server...');
+    onProgress?.(20, t('bridge.sendingToBridge'));
     let res: Response;
     try {
       res = await fetch(
         `/api/projects/${encodeURIComponent(project.id)}/export/zip`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept-Language': getLocale(),
+          },
           body: JSON.stringify({ project }),
         }
       );
     } catch (err) {
-      throw new BridgeApiError(
-        'Cannot reach Companion Bridge Server (:4173) to build ZIP bundle.',
-        0,
-        [err instanceof Error ? err.message : String(err)]
-      );
+      throw new BridgeApiError(t('bridge.cannotReachZip'), 0, [
+        err instanceof Error ? err.message : String(err),
+      ]);
     }
     if (!res.ok) {
       throw await parseErrorResponse(res);
@@ -381,9 +381,9 @@ export const bridgeApi = {
 
     const totalBytes = Number(res.headers.get('Content-Length') ?? 0);
     if (!res.body || !totalBytes) {
-      onProgress?.(80, 'Downloading ZIP bundle...');
+      onProgress?.(80, t('bridge.downloadingZip'));
       const blob = await res.blob();
-      onProgress?.(100, 'Bundle ready');
+      onProgress?.(100, t('bridge.bundleReady'));
       return blob;
     }
 
@@ -399,11 +399,14 @@ export const bridgeApi = {
         const pct = Math.min(98, 40 + Math.round((received / totalBytes) * 58));
         onProgress?.(
           pct,
-          `Downloading bundle (${(received / 1024).toFixed(0)} KB / ${(totalBytes / 1024).toFixed(0)} KB)...`
+          t('bridge.downloadingBundleProgress', {
+            received: (received / 1024).toFixed(0),
+            total: (totalBytes / 1024).toFixed(0),
+          })
         );
       }
     }
-    onProgress?.(100, 'Bundle ready');
+    onProgress?.(100, t('bridge.bundleReady'));
     return new Blob(chunks, { type: 'application/zip' });
   },
 

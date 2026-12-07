@@ -6,6 +6,7 @@ import {
   ScreenMatchMode,
   UiScaleMode,
 } from '@unity-ui-studio/schema';
+import { useI18n } from '../../i18n';
 
 interface CanvasSettingsFieldsProps {
   config: CanvasScalerConfig;
@@ -23,6 +24,7 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
   config,
   onChange,
 }) => {
+  const { t } = useI18n();
   const renderMode: CanvasRenderMode =
     config.renderMode ?? 'ScreenSpaceOverlay';
   const pixelPerfect = config.pixelPerfect ?? false;
@@ -39,7 +41,9 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
         </div>
 
         <label className="block space-y-1">
-          <span className="text-zinc-400 text-[11px]">Render Mode</span>
+          <span className="text-zinc-400 text-[11px]">
+            {t('canvasSettings.renderMode')}
+          </span>
           <select
             value={renderMode}
             onChange={(e) =>
@@ -47,14 +51,22 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
             }
             className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
           >
-            <option value="ScreenSpaceOverlay">Screen Space - Overlay</option>
-            <option value="ScreenSpaceCamera">Screen Space - Camera</option>
-            <option value="WorldSpace">World Space</option>
+            <option value="ScreenSpaceOverlay">
+              {t('canvasSettings.renderMode.ScreenSpaceOverlay')}
+            </option>
+            <option value="ScreenSpaceCamera">
+              {t('canvasSettings.renderMode.ScreenSpaceCamera')}
+            </option>
+            <option value="WorldSpace">
+              {t('canvasSettings.renderMode.WorldSpace')}
+            </option>
           </select>
         </label>
 
         <label className="flex items-center justify-between">
-          <span className="text-zinc-400 text-[11px]">Pixel Perfect</span>
+          <span className="text-zinc-400 text-[11px]">
+            {t('canvasSettings.pixelPerfect')}
+          </span>
           <input
             type="checkbox"
             checked={pixelPerfect}
@@ -65,7 +77,9 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
 
         <div className="grid grid-cols-2 gap-2">
           <label className="space-y-1">
-            <span className="text-zinc-400 text-[11px]">Sort Order</span>
+            <span className="text-zinc-400 text-[11px]">
+              {t('canvasSettings.sortOrder')}
+            </span>
             <input
               type="number"
               value={sortingOrder}
@@ -76,7 +90,9 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
             />
           </label>
           <label className="space-y-1">
-            <span className="text-zinc-400 text-[11px]">Target Display</span>
+            <span className="text-zinc-400 text-[11px]">
+              {t('canvasSettings.targetDisplay')}
+            </span>
             <input
               type="number"
               min={0}
@@ -97,7 +113,9 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
 
         {renderMode === 'ScreenSpaceCamera' && (
           <label className="flex items-center justify-between gap-2">
-            <span className="text-zinc-400 text-[11px]">Plane Distance</span>
+            <span className="text-zinc-400 text-[11px]">
+              {t('canvasSettings.planeDistance')}
+            </span>
             <input
               type="number"
               min={1}
@@ -118,7 +136,9 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
         </div>
 
         <label className="block space-y-1">
-          <span className="text-zinc-400 text-[11px]">UI Scale Mode</span>
+          <span className="text-zinc-400 text-[11px]">
+            {t('canvasSettings.uiScaleMode')}
+          </span>
           <select
             value={config.uiScaleMode}
             onChange={(e) =>
@@ -126,15 +146,23 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
             }
             className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
           >
-            <option value="ScaleWithScreenSize">Scale With Screen Size</option>
-            <option value="ConstantPixelSize">Constant Pixel Size</option>
-            <option value="ConstantPhysicalSize">Constant Physical Size</option>
+            <option value="ScaleWithScreenSize">
+              {t('canvasSettings.uiScaleMode.ScaleWithScreenSize')}
+            </option>
+            <option value="ConstantPixelSize">
+              {t('canvasSettings.uiScaleMode.ConstantPixelSize')}
+            </option>
+            <option value="ConstantPhysicalSize">
+              {t('canvasSettings.uiScaleMode.ConstantPhysicalSize')}
+            </option>
           </select>
         </label>
 
         {config.uiScaleMode === 'ConstantPixelSize' && (
           <label className="flex items-center justify-between gap-2">
-            <span className="text-zinc-400 text-[11px]">Scale Factor</span>
+            <span className="text-zinc-400 text-[11px]">
+              {t('canvasSettings.scaleFactor')}
+            </span>
             <input
               type="number"
               min={0.1}
@@ -152,7 +180,7 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
           <>
             <div className="space-y-1">
               <span className="text-zinc-400 text-[11px]">
-                Reference Resolution
+                {t('canvasSettings.referenceResolution')}
               </span>
               <div className="grid grid-cols-2 gap-2">
                 <label className="flex items-center gap-1 bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
@@ -207,7 +235,9 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
             </div>
 
             <label className="block space-y-1">
-              <span className="text-zinc-400 text-[11px]">Screen Match Mode</span>
+              <span className="text-zinc-400 text-[11px]">
+                {t('canvasSettings.screenMatchMode')}
+              </span>
               <select
                 value={config.screenMatchMode}
                 onChange={(e) =>
@@ -217,16 +247,22 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
                 }
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
               >
-                <option value="MatchWidthOrHeight">Match Width Or Height</option>
-                <option value="Expand">Expand</option>
-                <option value="Shrink">Shrink</option>
+                <option value="MatchWidthOrHeight">
+                  {t('canvasSettings.screenMatchMode.MatchWidthOrHeight')}
+                </option>
+                <option value="Expand">
+                  {t('canvasSettings.screenMatchMode.Expand')}
+                </option>
+                <option value="Shrink">
+                  {t('canvasSettings.screenMatchMode.Shrink')}
+                </option>
               </select>
             </label>
 
             {config.screenMatchMode === 'MatchWidthOrHeight' && (
               <label className="block space-y-1">
                 <div className="flex justify-between text-[11px] text-zinc-400">
-                  <span>Match (Width ↔ Height)</span>
+                  <span>{t('canvasSettings.matchWidthHeight')}</span>
                   <span className="font-mono">
                     {config.matchWidthOrHeight.toFixed(2)}
                   </span>
@@ -250,7 +286,9 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
         {config.uiScaleMode === 'ConstantPhysicalSize' && (
           <>
             <label className="block space-y-1">
-              <span className="text-zinc-400 text-[11px]">Physical Unit</span>
+              <span className="text-zinc-400 text-[11px]">
+                {t('canvasSettings.physicalUnit')}
+              </span>
               <select
                 value={config.physicalUnit}
                 onChange={(e) =>
@@ -258,16 +296,28 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
                 }
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
               >
-                <option value="Centimeters">Centimeters</option>
-                <option value="Millimeters">Millimeters</option>
-                <option value="Inches">Inches</option>
-                <option value="Points">Points</option>
-                <option value="Picas">Picas</option>
+                <option value="Centimeters">
+                  {t('canvasSettings.physicalUnit.Centimeters')}
+                </option>
+                <option value="Millimeters">
+                  {t('canvasSettings.physicalUnit.Millimeters')}
+                </option>
+                <option value="Inches">
+                  {t('canvasSettings.physicalUnit.Inches')}
+                </option>
+                <option value="Points">
+                  {t('canvasSettings.physicalUnit.Points')}
+                </option>
+                <option value="Picas">
+                  {t('canvasSettings.physicalUnit.Picas')}
+                </option>
               </select>
             </label>
             <div className="grid grid-cols-2 gap-2">
               <label className="space-y-1">
-                <span className="text-zinc-400 text-[11px]">Fallback DPI</span>
+                <span className="text-zinc-400 text-[11px]">
+                  {t('canvasSettings.fallbackDpi')}
+                </span>
                 <input
                   type="number"
                   min={1}
@@ -281,7 +331,9 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-zinc-400 text-[11px]">Default Sprite DPI</span>
+                <span className="text-zinc-400 text-[11px]">
+                  {t('canvasSettings.defaultSpriteDpi')}
+                </span>
                 <input
                   type="number"
                   min={1}
@@ -300,7 +352,7 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
 
         <label className="flex items-center justify-between gap-2">
           <span className="text-zinc-400 text-[11px]">
-            Reference Pixels Per Unit
+            {t('canvasSettings.referencePpu')}
           </span>
           <input
             type="number"

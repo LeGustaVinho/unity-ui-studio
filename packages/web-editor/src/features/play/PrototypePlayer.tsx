@@ -22,8 +22,10 @@ import {
   Smartphone,
   SquareStack,
 } from 'lucide-react';
+import { useI18n } from '../../i18n';
 
 export const PrototypePlayer: React.FC = () => {
+  const { t } = useI18n();
   const project = useStudioStore((s) => s.project);
   const activeFeatureId = useStudioStore((s) => s.activeFeatureId);
   const playPanelWidth = useStudioStore((s) => s.playPanelWidth);
@@ -64,8 +66,8 @@ export const PrototypePlayer: React.FC = () => {
   >({});
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [pressedNodeId, setPressedNodeId] = useState<string | null>(null);
-  const [eventLog, setEventLog] = useState<string[]>([
-    'Prototype started — click any wired button to test transitions.',
+  const [eventLog, setEventLog] = useState<string[]>(() => [
+    t('play.log.started'),
   ]);
 
   const activePreset =
@@ -103,7 +105,11 @@ export const PrototypePlayer: React.FC = () => {
     setOpenDropdownId(null);
     setScrollOffsets({});
     pushLog(
-      `Reset prototype to ${start ? project.screens[start]?.name : 'none'}`
+      t('play.log.reset', {
+        target: start
+          ? (project.screens[start]?.name ?? t('common.none'))
+          : t('common.none'),
+      })
     );
   };
 
@@ -128,7 +134,7 @@ export const PrototypePlayer: React.FC = () => {
           t.sourceButtonNodeId === btnNodeId
       );
       if (!tr) {
-        pushLog(`Clicked "${btnNodeId}" (no transition bound)`);
+        pushLog(t('play.log.clickedUnbound', { node: btnNodeId }));
         return;
       }
 
@@ -140,31 +146,37 @@ export const PrototypePlayer: React.FC = () => {
         }
         setCurrentScreenId(dest.id);
         setPopupStack([]);
-        pushLog(`Open Screen (100%): ${dest.name}`);
+        pushLog(t('play.log.openScreen', { name: dest.name }));
       } else if (tr.action === 'openPopup' && tr.targetScreenId) {
         const dest = project.screens[tr.targetScreenId];
         if (!dest) return;
         setPopupStack((stack) =>
           stack.includes(dest.id) ? stack : [...stack, dest.id]
         );
-        pushLog(`Open Popup (Overlay): ${dest.name}`);
+        pushLog(t('play.log.openPopup', { name: dest.name }));
       } else if (tr.action === 'closePopup') {
         if (popupStack.length > 0) {
           const closedId = popupStack[popupStack.length - 1];
           setPopupStack((stack) => stack.slice(0, -1));
           pushLog(
-            `Close Popup: ${project.screens[closedId]?.name ?? closedId}`
+            t('play.log.closePopup', {
+              name: project.screens[closedId]?.name ?? closedId,
+            })
           );
         }
       } else if (tr.action === 'goBack') {
         if (popupStack.length > 0) {
           setPopupStack((s) => s.slice(0, -1));
-          pushLog('Back: closed top Popup');
+          pushLog(t('play.log.backClosedPopup'));
         } else if (screenHistory.length > 0) {
           const prevId = screenHistory[screenHistory.length - 1];
           setScreenHistory((h) => h.slice(0, -1));
           setCurrentScreenId(prevId);
-          pushLog(`Back to Screen: ${project.screens[prevId]?.name ?? prevId}`);
+          pushLog(
+            t('play.log.backToScreen', {
+              name: project.screens[prevId]?.name ?? prevId,
+            })
+          );
         }
       }
     },
@@ -211,7 +223,12 @@ export const PrototypePlayer: React.FC = () => {
         next[id] = val;
         return next;
       });
-      pushLog(`Toggle "${clickedNode?.name ?? id}" = ${val}`);
+      pushLog(
+        t('play.log.toggle', {
+          name: clickedNode?.name ?? id,
+          value: String(val),
+        })
+      );
     },
     onSliderChange: (id, val) => {
       setSliders((prev) => ({ ...prev, [id]: val }));
@@ -221,7 +238,12 @@ export const PrototypePlayer: React.FC = () => {
     },
     onDropdownChange: (id, idx) => {
       setDropdowns((prev) => ({ ...prev, [id]: idx }));
-      pushLog(`Dropdown "${expandedNodes[id]?.name ?? id}" → option #${idx}`);
+      pushLog(
+        t('play.log.dropdown', {
+          name: expandedNodes[id]?.name ?? id,
+          index: idx,
+        })
+      );
     },
     onToggleDropdownOpen: (id) => {
       setOpenDropdownId(id);
@@ -292,15 +314,23 @@ export const PrototypePlayer: React.FC = () => {
         onChange={(e) => {
           const val = e.target.value || null;
           setActiveAltByScreen((prev) => ({ ...prev, [screenId]: val }));
-          const altName = val ? sc.alternatives?.[val]?.name : 'Default';
-          pushLog(`Switched ${sc.name} → ${altName}`);
+          const altName = val
+            ? (sc.alternatives?.[val]?.name ?? t('common.default'))
+            : t('common.default');
+          pushLog(
+            t('play.log.switchedVariant', {
+              screen: sc.name,
+              variant: altName,
+            })
+          );
         }}
         className="mt-1.5 w-full bg-zinc-950 border border-zinc-700 rounded px-2 py-1 text-[11px] text-zinc-200"
       >
-        <option value="">Default</option>
+        <option value="">{t('common.default')}</option>
         {alts.map((a) => (
           <option key={a.id} value={a.id}>
-            [{a.kind === 'state' ? 'State' : 'Visual'}] {a.name}
+            [{a.kind === 'state' ? t('common.state') : t('common.visual')}]{' '}
+            {a.name}
           </option>
         ))}
       </select>
@@ -324,7 +354,9 @@ export const PrototypePlayer: React.FC = () => {
       <div className="flex-1 min-w-0 flex flex-col items-center justify-center p-6 gap-4 overflow-hidden">
         {/* Top Play Controls */}
         <div className="flex items-center gap-2 bg-zinc-900/90 border border-zinc-800 rounded-xl px-3 py-2 text-xs">
-          <span className="text-emerald-400 font-semibold">PLAY MODE</span>
+          <span className="text-emerald-400 font-semibold">
+            {t('play.modeBadge')}
+          </span>
           <div className="w-px h-4 bg-zinc-700" />
           <select
             value={featureId}
@@ -338,7 +370,7 @@ export const PrototypePlayer: React.FC = () => {
               const f = project.features[fid];
               return f ? (
                 <option key={fid} value={fid}>
-                  Feature: {f.name}
+                  {t('flow.featureOption', { name: f.name })}
                 </option>
               ) : null;
             })}
@@ -347,13 +379,13 @@ export const PrototypePlayer: React.FC = () => {
             onClick={() => handleReset()}
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset
+            <RotateCcw className="w-3.5 h-3.5" /> {t('common.reset')}
           </button>
           <button
             onClick={() => setMode('design')}
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
           >
-            <ArrowLeft className="w-3.5 h-3.5" /> Back to Design
+            <ArrowLeft className="w-3.5 h-3.5" /> {t('play.backToDesign')}
           </button>
         </div>
 
@@ -397,7 +429,11 @@ export const PrototypePlayer: React.FC = () => {
                       onClick={() => {
                         if (popView.popupOptions?.closeOnBackdropClick) {
                           setPopupStack((s) => s.filter((id) => id !== popId));
-                          pushLog(`Backdrop tap closed Popup: ${pop.name}`);
+                          pushLog(
+                            t('play.log.backdropClosedPopup', {
+                              name: pop.name,
+                            })
+                          );
                         }
                       }}
                       className="absolute inset-0"
@@ -436,7 +472,7 @@ export const PrototypePlayer: React.FC = () => {
       >
         <div className="space-y-2">
           <div className="text-[11px] font-semibold uppercase text-zinc-400 flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5" /> Active UI Stack
+            <Layers className="w-3.5 h-3.5" /> {t('play.activeStack')}
           </div>
           {currentScreen && (
             <div className="p-2.5 rounded-lg bg-zinc-900 border border-blue-500/40">
@@ -444,7 +480,7 @@ export const PrototypePlayer: React.FC = () => {
                 <Smartphone className="w-4 h-4 text-blue-400 shrink-0" />
                 <div className="min-w-0">
                   <div className="text-[10px] text-blue-300 uppercase font-semibold">
-                    Screen (100% Canvas)
+                    {t('play.screenFullLabel')}
                   </div>
                   <div className="font-semibold text-zinc-100 truncate">
                     {currentScreen.name}
@@ -465,7 +501,7 @@ export const PrototypePlayer: React.FC = () => {
                   <SquareStack className="w-4 h-4 text-amber-400 shrink-0" />
                   <div className="min-w-0">
                     <div className="text-[10px] text-amber-300 uppercase font-semibold">
-                      Popup Layer #{idx + 1}
+                      {t('play.popupLayer', { index: idx + 1 })}
                     </div>
                     <div className="font-semibold text-zinc-100 truncate">
                       {project.screens[pid]?.name}
@@ -478,7 +514,7 @@ export const PrototypePlayer: React.FC = () => {
                   }
                   className="text-[10px] text-zinc-400 hover:text-white cursor-pointer"
                 >
-                  Close
+                  {t('common.close')}
                 </button>
               </div>
               {renderAltSelector(pid)}
@@ -488,24 +524,35 @@ export const PrototypePlayer: React.FC = () => {
 
         <div className="space-y-1.5">
           <div className="text-[11px] font-semibold uppercase text-zinc-400">
-            CanvasScaler Runtime
+            {t('play.canvasScalerRuntime')}
           </div>
           <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 font-mono text-[11px] space-y-1 text-zinc-300">
             <div>
-              Device: {activePreset.width}×{activePreset.height}px
+              {t('play.device', {
+                width: activePreset.width,
+                height: activePreset.height,
+              })}
             </div>
             <div>
-              Canvas: {Math.round(metrics.canvasWidth)}×
-              {Math.round(metrics.canvasHeight)}u
+              {t('play.canvas', {
+                width: Math.round(metrics.canvasWidth),
+                height: Math.round(metrics.canvasHeight),
+              })}
             </div>
-            <div>ScaleFactor: {metrics.scaleFactor.toFixed(4)}</div>
-            <div>Mode: {project.canvasConfig.screenMatchMode}</div>
+            <div>
+              {t('play.scaleFactor', {
+                value: metrics.scaleFactor.toFixed(4),
+              })}
+            </div>
+            <div>
+              {t('play.mode', { mode: project.canvasConfig.screenMatchMode })}
+            </div>
           </div>
         </div>
 
         <div className="flex-1 flex flex-col min-h-0 space-y-1.5">
           <div className="text-[11px] font-semibold uppercase text-zinc-400">
-            Interaction Log
+            {t('play.interactionLog')}
           </div>
           <div className="flex-1 overflow-y-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2 space-y-1 font-mono text-[10px] text-zinc-300">
             {eventLog.map((entry, idx) => (
