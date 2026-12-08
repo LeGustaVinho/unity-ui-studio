@@ -1,6 +1,6 @@
 {
   "name": "com.cozyorchards.unity-ui-studio",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "displayName": "Unity UI Studio",
   "description": "Bidirectional sync and 100% deterministic uGUI/TextMeshPro importer for Unity UI Studio.",
   "unity": "6000.0",
