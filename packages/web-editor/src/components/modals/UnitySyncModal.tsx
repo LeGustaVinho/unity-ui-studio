@@ -6,6 +6,7 @@ import {
   type UnityEnvironmentStatus,
   type UnitySyncJobSnapshot,
 } from '../../services/bridgeApi';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import {
   AlertCircle,
   AlertTriangle,
@@ -311,9 +312,11 @@ export const UnitySyncModal: React.FC = () => {
     ]
       .filter(Boolean)
       .join('\n');
-    void navigator.clipboard?.writeText(text);
-    setCopiedError(true);
-    window.setTimeout(() => setCopiedError(false), 1800);
+    void copyTextToClipboard(text).then((copied) => {
+      if (!copied) return;
+      setCopiedError(true);
+      window.setTimeout(() => setCopiedError(false), 1800);
+    });
   };
 
   const displayElapsedSec = activeJob

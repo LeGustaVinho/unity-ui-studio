@@ -35,6 +35,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { CanvasTool, useStudioStore, WorkspaceMode } from '../../store/useStudioStore';
+import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { CanvasSettingsFields } from '../inspector/CanvasSettingsFields';
 import {
   LOCALE_METADATA,
@@ -133,13 +134,15 @@ export const TopBar: React.FC = () => {
   const [projectsMenuOpen, setProjectsMenuOpen] = useState(false);
   const [scalerMenuOpen, setScalerMenuOpen] = useState(false);
 
-  const handleNewProject = () => {
-    const name = window.prompt(
-      t('topBar.newProjectPrompt'),
-      t('topBar.newProjectDefault')
-    );
-    if (name) void createNewProject(name);
+  const handleNewProject = async () => {
     setProjectsMenuOpen(false);
+    const name = await openPromptDialog({
+      title: t('dialog.newProjectTitle'),
+      message: t('topBar.newProjectPrompt'),
+      defaultValue: t('topBar.newProjectDefault'),
+      confirmLabel: t('common.create'),
+    });
+    if (name) await createNewProject(name);
   };
 
   return (
@@ -180,7 +183,9 @@ export const TopBar: React.FC = () => {
                 {t('topBar.projects')}
               </span>
               <button
-                onClick={handleNewProject}
+                type="button"
+                data-testid="new-project-btn"
+                onClick={() => void handleNewProject()}
                 className="flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
               >
                 <Plus className="w-3 h-3" /> {t('topBar.new')}
@@ -217,15 +222,20 @@ export const TopBar: React.FC = () => {
                     title={t('topBar.deleteProjectTitle', { name: p.name })}
                     onClick={(e) => {
                       e.stopPropagation();
-                      const ok = window.confirm(
-                        t('topBar.deleteProjectConfirm', {
-                          name: p.name,
-                          count: p.screenCount,
-                        })
-                      );
-                      if (ok) {
-                        void deleteProjectById(p.id);
-                      }
+                      void (async () => {
+                        const ok = await openConfirmDialog({
+                          title: t('dialog.deleteProjectTitle'),
+                          message: t('topBar.deleteProjectConfirm', {
+                            name: p.name,
+                            count: p.screenCount,
+                          }),
+                          confirmLabel: t('common.delete'),
+                          tone: 'danger',
+                        });
+                        if (ok) {
+                          await deleteProjectById(p.id);
+                        }
+                      })();
                     }}
                     className="p-1.5 mr-1 rounded text-zinc-500 hover:text-red-400 hover:bg-red-500/15 transition cursor-pointer shrink-0"
                   >

@@ -45,6 +45,7 @@ import {
   getScreenVariantView,
   useStudioStore,
 } from '../../store/useStudioStore';
+import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { bridgeApi, UnityPrefabSummary } from '../../services/bridgeApi';
 import { PrefabThumbnail } from '../canvas/PrefabThumbnail';
 import { getCachedExpandedTree } from '../../utils/layoutCache';
@@ -387,29 +388,40 @@ export const LeftSidebar: React.FC = () => {
     return matches;
   }, [hierarchySearch, expanded]);
 
-  const handleCreateFeature = () => {
-    const name = window.prompt(t('sidebar.featureNamePrompt'));
+  const handleCreateFeature = async () => {
+    const name = await openPromptDialog({
+      title: t('dialog.newFeatureTitle'),
+      message: t('sidebar.featureNamePrompt'),
+      confirmLabel: t('common.create'),
+    });
     if (name) addFeature(name);
   };
 
-  const handleCreateScreen = (featureId: string, kind: 'screen' | 'popup') => {
+  const handleCreateScreen = async (featureId: string, kind: 'screen' | 'popup') => {
     const label = kind === 'screen' ? t('common.screen') : t('common.popup');
     const defaultName =
       kind === 'screen'
         ? t('sidebar.newScreenDefault')
         : t('sidebar.newPopupDefault');
-    const name = window.prompt(
-      t('sidebar.newScreenPrompt', { kind: label }),
-      defaultName
-    );
+    const name = await openPromptDialog({
+      title:
+        kind === 'screen'
+          ? t('dialog.newScreenTitle')
+          : t('dialog.newPopupTitle'),
+      message: t('sidebar.newScreenPrompt', { kind: label }),
+      defaultValue: defaultName,
+      confirmLabel: t('common.create'),
+    });
     if (name) addScreenOrPopup(featureId, name, kind);
   };
 
-  const handleQuickAddAlternative = (screenId: string) => {
-    const name = window.prompt(
-      t('sidebar.addAlternativePrompt'),
-      t('sidebar.addAlternativeDefault')
-    );
+  const handleQuickAddAlternative = async (screenId: string) => {
+    const name = await openPromptDialog({
+      title: t('dialog.addAlternativeTitle'),
+      message: t('sidebar.addAlternativePrompt'),
+      defaultValue: t('sidebar.addAlternativeDefault'),
+      confirmLabel: t('common.add'),
+    });
     if (!name) return;
     const isState =
       /state|estado|empty|vazio|vac[ií]o|load|carreg|carg|error|erro|disabled|locked|active|hover/i.test(
@@ -926,13 +938,19 @@ export const LeftSidebar: React.FC = () => {
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                if (
-                  window.confirm(
-                    t('assets.templates.deleteConfirm', { name: item.name })
-                  )
-                ) {
-                  deletePrefab(item.id);
-                }
+                void (async () => {
+                  const ok = await openConfirmDialog({
+                    title: t('dialog.deleteTemplateTitle'),
+                    message: t('assets.templates.deleteConfirm', {
+                      name: item.name,
+                    }),
+                    confirmLabel: t('common.delete'),
+                    tone: 'danger',
+                  });
+                  if (ok) {
+                    deletePrefab(item.id);
+                  }
+                })();
               }}
               title={t('assets.templates.deleteTooltip')}
               className="p-1 rounded bg-zinc-900/90 hover:bg-red-600 text-zinc-200 cursor-pointer"
@@ -1182,13 +1200,19 @@ export const LeftSidebar: React.FC = () => {
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (
-                    window.confirm(
-                      t('assets.atlases.deleteConfirm', { name: atlas.name })
-                    )
-                  ) {
-                    deleteSpriteAtlas(atlas.id);
-                  }
+                  void (async () => {
+                    const ok = await openConfirmDialog({
+                      title: t('dialog.deleteAtlasTitle'),
+                      message: t('assets.atlases.deleteConfirm', {
+                        name: atlas.name,
+                      }),
+                      confirmLabel: t('common.delete'),
+                      tone: 'danger',
+                    });
+                    if (ok) {
+                      deleteSpriteAtlas(atlas.id);
+                    }
+                  })();
                 }}
                 title={t('assets.atlases.deleteTooltip')}
                 className="p-1 rounded hover:bg-zinc-700 text-zinc-500 hover:text-red-400 cursor-pointer"
@@ -1353,7 +1377,9 @@ export const LeftSidebar: React.FC = () => {
               {t('sidebar.featuresAndScreens')}
             </span>
             <button
-              onClick={handleCreateFeature}
+              type="button"
+              data-testid="add-feature-btn"
+              onClick={() => void handleCreateFeature()}
               title={t('sidebar.addFeatureTooltip')}
               className="flex items-center gap-1 px-2 py-0.5 rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 text-[11px] font-medium cursor-pointer"
             >
@@ -1407,14 +1433,16 @@ export const LeftSidebar: React.FC = () => {
                       onClick={(e) => e.stopPropagation()}
                     >
                       <button
-                        onClick={() => handleCreateScreen(feat.id, 'screen')}
+                        type="button"
+                        onClick={() => void handleCreateScreen(feat.id, 'screen')}
                         title={t('sidebar.addFullscreenScreenTooltip')}
                         className="p-1 rounded hover:bg-zinc-700 text-blue-300 cursor-pointer"
                       >
                         <Smartphone className="w-3.5 h-3.5" />
                       </button>
                       <button
-                        onClick={() => handleCreateScreen(feat.id, 'popup')}
+                        type="button"
+                        onClick={() => void handleCreateScreen(feat.id, 'popup')}
                         title={t('sidebar.addOverlayPopupTooltip')}
                         className="p-1 rounded hover:bg-zinc-700 text-amber-300 cursor-pointer"
                       >
@@ -1442,15 +1470,19 @@ export const LeftSidebar: React.FC = () => {
                       {project.featureOrder.length > 1 && (
                         <button
                           onClick={() => {
-                            if (
-                              window.confirm(
-                                t('sidebar.deleteFeatureConfirm', {
+                            void (async () => {
+                              const ok = await openConfirmDialog({
+                                title: t('dialog.deleteFeatureTitle'),
+                                message: t('sidebar.deleteFeatureConfirm', {
                                   name: feat.name,
-                                })
-                              )
-                            ) {
-                              deleteFeature(feat.id);
-                            }
+                                }),
+                                confirmLabel: t('common.delete'),
+                                tone: 'danger',
+                              });
+                              if (ok) {
+                                deleteFeature(feat.id);
+                              }
+                            })();
                           }}
                           title={t('sidebar.deleteFeatureTooltip')}
                           className="p-1 rounded hover:bg-zinc-700 text-zinc-500 hover:text-red-400 cursor-pointer"
@@ -1527,9 +1559,10 @@ export const LeftSidebar: React.FC = () => {
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
                               <button
+                                type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleQuickAddAlternative(sc.id);
+                                  void handleQuickAddAlternative(sc.id);
                                 }}
                                 title={t('sidebar.addAlternativeTooltip')}
                                 className="opacity-0 group-hover:opacity-100 px-1 py-0.5 rounded bg-zinc-700/80 hover:bg-purple-600 text-[9px] font-medium text-zinc-100 cursor-pointer"
@@ -1550,15 +1583,22 @@ export const LeftSidebar: React.FC = () => {
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  if (
-                                    window.confirm(
-                                      t('sidebar.deleteScreenConfirm', {
+                                  void (async () => {
+                                    const ok = await openConfirmDialog({
+                                      title:
+                                        sc.kind === 'screen'
+                                          ? t('dialog.deleteScreenTitle')
+                                          : t('dialog.deletePopupTitle'),
+                                      message: t('sidebar.deleteScreenConfirm', {
                                         name: sc.name,
-                                      })
-                                    )
-                                  ) {
-                                    deleteScreen(sc.id);
-                                  }
+                                      }),
+                                      confirmLabel: t('common.delete'),
+                                      tone: 'danger',
+                                    });
+                                    if (ok) {
+                                      deleteScreen(sc.id);
+                                    }
+                                  })();
                                 }}
                                 className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-500 hover:text-red-400 cursor-pointer"
                               >
@@ -1613,18 +1653,25 @@ export const LeftSidebar: React.FC = () => {
                                       <button
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          if (
-                                            window.confirm(
-                                              t('sidebar.deleteAlternativeConfirm', {
-                                                name: alt.name,
-                                              })
-                                            )
-                                          ) {
-                                            deleteScreenAlternative(
-                                              sc.id,
-                                              alt.id
-                                            );
-                                          }
+                                          void (async () => {
+                                            const ok = await openConfirmDialog({
+                                              title: t('dialog.deleteAlternativeTitle'),
+                                              message: t(
+                                                'sidebar.deleteAlternativeConfirm',
+                                                {
+                                                  name: alt.name,
+                                                }
+                                              ),
+                                              confirmLabel: t('common.delete'),
+                                              tone: 'danger',
+                                            });
+                                            if (ok) {
+                                              deleteScreenAlternative(
+                                                sc.id,
+                                                alt.id
+                                              );
+                                            }
+                                          })();
                                         }}
                                         title={t('sidebar.deleteAlternativeTooltip')}
                                         className="p-0.5 hover:text-red-400 cursor-pointer"
@@ -2100,18 +2147,22 @@ export const LeftSidebar: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    const name = window.prompt(
-                      t('assets.atlases.newPrompt'),
-                      `UIAtlas_${allAtlases.length + 1}`
-                    );
-                    if (!name?.trim()) return;
-                    const id = createLocalSpriteAtlas(
-                      name.trim(),
-                      Object.keys(project.assets.sprites).slice(0, 12)
-                    );
-                    if (id) {
-                      setExpandedAtlasIds((prev) => ({ ...prev, [id]: true }));
-                    }
+                    void (async () => {
+                      const name = await openPromptDialog({
+                        title: t('dialog.newAtlasTitle'),
+                        message: t('assets.atlases.newPrompt'),
+                        defaultValue: `UIAtlas_${allAtlases.length + 1}`,
+                        confirmLabel: t('common.create'),
+                      });
+                      if (!name?.trim()) return;
+                      const id = createLocalSpriteAtlas(
+                        name.trim(),
+                        Object.keys(project.assets.sprites).slice(0, 12)
+                      );
+                      if (id) {
+                        setExpandedAtlasIds((prev) => ({ ...prev, [id]: true }));
+                      }
+                    })();
                   }}
                   className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-dashed border-zinc-600 text-xs text-zinc-200 cursor-pointer"
                 >

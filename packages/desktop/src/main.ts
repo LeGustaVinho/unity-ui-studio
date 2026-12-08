@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -293,8 +294,24 @@ function createMainWindow(url: string) {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
-    void shell.openExternal(targetUrl);
+    if (/^https?:\/\//i.test(targetUrl)) {
+      void shell.openExternal(targetUrl);
+    }
     return { action: 'deny' };
+  });
+
+  const allowedOrigin = new URL(url).origin;
+  mainWindow.webContents.on('will-navigate', (event, navigationUrl) => {
+    try {
+      const parsed = new URL(navigationUrl);
+      if (parsed.origin === allowedOrigin) return;
+      event.preventDefault();
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        void shell.openExternal(navigationUrl);
+      }
+    } catch {
+      event.preventDefault();
+    }
   });
 
   mainWindow.on('closed', () => {
@@ -329,6 +346,14 @@ ipcMain.handle(
 
 ipcMain.handle('uistudio:set-locale', async (_event, nextLocale: string) => {
   applyDesktopLocale(normalizeLocale(nextLocale), false);
+});
+
+ipcMain.handle('uistudio:write-clipboard', async (_event, text: string) => {
+  if (typeof text === 'string') {
+    clipboard.writeText(text);
+    return true;
+  }
+  return false;
 });
 
 app.whenReady().then(async () => {

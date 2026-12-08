@@ -8,7 +8,7 @@ rootDir = fso.GetParentFolderName(WScript.ScriptFullName)
 electronExe = rootDir & "\node_modules\electron\dist\electron.exe"
 webDist = rootDir & "\packages\web-editor\dist\index.html"
 bridgeDist = rootDir & "\packages\bridge-server\dist\server.js"
-desktopDist = rootDir & "\packages\desktop\dist\main.js"
+desktopDist = rootDir & "\packages\desktop\dist\main.cjs"
 cmdPath = rootDir & "\Unity UI Studio.cmd"
 
 ' If everything is already built, launch Electron GUI directly (1 = SW_SHOWNORMAL, no console window)

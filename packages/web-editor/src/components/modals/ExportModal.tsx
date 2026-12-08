@@ -7,6 +7,7 @@ import {
 } from '@unity-ui-studio/schema';
 import { useStudioStore } from '../../store/useStudioStore';
 import { BridgeApiError, bridgeApi } from '../../services/bridgeApi';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import { useI18n } from '../../i18n';
 import {
   AlertCircle,
@@ -29,8 +30,12 @@ function triggerDownload(blob: Blob, filename: string) {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  a.remove();
+  // Defer revoking the Blob URL so Electron/Chromium finishes opening the download stream.
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 function formatBytes(bytes: number): string {
@@ -572,9 +577,11 @@ export const ExportModal: React.FC = () => {
     ]
       .filter(Boolean)
       .join('\n');
-    void navigator.clipboard?.writeText(text);
-    setCopiedError(true);
-    window.setTimeout(() => setCopiedError(false), 1800);
+    void copyTextToClipboard(text).then((copied) => {
+      if (!copied) return;
+      setCopiedError(true);
+      window.setTimeout(() => setCopiedError(false), 1800);
+    });
   };
 
   return (

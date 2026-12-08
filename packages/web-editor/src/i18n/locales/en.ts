@@ -8,9 +8,12 @@ export const en = {
   'common.all': 'All',
   'common.none': 'None',
   'common.cancel': 'Cancel',
+  'common.confirm': 'Confirm',
   'common.close': 'Close',
   'common.create': 'Create',
   'common.delete': 'Delete',
+  'common.remove': 'Remove',
+  'common.rename': 'Rename',
   'common.add': 'Add',
   'common.use': 'Use',
   'common.apply': 'Apply',
@@ -1022,6 +1025,25 @@ export const en = {
   'store.invalidJsonSyntax': 'Invalid JSON file syntax.',
   'store.manifestValidationFailed':
     'Project manifest failed schema validation ({count} issue(s)).',
+
+  // Interactive Dialogs (Electron & Web)
+  'dialog.newProjectTitle': 'New Project',
+  'dialog.newFeatureTitle': 'New Feature',
+  'dialog.newScreenTitle': 'New Screen',
+  'dialog.newPopupTitle': 'New Popup',
+  'dialog.addAlternativeTitle': 'Add Alternative / State',
+  'dialog.renameAlternativeTitle': 'Rename Alternative',
+  'dialog.newAtlasTitle': 'New Local SpriteAtlas',
+  'dialog.deleteProjectTitle': 'Delete Project',
+  'dialog.deleteFeatureTitle': 'Delete Feature',
+  'dialog.deleteScreenTitle': 'Delete Screen',
+  'dialog.deletePopupTitle': 'Delete Popup',
+  'dialog.deleteAlternativeTitle': 'Delete Alternative',
+  'dialog.deleteTemplateTitle': 'Delete Template',
+  'dialog.deleteAtlasTitle': 'Delete SpriteAtlas',
+  'dialog.removeTransitionTitle': 'Remove Transition',
+  'dialog.switchToDirectTitle': 'Switch to Direct Prefab',
+  'dialog.unlinkPrefabTitle': 'Unlink Unity Prefab',
 
   // Bridge API client messages
   'bridge.invalidValue': 'Invalid value',

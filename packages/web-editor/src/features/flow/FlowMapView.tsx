@@ -11,6 +11,7 @@ import {
   ReactFlow,
 } from '@xyflow/react';
 import { useStudioStore } from '../../store/useStudioStore';
+import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { ScreenFlowNode, ScreenFlowNodeData } from './ScreenFlowNode';
 import { LayoutGrid, Play, Plus, Smartphone, SquareStack } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -214,12 +215,19 @@ export const FlowMapView: React.FC = () => {
           {targetFeatureId && (
             <>
               <button
+                type="button"
                 onClick={() => {
-                  const name = window.prompt(
-                    t('sidebar.newScreenPrompt', { kind: t('common.screen') }),
-                    t('sidebar.newScreenDefault')
-                  );
-                  if (name) addScreenOrPopup(targetFeatureId, name, 'screen');
+                  void (async () => {
+                    const name = await openPromptDialog({
+                      title: t('dialog.newScreenTitle'),
+                      message: t('sidebar.newScreenPrompt', {
+                        kind: t('common.screen'),
+                      }),
+                      defaultValue: t('sidebar.newScreenDefault'),
+                      confirmLabel: t('common.create'),
+                    });
+                    if (name) addScreenOrPopup(targetFeatureId, name, 'screen');
+                  })();
                 }}
                 className="flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600/20 hover:bg-blue-600/35 text-blue-300 border border-blue-500/30 cursor-pointer"
               >
@@ -227,12 +235,19 @@ export const FlowMapView: React.FC = () => {
                 <Plus className="w-3 h-3" /> {t('common.screen')}
               </button>
               <button
+                type="button"
                 onClick={() => {
-                  const name = window.prompt(
-                    t('sidebar.newScreenPrompt', { kind: t('common.popup') }),
-                    t('sidebar.newPopupDefault')
-                  );
-                  if (name) addScreenOrPopup(targetFeatureId, name, 'popup');
+                  void (async () => {
+                    const name = await openPromptDialog({
+                      title: t('dialog.newPopupTitle'),
+                      message: t('sidebar.newScreenPrompt', {
+                        kind: t('common.popup'),
+                      }),
+                      defaultValue: t('sidebar.newPopupDefault'),
+                      confirmLabel: t('common.create'),
+                    });
+                    if (name) addScreenOrPopup(targetFeatureId, name, 'popup');
+                  })();
                 }}
                 className="flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600/20 hover:bg-amber-600/35 text-amber-300 border border-amber-500/30 cursor-pointer"
               >
@@ -267,15 +282,19 @@ export const FlowMapView: React.FC = () => {
           onNodesChange={onNodesChange}
           onConnect={onConnect}
           onEdgeClick={(_, edge) => {
-            if (
-              window.confirm(
-                t('flow.removeTransitionConfirm', {
+            void (async () => {
+              const ok = await openConfirmDialog({
+                title: t('dialog.removeTransitionTitle'),
+                message: t('flow.removeTransitionConfirm', {
                   label: String(edge.label ?? ''),
-                })
-              )
-            ) {
-              deleteTransition(edge.id);
-            }
+                }),
+                confirmLabel: t('common.remove'),
+                tone: 'warning',
+              });
+              if (ok) {
+                deleteTransition(edge.id);
+              }
+            })();
           }}
           fitView
           minZoom={0.2}

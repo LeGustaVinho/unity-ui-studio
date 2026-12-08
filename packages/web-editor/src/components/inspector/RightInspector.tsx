@@ -9,6 +9,7 @@ import {
   getScreenVariantView,
   useStudioStore,
 } from '../../store/useStudioStore';
+import { openConfirmDialog } from '../../store/useDialogStore';
 import { RectTransformInspector } from './RectTransformInspector';
 import { ComponentInspectorCard } from './ComponentInspectors';
 import { CanvasSettingsFields } from './CanvasSettingsFields';
@@ -410,20 +411,24 @@ export const RightInspector: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    if (
-                      window.confirm(
-                        t('inspector.switchToDirectConfirm', {
+                    void (async () => {
+                      const ok = await openConfirmDialog({
+                        title: t('dialog.switchToDirectTitle'),
+                        message: t('inspector.switchToDirectConfirm', {
                           screenName: activeScreen.name,
                           asset:
                             activeScreen.unityPrefabLink?.unityAssetPath ??
                             activeScreen.unityPrefabLink?.sourcePrefabName ??
                             '',
                           guid: activeScreen.unityPrefabLink?.unityPrefabGuid ?? '',
-                        })
-                      )
-                    ) {
-                      setScreenUnityPrefabLinkMode(activeScreen.id, 'direct');
-                    }
+                        }),
+                        confirmLabel: t('inspector.switchToDirect'),
+                        tone: 'danger',
+                      });
+                      if (ok) {
+                        setScreenUnityPrefabLinkMode(activeScreen.id, 'direct');
+                      }
+                    })();
                   }}
                   className="flex items-center gap-1 px-2 py-1 rounded bg-red-700/40 hover:bg-red-600/50 text-red-100 text-[10px] font-medium cursor-pointer"
                 >
@@ -433,15 +438,19 @@ export const RightInspector: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  if (
-                    window.confirm(
-                      t('inspector.unlinkConfirm', {
+                  void (async () => {
+                    const ok = await openConfirmDialog({
+                      title: t('dialog.unlinkPrefabTitle'),
+                      message: t('inspector.unlinkConfirm', {
                         screenName: activeScreen.name,
-                      })
-                    )
-                  ) {
-                    unlinkScreenFromUnityPrefab(activeScreen.id);
-                  }
+                      }),
+                      confirmLabel: t('inspector.unlink'),
+                      tone: 'warning',
+                    });
+                    if (ok) {
+                      unlinkScreenFromUnityPrefab(activeScreen.id);
+                    }
+                  })();
                 }}
                 className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[10px] cursor-pointer"
               >

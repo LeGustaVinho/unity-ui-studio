@@ -10,9 +10,12 @@ export const es: Record<TranslationKey, string> = {
   'common.all': 'Todos',
   'common.none': 'Ninguno',
   'common.cancel': 'Cancelar',
+  'common.confirm': 'Confirmar',
   'common.close': 'Cerrar',
   'common.create': 'Crear',
   'common.delete': 'Eliminar',
+  'common.remove': 'Quitar',
+  'common.rename': 'Renombrar',
   'common.add': 'Añadir',
   'common.use': 'Usar',
   'common.apply': 'Aplicar',
@@ -1048,6 +1051,25 @@ export const es: Record<TranslationKey, string> = {
   'store.invalidJsonSyntax': 'Sintaxis de archivo JSON inválida.',
   'store.manifestValidationFailed':
     'El manifiesto del proyecto falló la validación de esquema ({count} problema(s)).',
+
+  // Interactive Dialogs (Electron & Web)
+  'dialog.newProjectTitle': 'Nuevo Proyecto',
+  'dialog.newFeatureTitle': 'Nueva Feature',
+  'dialog.newScreenTitle': 'Nueva Pantalla',
+  'dialog.newPopupTitle': 'Nuevo Popup',
+  'dialog.addAlternativeTitle': 'Añadir Alternativa / Estado',
+  'dialog.renameAlternativeTitle': 'Renombrar Alternativa',
+  'dialog.newAtlasTitle': 'Nuevo SpriteAtlas Local',
+  'dialog.deleteProjectTitle': 'Eliminar Proyecto',
+  'dialog.deleteFeatureTitle': 'Eliminar Feature',
+  'dialog.deleteScreenTitle': 'Eliminar Pantalla',
+  'dialog.deletePopupTitle': 'Eliminar Popup',
+  'dialog.deleteAlternativeTitle': 'Eliminar Alternativa',
+  'dialog.deleteTemplateTitle': 'Eliminar Plantilla',
+  'dialog.deleteAtlasTitle': 'Eliminar SpriteAtlas',
+  'dialog.removeTransitionTitle': 'Quitar Transición',
+  'dialog.switchToDirectTitle': 'Cambiar a Prefab Directo',
+  'dialog.unlinkPrefabTitle': 'Desvincular Prefab de Unity',
 
   // Bridge API client messages
   'bridge.invalidValue': 'Valor inválido',

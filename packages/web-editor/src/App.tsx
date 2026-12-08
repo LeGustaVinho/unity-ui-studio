@@ -17,6 +17,8 @@ import { UnitySyncModal } from './components/modals/UnitySyncModal';
 import { ExportModal } from './components/modals/ExportModal';
 import { ImportUnityPrefabModal } from './components/modals/ImportUnityPrefabModal';
 import { WorkspaceRootModal } from './components/modals/WorkspaceRootModal';
+import { StudioDialogModal } from './components/modals/StudioDialogModal';
+import { useDialogStore } from './store/useDialogStore';
 
 export const App: React.FC = () => {
   const mode = useStudioStore((s) => s.mode);
@@ -52,6 +54,7 @@ export const App: React.FC = () => {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (useDialogStore.getState().activeDialog) return;
       const target = e.target as HTMLElement | null;
       const inInput =
         target instanceof HTMLInputElement ||
@@ -147,6 +150,7 @@ export const App: React.FC = () => {
       <UnitySyncModal />
       <ImportUnityPrefabModal />
       <ExportModal />
+      <StudioDialogModal />
 
       {/* Toast Notification */}
       {toastMessage && (

@@ -10,6 +10,7 @@ import {
   getScreenVariantView,
   useStudioStore,
 } from '../../store/useStudioStore';
+import { openPromptDialog } from '../../store/useDialogStore';
 import { NodeRenderer } from '../../components/canvas/NodeRenderer';
 import { rgbaToCss } from '../../utils/color';
 import { measureBrowserText } from '../../utils/textMeasure';
@@ -256,23 +257,28 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
           );
         })}
         <button
+          type="button"
           onClick={() => {
-            const name = window.prompt(
-              t('flow.node.addAltPrompt', { name: screen.name }),
-              t('sidebar.addAlternativeDefault')
-            );
-            if (!name) return;
-            const isState =
-              /state|estado|empty|vazio|vacío|vacio|load|carreg|carg|error|erro|disabled|desativ|deshab/i.test(
-                name
+            void (async () => {
+              const name = await openPromptDialog({
+                title: t('dialog.addAlternativeTitle'),
+                message: t('flow.node.addAltPrompt', { name: screen.name }),
+                defaultValue: t('sidebar.addAlternativeDefault'),
+                confirmLabel: t('common.add'),
+              });
+              if (!name) return;
+              const isState =
+                /state|estado|empty|vazio|vacío|vacio|load|carreg|carg|error|erro|disabled|desativ|deshab/i.test(
+                  name
+                );
+              const id = addScreenAlternative(
+                screen.id,
+                name,
+                isState ? 'state' : 'visual',
+                'default'
               );
-            const id = addScreenAlternative(
-              screen.id,
-              name,
-              isState ? 'state' : 'visual',
-              'default'
-            );
-            if (id) setPreviewAltId(id);
+              if (id) setPreviewAltId(id);
+            })();
           }}
           title={t('flow.node.addAltTooltip')}
           className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[9px] flex items-center gap-0.5 cursor-pointer"

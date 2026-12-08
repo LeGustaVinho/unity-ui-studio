@@ -8,6 +8,7 @@ import {
   getScreenVariantView,
   useStudioStore,
 } from '../../store/useStudioStore';
+import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { NodeRenderer } from './NodeRenderer';
 import { rgbaToCss } from '../../utils/color';
 import {
@@ -707,12 +708,16 @@ export const ViewportStage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  const next = window.prompt(
-                    t('viewport.renamePrompt'),
-                    activeAlt.name
-                  );
-                  if (next)
-                    renameScreenAlternative(activeScreen.id, activeAlt.id, next);
+                  void (async () => {
+                    const next = await openPromptDialog({
+                      title: t('dialog.renameAlternativeTitle'),
+                      message: t('viewport.renamePrompt'),
+                      defaultValue: activeAlt.name,
+                      confirmLabel: t('common.rename'),
+                    });
+                    if (next)
+                      renameScreenAlternative(activeScreen.id, activeAlt.id, next);
+                  })();
                 }}
                 title={t('viewport.renameTooltip')}
                 className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
@@ -739,13 +744,19 @@ export const ViewportStage: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  if (
-                    window.confirm(
-                      t('viewport.deleteAltConfirm', { name: activeAlt.name })
-                    )
-                  ) {
-                    deleteScreenAlternative(activeScreen.id, activeAlt.id);
-                  }
+                  void (async () => {
+                    const ok = await openConfirmDialog({
+                      title: t('dialog.deleteAlternativeTitle'),
+                      message: t('viewport.deleteAltConfirm', {
+                        name: activeAlt.name,
+                      }),
+                      confirmLabel: t('common.delete'),
+                      tone: 'danger',
+                    });
+                    if (ok) {
+                      deleteScreenAlternative(activeScreen.id, activeAlt.id);
+                    }
+                  })();
                 }}
                 title={t('sidebar.deleteAlternativeTooltip')}
                 className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-red-400 cursor-pointer"

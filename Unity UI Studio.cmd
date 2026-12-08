@@ -38,7 +38,7 @@ if not exist "node_modules\electron\dist\electron.exe" (
 
 if not exist "packages\web-editor\dist\index.html" goto :dobuild
 if not exist "packages\bridge-server\dist\server.js" goto :dobuild
-if not exist "packages\desktop\dist\main.js" goto :dobuild
+if not exist "packages\desktop\dist\main.cjs" goto :dobuild
 goto :launch
 
 :dobuild
