@@ -17,7 +17,7 @@
 
 ![Design mode showing the Monster Market example with the component hierarchy, mobile canvas, and RectTransform inspector](docs/images/design-editor.png)
 
-[Download](#get-started) · [Tutorial](#workflow) · [Editor reference](#editor-reference) · [Export](#export-options) · [Unity integration](#unity-integration) · [Development](#development)
+[Download](#get-started) · [Tutorial](#workflow) · [Editor reference](#editor-reference) · [Export](#export-options) · [Unity integration](#unity-integration) · [CLI & AI](CLI.md) · [Development](#development)
 
 ## Get started
 
@@ -40,6 +40,7 @@ The desktop app starts the local companion bridge. Install the [Unity package](#
 | **Assets and 9-slicing** | Upload images and fonts, fine-tune 9-slice borders with a live preview, and sync Unity sprites, fonts, and prefabs. |
 | **Linked Unity prefabs** | Import existing Unity screen/popup prefabs into a feature as a **Direct Prefab** (in-place update retaining GUID) or a **Prefab Variant**, with safety alerts at import, edit, and export. |
 | **Flow map and interactive preview** | Wire buttons to screens or popups in **Flow** and test the navigation in **Play**. |
+| **AI-first CLI (`uistudio`)** | Inspect, edit, build screens via JSON DSL or bidirectional HTML/CSS (`Studio ↔ Web`), audit multi-device layouts, render PNG screenshots, and sync/export to Unity from the terminal. See [`CLI.md`](CLI.md). |
 | **Unity handoff** | Export a JSON manifest or a portable ZIP. The Unity package generates uGUI prefabs, updates direct-linked prefabs or variants, and builds a flow manifest and optional preview scene. |
 
 ## Workflow
@@ -243,6 +244,14 @@ The **Features Root Folder** holds Studio's editable project data. Each project 
 | A connection disappears when filtering Flow | Select **All Features** to see connections across features. The filtered view shows edges whose source and destination are both visible. |
 | A button responds visually but leaves the current screen unchanged | Check the **Interaction Log** in Play and verify that the button GameObject has a connection in Flow. |
 
+## CLI & AI Automation
+
+Unity UI Studio ships with a full-featured, AI-first command-line interface (`uistudio`) that supports every editor capability in both **Bridge Live Mode** (real-time WebSocket sync into an open Desktop/Web Editor) and **Standalone Disk Mode** (offline editing of `sharded-v1` projects).
+
+- Read the complete English CLI reference in **[`CLI.md`](CLI.md)** (also bundled at the root of both the Windows installer/portable and macOS desktop distributions, and accessible via **File → Open CLI Documentation (`CLI.md`)**).
+- From a packaged Windows install or portable folder, run `uistudio.cmd --json status` directly — no separate Node.js installation is required.
+- From source, run `npm run cli -- --json status` or `npm link -w @unity-ui-studio/cli`.
+
 ## Development
 
 The release workflow uses **Node.js 22** and npm workspaces. Build once before starting the development servers so the bridge can resolve the compiled schema package.
@@ -289,5 +298,6 @@ The browser and Electron app use the same React editor. The editor stores projec
 | [`layout-engine`](packages/layout-engine) | uGUI layout calculations, prefab overrides, and 9-slice geometry. |
 | [`schema`](packages/schema) | Shared project format, validation, and starter data. |
 | [`bridge-server`](packages/bridge-server) | Local project storage, Unity asset catalog, and export bundles. |
-| [`desktop`](packages/desktop) | Electron shell and Windows/macOS packaging. |
+| [`cli`](packages/cli) | AI-first CLI (`uistudio`), JSON DSL builder, multi-device auditor, headless PNG renderer, and Studio ↔ Web bridge. |
+| [`desktop`](packages/desktop) | Electron shell, bundled CLI launcher, and Windows/macOS packaging. |
 | [`unity-package`](packages/unity-package) | Unity 6 editor integration, prefab importer, and runtime flow preview. |

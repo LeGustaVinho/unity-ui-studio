@@ -91,6 +91,10 @@ async function parseErrorResponse(res: Response): Promise<BridgeApiError> {
   return new BridgeApiError(raw || res.statusText || `HTTP ${res.status}`, res.status);
 }
 
+export const BRIDGE_CLIENT_ID = `web_${Date.now().toString(36)}_${Math.random()
+  .toString(36)
+  .slice(2, 8)}`;
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
@@ -99,6 +103,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
       headers: {
         'Content-Type': 'application/json',
         'Accept-Language': getLocale(),
+        'X-UIStudio-Client-Id': BRIDGE_CLIENT_ID,
         ...(init?.headers ?? {}),
       },
     });
@@ -148,6 +153,24 @@ export const bridgeApi = {
       `/api/projects/${encodeURIComponent(id)}`
     );
     return res.project;
+  },
+
+  async loadScreen(
+    projectId: string,
+    screenId: string
+  ): Promise<{ screen: ScreenDocument; updatedAt: string }> {
+    return await fetchJson<{ screen: ScreenDocument; updatedAt: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/screens/${encodeURIComponent(screenId)}`
+    );
+  },
+
+  async loadTemplate(
+    projectId: string,
+    templateId: string
+  ): Promise<{ prefab: PrefabAsset; updatedAt: string }> {
+    return await fetchJson<{ prefab: PrefabAsset; updatedAt: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/templates/${encodeURIComponent(templateId)}`
+    );
   },
 
   async createProject(

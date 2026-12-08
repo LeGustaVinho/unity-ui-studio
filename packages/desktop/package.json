@@ -7,7 +7,7 @@
   "type": "module",
   "main": "./dist/main.cjs",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=cjs --external:electron --outfile=dist/main.cjs",
+    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=cjs --external:electron --outfile=dist/main.cjs && esbuild ../cli/src/cli.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/uistudio.cjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "electron .",
     "dist:dir": "electron-builder --config electron-builder.yml --dir --publish never",

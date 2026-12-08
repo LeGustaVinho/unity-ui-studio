@@ -37,6 +37,11 @@ const bundledUnityPackageDir = app.isPackaged
 const iconPngPath = app.isPackaged
   ? path.join(process.resourcesPath, 'assets', 'icon.png')
   : path.join(desktopRoot, 'assets', 'icon.png');
+const cliDocPath = app.isPackaged
+  ? process.platform === 'darwin'
+    ? path.resolve(path.dirname(process.execPath), '..', 'CLI.md')
+    : path.join(path.dirname(process.execPath), 'CLI.md')
+  : path.join(studioRoot, 'CLI.md');
 const preloadPath = path.join(desktopRoot, 'preload.cjs');
 
 // Packaged macOS apps launched from Finder/Dock do not inherit ~/.zshrc PATH; enrich common bin dirs.
@@ -190,6 +195,24 @@ function buildAppMenu(locale: SupportedLocale = currentLocale) {
                 message: tDesktop(
                   currentLocale,
                   'dialog.rootNotConfiguredMessage'
+                ),
+              });
+            }
+          },
+        },
+        {
+          label: t('menu.openCliDocs'),
+          click: () => {
+            if (fs.existsSync(cliDocPath)) {
+              void shell.openPath(cliDocPath);
+            } else {
+              void dialog.showMessageBox({
+                type: 'info',
+                title: tDesktop(currentLocale, 'dialog.cliDocNotFoundTitle'),
+                message: tDesktop(
+                  currentLocale,
+                  'dialog.cliDocNotFoundMessage',
+                  { cliDocPath }
                 ),
               });
             }

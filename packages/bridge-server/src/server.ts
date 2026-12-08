@@ -46,6 +46,17 @@ export {
   saveWorkspaceLocale,
 } from './workspaceConfig.js';
 export { BRIDGE_TRANSLATIONS, tBridge } from './i18n.js';
+export {
+  LocalProjectStore,
+  type ProjectSummary,
+  type ShardedProjectManifest,
+} from './projectStore.js';
+export {
+  buildUnityExportBundle,
+  exportDirectToUnityProject,
+  type ExportBundleResult,
+} from './bundleExporter.js';
+export { readImageDimensions } from './metaParser.js';
 
 export interface BridgeServerOptions {
   port: number;
@@ -253,8 +264,19 @@ export function createBridgeServer(options: BridgeServerOptions) {
     return activeStore;
   };
 
+  const getOriginClientId = (req: express.Request): string | null => {
+    const header = req.headers['x-uistudio-client-id'];
+    if (typeof header === 'string' && header.trim()) {
+      return header.trim();
+    }
+    return null;
+  };
+
   // Health & defaults
   app.get('/api/health', (_req, res) => {
+    const webDistServed = Boolean(
+      options.webDistDir && fsSync.existsSync(options.webDistDir)
+    );
     res.json({
       ok: true,
       service: 'unity-ui-studio-bridge',
@@ -262,6 +284,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
       projectsRoot: activeProjectsRoot,
       unityEditorConnected: unityCatalog.isUnityEditorConnected(),
       defaultUnityProjectPath: options.defaultUnityProjectPath ?? null,
+      webDistServed,
     });
   });
 
@@ -362,7 +385,13 @@ export function createBridgeServer(options: BridgeServerOptions) {
           : tBridge(locale, 'project.untitled');
       const project = req.body?.project ?? createStarterProject(name);
       const saved = await store.saveProject(project);
-      res.status(201).json({ project: saved });
+      broadcast('project:created', {
+        projectId: saved.id,
+        name: saved.name,
+        updatedAt: saved.updatedAt,
+        originClientId: getOriginClientId(req),
+      });
+      res.status(201).json({ project: hydrateProjectAssets(saved) });
     } catch (err) {
       res.status(400).json({ error: String(err) });
     }
@@ -381,6 +410,42 @@ export function createBridgeServer(options: BridgeServerOptions) {
     res.json({ project: hydrateProjectAssets(project) });
   });
 
+  app.get('/api/projects/:id/screens/:screenId', async (req, res) => {
+    const store = requireStore(req, res);
+    if (!store) return;
+    const project = await store.loadProject(req.params.id);
+    if (!project) {
+      res
+        .status(404)
+        .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
+      return;
+    }
+    const screen = project.screens?.[req.params.screenId];
+    if (!screen) {
+      res.status(404).json({ error: 'Screen not found' });
+      return;
+    }
+    res.json({ screen, updatedAt: project.updatedAt });
+  });
+
+  app.get('/api/projects/:id/templates/:templateId', async (req, res) => {
+    const store = requireStore(req, res);
+    if (!store) return;
+    const project = await store.loadProject(req.params.id);
+    if (!project) {
+      res
+        .status(404)
+        .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
+      return;
+    }
+    const prefab = project.prefabs?.[req.params.templateId];
+    if (!prefab) {
+      res.status(404).json({ error: 'Template not found' });
+      return;
+    }
+    res.json({ prefab, updatedAt: project.updatedAt });
+  });
+
   app.put('/api/projects/:id', async (req, res) => {
     const store = requireStore(req, res);
     if (!store) return;
@@ -389,6 +454,11 @@ export function createBridgeServer(options: BridgeServerOptions) {
       const saved = await store.saveProject({
         ...project,
         id: req.params.id,
+      });
+      broadcast('project:saved', {
+        projectId: saved.id,
+        updatedAt: saved.updatedAt,
+        originClientId: getOriginClientId(req),
       });
       res.json({ project: hydrateProjectAssets(saved) });
     } catch (err) {
@@ -415,6 +485,12 @@ export function createBridgeServer(options: BridgeServerOptions) {
           .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
         return;
       }
+      broadcast('screen:saved', {
+        projectId: req.params.id,
+        screenId: req.params.screenId,
+        updatedAt: result.updatedAt,
+        originClientId: getOriginClientId(req),
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(400).json({ error: String(err) });
@@ -440,6 +516,12 @@ export function createBridgeServer(options: BridgeServerOptions) {
           .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
         return;
       }
+      broadcast('template:saved', {
+        projectId: req.params.id,
+        templateId: req.params.templateId,
+        updatedAt: result.updatedAt,
+        originClientId: getOriginClientId(req),
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(400).json({ error: String(err) });
@@ -450,6 +532,10 @@ export function createBridgeServer(options: BridgeServerOptions) {
     const store = requireStore(req, res);
     if (!store) return;
     await store.deleteProject(req.params.id);
+    broadcast('project:deleted', {
+      projectId: req.params.id,
+      originClientId: getOriginClientId(req),
+    });
     res.json({ ok: true });
   });
 

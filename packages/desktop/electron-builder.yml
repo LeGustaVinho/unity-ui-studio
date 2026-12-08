@@ -18,9 +18,16 @@ extraResources:
     to: assets
   - from: ../unity-package
     to: unity-package
+  - from: dist/uistudio.cjs
+    to: cli/uistudio.cjs
 
 win:
   icon: assets/icon.ico
+  extraFiles:
+    - from: ../../CLI.md
+      to: CLI.md
+    - from: bin/uistudio.cmd
+      to: uistudio.cmd
   target:
     - target: nsis
       arch:
@@ -42,6 +49,11 @@ portable:
 mac:
   icon: assets/icon.png
   category: public.app-category.developer-tools
+  extraFiles:
+    - from: ../../CLI.md
+      to: CLI.md
+    - from: bin/uistudio
+      to: uistudio
   target:
     - target: dmg
       arch:

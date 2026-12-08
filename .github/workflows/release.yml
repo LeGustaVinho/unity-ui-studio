@@ -20,9 +20,11 @@ jobs:
           - os: windows-latest
             dist_script: dist:win
             artifact_name: unity-ui-studio-windows
+            include_cli_doc: CLI.md
           - os: macos-latest
             dist_script: dist:mac
             artifact_name: unity-ui-studio-macos
+            include_cli_doc: ''
 
     steps:
       - name: Checkout repository
@@ -53,6 +55,7 @@ jobs:
             unset CSC_LINK CSC_KEY_PASSWORD
             export CSC_IDENTITY_AUTO_DISCOVERY=false
           fi
+          chmod +x packages/desktop/bin/uistudio || true
           npm run ${{ matrix.dist_script }}
 
       - name: Upload build artifacts
@@ -63,6 +66,7 @@ jobs:
             release/*.exe
             release/*.dmg
             release/*.zip
+            ${{ matrix.include_cli_doc }}
           if-no-files-found: error
 
   release:

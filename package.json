@@ -7,6 +7,7 @@
     "packages/schema",
     "packages/layout-engine",
     "packages/bridge-server",
+    "packages/cli",
     "packages/web-editor",
     "packages/desktop"
   ],
@@ -14,7 +15,8 @@
     "dev": "concurrently -n bridge,web -c cyan,magenta \"npm run dev -w @unity-ui-studio/bridge-server\" \"npm run dev -w @unity-ui-studio/web-editor\"",
     "dev:bridge": "npm run dev -w @unity-ui-studio/bridge-server",
     "dev:web": "npm run dev -w @unity-ui-studio/web-editor",
-    "build": "npm run build -w @unity-ui-studio/schema && npm run build -w @unity-ui-studio/layout-engine && npm run build -w @unity-ui-studio/bridge-server && npm run build -w @unity-ui-studio/web-editor && npm run build -w @unity-ui-studio/desktop",
+    "build": "npm run build -w @unity-ui-studio/schema && npm run build -w @unity-ui-studio/layout-engine && npm run build -w @unity-ui-studio/bridge-server && npm run build -w @unity-ui-studio/cli && npm run build -w @unity-ui-studio/web-editor && npm run build -w @unity-ui-studio/desktop",
+    "cli": "node packages/cli/dist/cli.js",
     "desktop": "npm run build && npm run start -w @unity-ui-studio/desktop",
     "desktop:open": "npm run start -w @unity-ui-studio/desktop",
     "dist:dir": "npm run build && npm run dist:dir -w @unity-ui-studio/desktop",
@@ -22,7 +24,7 @@
     "dist:mac": "npm run build && npm run dist:mac -w @unity-ui-studio/desktop",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "npm run typecheck -w @unity-ui-studio/schema && npm run typecheck -w @unity-ui-studio/layout-engine && npm run typecheck -w @unity-ui-studio/bridge-server && npm run typecheck -w @unity-ui-studio/web-editor && npm run typecheck -w @unity-ui-studio/desktop"
+    "typecheck": "npm run typecheck -w @unity-ui-studio/schema && npm run typecheck -w @unity-ui-studio/layout-engine && npm run typecheck -w @unity-ui-studio/bridge-server && npm run typecheck -w @unity-ui-studio/cli && npm run typecheck -w @unity-ui-studio/web-editor && npm run typecheck -w @unity-ui-studio/desktop"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

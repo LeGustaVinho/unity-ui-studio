@@ -1,0 +1,311 @@
+import {
+  createDefaultComponent,
+  UIComponent,
+  UIComponentType,
+  uiComponentSchema,
+  UIStudioProject,
+} from '@unity-ui-studio/schema';
+import { parseColor, parsePadding, parseVec2 } from '../core/color.js';
+import { validationError } from '../core/errors.js';
+import {
+  resolveAtlasRef,
+  resolveFontRef,
+  resolveNodeRef,
+  resolveSpriteRef,
+} from '../core/refs.js';
+import { assertValidProject } from './projectOps.js';
+import type { EditableContainerRef } from './nodeOps.js';
+
+export const ALL_COMPONENT_TYPES: readonly UIComponentType[] = [
+  'Image',
+  'RawImage',
+  'TMP_Text',
+  'Button',
+  'Toggle',
+  'ToggleGroup',
+  'Slider',
+  'TMP_InputField',
+  'TMP_Dropdown',
+  'Scrollbar',
+  'ScrollRect',
+  'RectMask2D',
+  'Mask',
+  'CanvasGroup',
+  'CanvasRenderer',
+  'Canvas',
+  'GraphicRaycaster',
+  'HorizontalLayoutGroup',
+  'VerticalLayoutGroup',
+  'GridLayoutGroup',
+  'LayoutElement',
+  'ContentSizeFitter',
+  'AspectRatioFitter',
+] as const;
+
+export function resolveComponentType(raw: string): UIComponentType {
+  const needle = raw.trim().toLowerCase();
+  const aliases: Record<string, UIComponentType> = {
+    text: 'TMP_Text',
+    tmp: 'TMP_Text',
+    tmptext: 'TMP_Text',
+    input: 'TMP_InputField',
+    inputfield: 'TMP_InputField',
+    dropdown: 'TMP_Dropdown',
+    hlg: 'HorizontalLayoutGroup',
+    vlg: 'VerticalLayoutGroup',
+    glg: 'GridLayoutGroup',
+    csf: 'ContentSizeFitter',
+    arf: 'AspectRatioFitter',
+    le: 'LayoutElement',
+    cg: 'CanvasGroup',
+    img: 'Image',
+    btn: 'Button',
+  };
+  if (aliases[needle]) return aliases[needle];
+  const exact = ALL_COMPONENT_TYPES.find((t) => t.toLowerCase() === needle);
+  if (exact) return exact;
+  throw validationError(
+    `Unknown component type "${raw}". Valid types: ${ALL_COMPONENT_TYPES.join(', ')}`
+  );
+}
+
+/**
+ * Parses a raw CLI --set value string ("true", "42", "#FF0000", "null", JSON, or plain string).
+ */
+export function parseCliFieldValue(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (trimmed === 'null') return null;
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return raw;
+    }
+  }
+  return raw;
+}
+
+function coerceComponentFieldValue(
+  project: UIStudioProject,
+  container: EditableContainerRef,
+  fieldPath: string,
+  value: unknown
+): { normalizedPath: string; normalizedValue: unknown } {
+  // Friendly aliases (sprite -> spriteId, font -> fontId, texture -> textureId)
+  let normalizedPath = fieldPath;
+  if (fieldPath === 'sprite') normalizedPath = 'spriteId';
+  else if (fieldPath === 'font') normalizedPath = 'fontId';
+  else if (fieldPath === 'texture') normalizedPath = 'textureId';
+  else if (fieldPath === 'spriteAtlas') normalizedPath = 'spriteAtlasId';
+
+  const lastSeg = normalizedPath.split('.').pop() ?? normalizedPath;
+  const lowerLast = lastSeg.toLowerCase();
+
+  // Colors
+  if (
+    lowerLast === 'color' ||
+    lowerLast.endsWith('color')
+  ) {
+    return { normalizedPath, normalizedValue: parseColor(value) };
+  }
+
+  // Padding / margin
+  if (lowerLast === 'padding' || lowerLast === 'margin') {
+    return { normalizedPath, normalizedValue: parsePadding(value) };
+  }
+
+  // Vec2 fields (softness, cellSize, GridLayoutGroup.spacing when object/array/string with comma)
+  if (lowerLast === 'softness' || lowerLast === 'cellsize') {
+    return { normalizedPath, normalizedValue: parseVec2(value, lastSeg) };
+  }
+  if (
+    lowerLast === 'spacing' &&
+    (Array.isArray(value) ||
+      (typeof value === 'object' && value !== null) ||
+      (typeof value === 'string' && value.includes(',')))
+  ) {
+    return { normalizedPath, normalizedValue: parseVec2(value, 'spacing') };
+  }
+
+  // Sprite references by name/GUID/ID
+  if (
+    value !== null &&
+    typeof value === 'string' &&
+    value.length > 0 &&
+    (lowerLast === 'spriteid' ||
+      lowerLast === 'textureid' ||
+      lowerLast.endsWith('spriteid'))
+  ) {
+    const sprite = resolveSpriteRef(project, value);
+    return { normalizedPath, normalizedValue: sprite.id };
+  }
+
+  // SpriteAtlas reference
+  if (
+    value !== null &&
+    typeof value === 'string' &&
+    value.length > 0 &&
+    lowerLast === 'spriteatlasid'
+  ) {
+    const atlas = resolveAtlasRef(project, value);
+    return { normalizedPath, normalizedValue: atlas.id };
+  }
+
+  // Font reference
+  if (
+    value !== null &&
+    typeof value === 'string' &&
+    value.length > 0 &&
+    lowerLast === 'fontid'
+  ) {
+    const font = resolveFontRef(project, value);
+    return { normalizedPath, normalizedValue: font.id };
+  }
+
+  // Node ID references
+  if (
+    value !== null &&
+    typeof value === 'string' &&
+    value.length > 0 &&
+    lowerLast.endsWith('nodeid')
+  ) {
+    const refNode = resolveNodeRef(container.rootNodeId, container.nodes, value);
+    return { normalizedPath, normalizedValue: refNode.id };
+  }
+
+  return { normalizedPath, normalizedValue: value };
+}
+
+export function setNestedField(
+  obj: Record<string, unknown>,
+  fieldPath: string,
+  value: unknown
+): void {
+  const parts = fieldPath.split('.');
+  let cursor = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const key = parts[i];
+    if (
+      cursor[key] === null ||
+      cursor[key] === undefined ||
+      typeof cursor[key] !== 'object'
+    ) {
+      cursor[key] = {};
+    }
+    cursor = cursor[key] as Record<string, unknown>;
+  }
+  cursor[parts[parts.length - 1]] = value;
+}
+
+export function applyComponentPatch(
+  project: UIStudioProject,
+  container: EditableContainerRef,
+  comp: UIComponent,
+  patch: Record<string, unknown>
+): UIComponent {
+  const target = comp as unknown as Record<string, unknown>;
+  for (const [key, rawVal] of Object.entries(patch)) {
+    if (key === 'type') continue;
+    const { normalizedPath, normalizedValue } = coerceComponentFieldValue(
+      project,
+      container,
+      key,
+      rawVal
+    );
+    setNestedField(target, normalizedPath, normalizedValue);
+  }
+  const parsed = uiComponentSchema.safeParse(comp);
+  if (!parsed.success) {
+    throw validationError(
+      `Invalid ${comp.type} component properties: ${parsed.error.issues
+        .map((i) => `${i.path.join('.')}: ${i.message}`)
+        .join('; ')}`,
+      parsed.error.issues
+    );
+  }
+  return parsed.data;
+}
+
+export function addComponentOp(
+  project: UIStudioProject,
+  container: EditableContainerRef,
+  nodeRef: string,
+  rawType: string,
+  patch?: Record<string, unknown>
+): UIComponent {
+  const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
+  const compType = resolveComponentType(rawType);
+  const existing = node.components.find((c) => c.type === compType);
+  if (existing) {
+    throw validationError(
+      `Node "${node.name}" already has a ${compType} component. Use \`comp set\` to modify it.`
+    );
+  }
+  // Enforce Unity rule: max 1 MaskableGraphic (Image / RawImage / TMP_Text) per GameObject
+  const GRAPHIC_TYPES: UIComponentType[] = ['Image', 'RawImage', 'TMP_Text'];
+  if (GRAPHIC_TYPES.includes(compType)) {
+    const existingGraphic = node.components.find((c) =>
+      GRAPHIC_TYPES.includes(c.type)
+    );
+    if (existingGraphic) {
+      throw validationError(
+        `Unity uGUI forbids multiple Graphic components on the same GameObject ("${node.name}" already has ${existingGraphic.type}; create a child node for ${compType}).`
+      );
+    }
+  }
+
+  let comp = createDefaultComponent(compType);
+  if (patch && Object.keys(patch).length > 0) {
+    comp = applyComponentPatch(project, container, comp, patch);
+  }
+  node.components.push(comp);
+  assertValidProject(project);
+  return comp;
+}
+
+export function setComponentOp(
+  project: UIStudioProject,
+  container: EditableContainerRef,
+  nodeRef: string,
+  rawType: string,
+  patch: Record<string, unknown>
+): UIComponent {
+  const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
+  const compType = resolveComponentType(rawType);
+  const idx = node.components.findIndex((c) => c.type === compType);
+  if (idx === -1) {
+    throw validationError(
+      `Node "${node.name}" does not have a ${compType} component. Use \`comp add\` first.`
+    );
+  }
+  const updated = applyComponentPatch(project, container, node.components[idx], patch);
+  node.components[idx] = updated;
+  assertValidProject(project);
+  return updated;
+}
+
+export function removeComponentOp(
+  project: UIStudioProject,
+  container: EditableContainerRef,
+  nodeRef: string,
+  rawType: string
+): { removedType: UIComponentType } {
+  const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
+  const compType = resolveComponentType(rawType);
+  const before = node.components.length;
+  node.components = node.components.filter((c) => c.type !== compType);
+  if (node.components.length === before) {
+    throw validationError(
+      `Node "${node.name}" does not have a ${compType} component.`
+    );
+  }
+  assertValidProject(project);
+  return { removedType: compType };
+}

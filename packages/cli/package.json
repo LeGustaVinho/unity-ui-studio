@@ -1,0 +1,32 @@
+{
+  "name": "@unity-ui-studio/cli",
+  "version": "1.2.1",
+  "description": "AI-first CLI for Unity UI Studio: inspect, edit, build screens/popups via DSL or HTML/CSS, audit layouts, sync Unity, and render screen images.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "uistudio": "./dist/cli.js",
+    "unity-ui-studio": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dev": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@unity-ui-studio/bridge-server": "*",
+    "@unity-ui-studio/layout-engine": "*",
+    "@unity-ui-studio/schema": "*",
+    "commander": "^13.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10"
+  }
+}

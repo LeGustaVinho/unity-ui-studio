@@ -58,6 +58,7 @@ import {
   StretchOffsets,
 } from '@unity-ui-studio/layout-engine';
 import {
+  BRIDGE_CLIENT_ID,
   bridgeApi,
   BridgeProjectSummary,
   UnityPrefabSummary,
@@ -993,6 +994,115 @@ export const useStudioStore = create<StudioState>((set, get) => {
                   workspaceRootPath: nextRoot,
                   workspaceModalOpen: !nextRoot,
                 });
+              } else if (
+                (msg.event === 'project:saved' ||
+                  msg.event === 'screen:saved' ||
+                  msg.event === 'template:saved' ||
+                  msg.event === 'project:created' ||
+                  msg.event === 'project:deleted') &&
+                msg.payload?.originClientId !== BRIDGE_CLIENT_ID
+              ) {
+                const targetProjectId =
+                  typeof msg.payload?.projectId === 'string'
+                    ? msg.payload.projectId
+                    : null;
+                const current = get();
+                const list = await bridgeApi.listProjects().catch(() => null);
+                if (list) {
+                  set({ projectList: list });
+                }
+
+                if (
+                  targetProjectId &&
+                  current.project.id === targetProjectId &&
+                  msg.event !== 'project:deleted'
+                ) {
+                  if (
+                    msg.event === 'screen:saved' &&
+                    typeof msg.payload?.screenId === 'string'
+                  ) {
+                    const screenRes = await bridgeApi
+                      .loadScreen(targetProjectId, msg.payload.screenId)
+                      .catch(() => null);
+                    if (screenRes?.screen) {
+                      set((s) => ({
+                        project: {
+                          ...s.project,
+                          updatedAt: screenRes.updatedAt || s.project.updatedAt,
+                          screens: {
+                            ...s.project.screens,
+                            [screenRes.screen.id]: screenRes.screen,
+                          },
+                        },
+                      }));
+                      get().showToast(`Synced screen "${screenRes.screen.name}"`);
+                    }
+                  } else if (
+                    msg.event === 'template:saved' &&
+                    typeof msg.payload?.templateId === 'string'
+                  ) {
+                    const tplRes = await bridgeApi
+                      .loadTemplate(targetProjectId, msg.payload.templateId)
+                      .catch(() => null);
+                    if (tplRes?.prefab) {
+                      set((s) => ({
+                        project: {
+                          ...s.project,
+                          updatedAt: tplRes.updatedAt || s.project.updatedAt,
+                          prefabs: {
+                            ...s.project.prefabs,
+                            [tplRes.prefab.id]: tplRes.prefab,
+                          },
+                        },
+                      }));
+                      get().showToast(`Synced template "${tplRes.prefab.name}"`);
+                    }
+                  } else {
+                    const reloaded = await bridgeApi
+                      .loadProject(targetProjectId)
+                      .catch(() => null);
+                    if (reloaded) {
+                      await ensureAllFontsLoaded(reloaded.assets.fonts);
+                      const keepScreen =
+                        current.activeScreenId &&
+                        reloaded.screens[current.activeScreenId]
+                          ? current.activeScreenId
+                          : reloaded.features[
+                              reloaded.featureOrder[0] ??
+                                Object.keys(reloaded.features)[0] ??
+                                ''
+                            ]?.screenIds[0] ??
+                            Object.keys(reloaded.screens)[0] ??
+                            null;
+                      const keepAlt =
+                        keepScreen &&
+                        current.activeAlternativeId &&
+                        reloaded.screens[keepScreen]?.alternatives?.[
+                          current.activeAlternativeId
+                        ]
+                          ? current.activeAlternativeId
+                          : null;
+                      const keepFeature =
+                        keepScreen && reloaded.screens[keepScreen]
+                          ? reloaded.screens[keepScreen].featureId
+                          : reloaded.featureOrder[0] ??
+                            Object.keys(reloaded.features)[0] ??
+                            null;
+                      set({
+                        project: reloaded,
+                        activeFeatureId: keepFeature,
+                        activeScreenId: keepScreen,
+                        activeAlternativeId: keepAlt,
+                        editingPrefabId:
+                          current.editingPrefabId &&
+                          reloaded.prefabs[current.editingPrefabId]
+                            ? current.editingPrefabId
+                            : null,
+                      });
+                      get().showToast(`Synced project "${reloaded.name}"`);
+                    }
+                  }
+                }
               }
             } catch {
               // ignore malformed WS frames
