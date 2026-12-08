@@ -3,6 +3,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import {
   collectUnityPrefabExportImpact,
+  stripCommentsFromProject,
   UIStudioProject,
 } from '@unity-ui-studio/schema';
 import { LocalProjectStore } from './projectStore.js';
@@ -48,8 +49,10 @@ export async function buildUnityExportBundle(
     );
   }
 
-  // Clean URLs from exported manifest so the JSON is 100% deterministic & Git-friendly
-  const cleanProject: UIStudioProject = JSON.parse(JSON.stringify(project));
+  // Strip Studio-only comments and clean runtime URLs so Unity manifests are 100% deterministic & clean
+  const cleanProject: UIStudioProject = JSON.parse(
+    JSON.stringify(stripCommentsFromProject(project))
+  );
   for (const sprite of Object.values(cleanProject.assets.sprites)) {
     delete sprite.url;
     if (sprite.source === 'local') {

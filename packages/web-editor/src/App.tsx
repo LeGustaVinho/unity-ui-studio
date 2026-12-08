@@ -85,19 +85,38 @@ export const App: React.FC = () => {
       }
       if (inInput || state.mode !== 'design') return;
 
+      if (e.key === 'Escape') {
+        if (state.activeCommentId) {
+          state.setActiveCommentId(null);
+          return;
+        }
+        if (state.activeTool === 'comment') {
+          state.setActiveTool('select');
+          return;
+        }
+      }
+
       if (mod && (keyLower === 'd' || e.code === 'KeyD')) {
         e.preventDefault();
         state.duplicateSelectedNode();
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (state.activeTool === 'comment' || state.activeCommentId) return;
         e.preventDefault();
         state.deleteNodes(state.selectedNodeIds);
         return;
       }
 
       const k = keyLower;
-      if (k === 'v') state.setActiveTool('select');
+      if (k === 'c' && e.shiftKey && !mod && !e.altKey) {
+        e.preventDefault();
+        state.setShowComments(!state.showComments);
+      } else if (k === 'c' && !mod && !e.altKey && !e.shiftKey) {
+        if (!state.editingPrefabId) {
+          state.setActiveTool('comment');
+        }
+      } else if (k === 'v') state.setActiveTool('select');
       else if (k === 'h') state.setActiveTool('hand');
       else if (k === 'f') state.setActiveTool('Empty');
       else if (k === 'r') state.setActiveTool('Image');

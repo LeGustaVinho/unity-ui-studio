@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import {
   collectUnityPrefabExportImpact,
   filterProjectByFeatures,
+  stripCommentsFromProject,
   validateProject,
 } from '@unity-ui-studio/schema';
 import { useStudioStore } from '../../store/useStudioStore';
@@ -20,6 +21,7 @@ import {
   FolderOutput,
   GitBranch,
   Loader2,
+  MessageSquare,
   Package,
   Upload,
   X,
@@ -116,8 +118,23 @@ export const ExportModal: React.FC = () => {
   }, [open, preselectedFeatureIds, project.featureOrder, project.features]);
 
   const exportProject = useMemo(() => {
-    if (exportScope === 'all') return project;
-    return filterProjectByFeatures(project, selectedFeatureIds);
+    const scoped =
+      exportScope === 'all'
+        ? project
+        : filterProjectByFeatures(project, selectedFeatureIds);
+    return stripCommentsFromProject(scoped);
+  }, [exportScope, project, selectedFeatureIds]);
+
+  const omittedCommentsCount = useMemo(() => {
+    const scoped =
+      exportScope === 'all'
+        ? project
+        : filterProjectByFeatures(project, selectedFeatureIds);
+    let total = 0;
+    for (const sc of Object.values(scoped.screens)) {
+      total += sc.comments?.length ?? 0;
+    }
+    return total;
   }, [exportScope, project, selectedFeatureIds]);
 
   const unityImpact = useMemo(
@@ -741,6 +758,18 @@ export const ExportModal: React.FC = () => {
               </div>
             ))}
           </div>
+
+          {/* Studio-only comments omission notice */}
+          {omittedCommentsCount > 0 && (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-sky-950/35 border border-sky-500/35 text-[11px] text-sky-200">
+              <MessageSquare className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>
+                {t('modal.export.commentsOmittedNote', {
+                  count: omittedCommentsCount,
+                })}
+              </span>
+            </div>
+          )}
 
           {/* Unity Linked Prefabs Impact Alerts */}
           {hasLinkedUnityPrefabs && (

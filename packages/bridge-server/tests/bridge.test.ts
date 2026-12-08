@@ -706,4 +706,61 @@ ScriptedImporter:
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('persists ScreenComments via incremental saveScreen and strips them on Unity export bundle', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-comments-'));
+    try {
+      const store = new LocalProjectStore(tmpRoot);
+      const project = createStarterProject('Comments Persist Test');
+      await store.saveProject(project);
+
+      const now = new Date().toISOString();
+      const targetScreen = {
+        ...project.screens['screen_shop_main'],
+        comments: [
+          {
+            id: 'cmt_persist_1',
+            number: 1,
+            alternativeId: null,
+            nodeId: null,
+            position: { x: 0.4, y: 0.3 },
+            fallbackCanvasPosition: { x: 0.4, y: 0.3 },
+            category: 'fix' as const,
+            author: 'Gustavo',
+            body: 'Increase contrast on subtitle',
+            resolved: false,
+            createdAt: now,
+            replies: [
+              {
+                id: 'rep_persist_1',
+                author: 'Designer',
+                body: 'Updated to #E4E4E7',
+                createdAt: now,
+              },
+            ],
+          },
+        ],
+      };
+
+      const saved = await store.saveScreen(project.id, targetScreen);
+      expect(saved).not.toBeNull();
+
+      const reloaded = await store.loadProject(project.id);
+      expect(reloaded).not.toBeNull();
+      expect(reloaded!.screens['screen_shop_main'].comments).toHaveLength(1);
+      expect(reloaded!.screens['screen_shop_main'].comments![0].body).toBe(
+        'Increase contrast on subtitle'
+      );
+      expect(reloaded!.screens['screen_shop_main'].comments![0].replies).toHaveLength(1);
+
+      // Unity export bundle must omit comments cleanly
+      const bundle = await buildUnityExportBundle(reloaded!, store);
+      const parsedManifest = JSON.parse(bundle.manifestJson);
+      expect(parsedManifest.screens['screen_shop_main'].comments).toBeUndefined();
+      // Original reloaded object remains untouched
+      expect(reloaded!.screens['screen_shop_main'].comments).toHaveLength(1);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -333,3 +333,25 @@ export function collectUnityPrefabExportImpact(
     duplicateDirectGuids,
   };
 }
+
+/**
+ * Returns a copy of the project with all Studio-only ScreenComments removed from
+ * every ScreenDocument so Unity export manifests and bundles stay clean.
+ */
+export function stripCommentsFromProject(
+  project: UIStudioProject
+): UIStudioProject {
+  const screens: Record<string, ScreenDocument> = {};
+  for (const [sid, sc] of Object.entries(project.screens)) {
+    if (sc.comments !== undefined) {
+      const { comments: _omitted, ...rest } = sc;
+      screens[sid] = rest;
+    } else {
+      screens[sid] = sc;
+    }
+  }
+  return {
+    ...project,
+    screens,
+  };
+}

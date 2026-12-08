@@ -6,6 +6,8 @@ import {
   AssetFavoriteKind,
   buildOriginalNodeMapFromPrefab,
   CanvasScalerConfig,
+  CommentCategory,
+  CommentReply,
   createDefaultComponent,
   createId,
   createNode,
@@ -24,6 +26,7 @@ import {
   PropertyOverride,
   RectTransformData,
   ScreenAlternative,
+  ScreenComment,
   ScreenDocument,
   ScreenKind,
   ScreenTransition,
@@ -159,12 +162,14 @@ export function applyUnityCatalogSummaryToDraft(
 import { idbLoadLatestProject, idbSaveProject } from '../utils/indexedDb';
 import { ensureAllFontsLoaded, ensureFontLoaded } from '../utils/fontLoader';
 import { measureBrowserText } from '../utils/textMeasure';
+import { resolveCommentCanvasPoint } from '../utils/comments';
 
 export type WorkspaceMode = 'design' | 'flow' | 'play';
-export type LeftTab = 'features' | 'hierarchy' | 'assets';
+export type LeftTab = 'features' | 'hierarchy' | 'assets' | 'comments';
 export type CanvasTool =
   | 'select'
   | 'hand'
+  | 'comment'
   | 'Empty'
   | 'Image'
   | 'RawImage'
@@ -193,6 +198,16 @@ function readStoredBool(key: string, fallback: boolean): boolean {
     const raw = window.localStorage.getItem(key);
     if (raw === 'true') return true;
     if (raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+function readStoredString(key: string, fallback: string): string {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (typeof raw === 'string') return raw;
   } catch {
     // ignore storage errors
   }
@@ -334,6 +349,11 @@ export interface StudioState {
   activeTool: CanvasTool;
   showAnchors: boolean;
   showGrid: boolean;
+  showComments: boolean;
+  showResolvedComments: boolean;
+  activeCommentId: string | null;
+  hoveredCommentId: string | null;
+  commentAuthor: string;
   zoom: number;
   pan: Vec2;
   flowFilterFeatureId: string | null;
@@ -396,6 +416,11 @@ export interface StudioState {
   setPan: (pan: Vec2) => void;
   setShowAnchors: (show: boolean) => void;
   setShowGrid: (show: boolean) => void;
+  setShowComments: (show: boolean) => void;
+  setShowResolvedComments: (show: boolean) => void;
+  setActiveCommentId: (commentId: string | null) => void;
+  setHoveredCommentId: (commentId: string | null) => void;
+  setCommentAuthor: (author: string) => void;
   setFlowFilterFeatureId: (id: string | null) => void;
   setActiveDevicePreset: (presetId: string) => void;
   updateCanvasConfig: (partial: Partial<CanvasScalerConfig>) => void;
@@ -463,7 +488,7 @@ export interface StudioState {
 
   // Hierarchy & Nodes
   addWidgetNode: (
-    widget: Exclude<CanvasTool, 'select' | 'hand'>,
+    widget: Exclude<CanvasTool, 'select' | 'hand' | 'comment'>,
     parentId?: string | null,
     position?: Vec2
   ) => string | null;
@@ -560,6 +585,55 @@ export interface StudioState {
     label?: string
   ) => void;
   deleteTransition: (transitionId: string) => void;
+
+  // Comments & Handoff Notes (Design mode, Studio-only)
+  addScreenComment: (input: {
+    screenId: string;
+    alternativeId?: string | null;
+    nodeId?: string | null;
+    nodeNameSnapshot?: string;
+    position: Vec2;
+    fallbackCanvasPosition?: Vec2;
+    category: CommentCategory;
+    body: string;
+    author?: string;
+  }) => string | null;
+  updateScreenComment: (
+    screenId: string,
+    commentId: string,
+    patch: Partial<
+      Pick<
+        ScreenComment,
+        | 'body'
+        | 'category'
+        | 'nodeId'
+        | 'nodeNameSnapshot'
+        | 'position'
+        | 'fallbackCanvasPosition'
+      >
+    >,
+    options?: { skipHistory?: boolean }
+  ) => void;
+  toggleResolveScreenComment: (screenId: string, commentId: string) => void;
+  deleteScreenComment: (screenId: string, commentId: string) => void;
+  addCommentReply: (
+    screenId: string,
+    commentId: string,
+    body: string,
+    author?: string
+  ) => string | null;
+  updateCommentReply: (
+    screenId: string,
+    commentId: string,
+    replyId: string,
+    body: string
+  ) => void;
+  deleteCommentReply: (
+    screenId: string,
+    commentId: string,
+    replyId: string
+  ) => void;
+  focusComment: (screenId: string, commentId: string) => void;
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -738,6 +812,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
     activeTool: 'select',
     showAnchors: true,
     showGrid: true,
+    showComments: readStoredBool('uistudio_show_comments', true),
+    showResolvedComments: false,
+    activeCommentId: null,
+    hoveredCommentId: null,
+    commentAuthor: readStoredString('uistudio_comment_author', ''),
     zoom: 0.36,
     pan: { x: 0, y: 0 },
     flowFilterFeatureId: null,
@@ -808,6 +887,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
             activeScreenId: scrId,
             activeAlternativeId: null,
             editingPrefabId: null,
+            activeCommentId: null,
+            hoveredCommentId: null,
             selectedNodeIds: scrId ? [loaded.screens[scrId].rootNodeId] : [],
             saveStatus: 'saved',
           });
@@ -1003,6 +1084,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
         activeScreenId: scrId,
         activeAlternativeId: null,
         editingPrefabId: null,
+        activeCommentId: null,
+        hoveredCommentId: null,
         selectedNodeIds: scrId ? [fresh.screens[scrId].rootNodeId] : [],
       });
       await idbSaveProject(fresh);
@@ -1034,6 +1117,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
         activeScreenId: scrId,
         activeAlternativeId: null,
         editingPrefabId: null,
+        activeCommentId: null,
+        hoveredCommentId: null,
         selectedNodeIds: scrId ? [loaded.screens[scrId].rootNodeId] : [],
       });
       lastSavedProjectRef = loaded;
@@ -1126,6 +1211,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
         activeScreenId: scrId,
         activeAlternativeId: null,
         editingPrefabId: null,
+        activeCommentId: null,
+        hoveredCommentId: null,
         selectedNodeIds: scrId ? [parsed.screens[scrId].rootNodeId] : [],
       }));
       ensureAllFontsLoaded(parsed.assets.fonts);
@@ -1284,11 +1371,43 @@ export const useStudioStore = create<StudioState>((set, get) => {
       try { window.localStorage.setItem('uistudio_play_w', String(clamped)); } catch {}
       set({ playPanelWidth: clamped });
     },
-    setActiveTool: (activeTool) => set({ activeTool }),
+    setActiveTool: (activeTool) =>
+      set((s) => {
+        if (activeTool === 'comment' && s.editingPrefabId) {
+          return s;
+        }
+        if (activeTool === 'comment' && !s.showComments) {
+          try {
+            window.localStorage.setItem('uistudio_show_comments', 'true');
+          } catch {}
+          return { activeTool, showComments: true };
+        }
+        return { activeTool };
+      }),
     setZoom: (zoom) => set({ zoom: Math.min(4, Math.max(0.1, zoom)) }),
     setPan: (pan) => set({ pan }),
     setShowAnchors: (showAnchors) => set({ showAnchors }),
     setShowGrid: (showGrid) => set({ showGrid }),
+    setShowComments: (showComments) => {
+      try {
+        window.localStorage.setItem('uistudio_show_comments', String(showComments));
+      } catch {}
+      set((s) => ({
+        showComments,
+        activeCommentId: showComments ? s.activeCommentId : null,
+      }));
+    },
+    setShowResolvedComments: (showResolvedComments) =>
+      set({ showResolvedComments }),
+    setActiveCommentId: (activeCommentId) => set({ activeCommentId }),
+    setHoveredCommentId: (hoveredCommentId) => set({ hoveredCommentId }),
+    setCommentAuthor: (author) => {
+      const cleaned = author.trim().slice(0, 48);
+      try {
+        window.localStorage.setItem('uistudio_comment_author', cleaned);
+      } catch {}
+      set({ commentAuthor: cleaned });
+    },
     setFlowFilterFeatureId: (flowFilterFeatureId) => set({ flowFilterFeatureId }),
 
     setActiveDevicePreset: (presetId) => {
@@ -1321,6 +1440,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         activeAlternativeId: validAltId,
         activeFeatureId: screen.featureId,
         editingPrefabId: null,
+        activeCommentId: null,
         selectedNodeIds: view ? [view.rootNodeId] : [screen.rootNodeId],
       });
     },
@@ -1338,6 +1458,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set({
         activeAlternativeId: validAltId,
         editingPrefabId: null,
+        activeCommentId: null,
         selectedNodeIds: view ? [view.rootNodeId] : [screen.rootNodeId],
       });
     },
@@ -1358,11 +1479,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
         }
         return;
       }
-      set({
+      set((s) => ({
         editingPrefabId: prefabId,
         mode: 'design',
+        activeCommentId: null,
+        activeTool: s.activeTool === 'comment' ? 'select' : s.activeTool,
         selectedNodeIds: [prefab.rootNodeId],
-      });
+      }));
     },
 
     exitPrefabEditing: () => {
@@ -1473,7 +1596,10 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set({
         activeFeatureId: nextFeat,
         activeScreenId: nextScreen,
+        activeAlternativeId: null,
         editingPrefabId: null,
+        activeCommentId: null,
+        hoveredCommentId: null,
         selectedNodeIds: nextScreen
           ? [updated.screens[nextScreen].rootNodeId]
           : [],
@@ -1562,11 +1688,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (activeScreenId === screenId) {
         const nextId = Object.keys(get().project.screens)[0] ?? null;
         set({
-        activeScreenId: nextId,
-        activeAlternativeId: null,
-        selectedNodeIds: nextId
-          ? [get().project.screens[nextId].rootNodeId]
-          : [],
+          activeScreenId: nextId,
+          activeAlternativeId: null,
+          activeCommentId: null,
+          hoveredCommentId: null,
+          selectedNodeIds: nextId
+            ? [get().project.screens[nextId].rootNodeId]
+            : [],
         });
       }
     },
@@ -1714,17 +1842,31 @@ export const useStudioStore = create<StudioState>((set, get) => {
         targetAlt.rootNodeId = prevDefaultRoot;
         targetAlt.nodes = prevDefaultNodes;
         targetAlt.popupOptions = prevPopupOpts;
+
+        // Keep comments attached to the layout they belonged to across the swap
+        if (s.comments && s.comments.length > 0) {
+          for (const comment of s.comments) {
+            const normAlt = comment.alternativeId || null;
+            if (normAlt === null) {
+              comment.alternativeId = alternativeId;
+            } else if (normAlt === alternativeId) {
+              comment.alternativeId = null;
+            }
+          }
+        }
       });
       set({
         activeScreenId: screenId,
         activeAlternativeId: null,
+        activeCommentId: null,
         selectedNodeIds: [get().project.screens[screenId].rootNodeId],
       });
       get().showToast(t('toast.promotedAlternative', { name: alt.name }));
     },
 
     deleteScreenAlternative: (screenId, alternativeId) => {
-      const { activeScreenId, activeAlternativeId } = get();
+      const { activeScreenId, activeAlternativeId, activeCommentId } = get();
+      let removedActiveComment = false;
       get().commitProject((draft) => {
         const s = draft.screens[screenId];
         if (!s?.alternatives?.[alternativeId]) return;
@@ -1734,13 +1876,25 @@ export const useStudioStore = create<StudioState>((set, get) => {
             (id) => id !== alternativeId
           );
         }
+        if (s.comments && s.comments.length > 0) {
+          s.comments = s.comments.filter((c) => {
+            const matches = c.alternativeId === alternativeId;
+            if (matches && c.id === activeCommentId) {
+              removedActiveComment = true;
+            }
+            return !matches;
+          });
+        }
       });
       if (activeScreenId === screenId && activeAlternativeId === alternativeId) {
         const screen = get().project.screens[screenId];
         set({
           activeAlternativeId: null,
+          activeCommentId: null,
           selectedNodeIds: screen ? [screen.rootNodeId] : [],
         });
+      } else if (removedActiveComment) {
+        set({ activeCommentId: null });
       }
       get().showToast(t('toast.deletedAlternative'));
     },
@@ -2246,14 +2400,30 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     deleteNodes: (nodeIds) => {
-      const { activeScreenId, editingPrefabId } = get();
+      const { activeScreenId, activeAlternativeId, editingPrefabId, project } =
+        get();
+      const preDeleteLayout =
+        activeScreenId && !editingPrefabId
+          ? computeCurrentLayout(
+              project,
+              activeScreenId,
+              activeAlternativeId,
+              null
+            )
+          : null;
+
       get().commitProject((draft) => {
         const container = resolveContainer(draft);
         if (!container) return;
 
+        const removedIds = new Set<string>();
+        const removedNames = new Map<string, string>();
+
         const removeRecursive = (id: string) => {
           const n = container.nodes[id];
           if (!n) return;
+          removedIds.add(id);
+          removedNames.set(id, n.name);
           for (const cid of [...n.childrenIds]) removeRecursive(cid);
           if (n.parentId && container.nodes[n.parentId]) {
             container.nodes[n.parentId].childrenIds = container.nodes[
@@ -2277,6 +2447,66 @@ export const useStudioStore = create<StudioState>((set, get) => {
           if (id === container.rootNodeId) continue;
           if (!container.nodes[id]) continue;
           removeRecursive(id);
+        }
+
+        // Gracefully detach comments anchored to deleted nodes so feedback is never lost
+        if (activeScreenId && !editingPrefabId && removedIds.size > 0) {
+          const screen = draft.screens[activeScreenId];
+          const normAlt = activeAlternativeId || null;
+          if (screen?.comments && screen.comments.length > 0) {
+            for (const comment of screen.comments) {
+              if ((comment.alternativeId || null) !== normAlt) continue;
+              if (!comment.nodeId) continue;
+              const ownerInstanceId = comment.nodeId.includes('::')
+                ? comment.nodeId.slice(0, comment.nodeId.indexOf('::'))
+                : null;
+              const isDeleted =
+                removedIds.has(comment.nodeId) ||
+                (ownerInstanceId !== null && removedIds.has(ownerInstanceId));
+              if (!isDeleted) continue;
+
+              let fallback = comment.fallbackCanvasPosition ?? { x: 0.5, y: 0.5 };
+              if (preDeleteLayout) {
+                const resolvedPt = resolveCommentCanvasPoint(
+                  comment,
+                  preDeleteLayout.layout,
+                  preDeleteLayout.metrics.canvasWidth,
+                  preDeleteLayout.metrics.canvasHeight
+                );
+                fallback = {
+                  x:
+                    Math.round(
+                      Math.min(
+                        1,
+                        Math.max(
+                          0,
+                          resolvedPt.x / Math.max(1, preDeleteLayout.metrics.canvasWidth)
+                        )
+                      ) * 10000
+                    ) / 10000,
+                  y:
+                    Math.round(
+                      Math.min(
+                        1,
+                        Math.max(
+                          0,
+                          resolvedPt.y / Math.max(1, preDeleteLayout.metrics.canvasHeight)
+                        )
+                      ) * 10000
+                    ) / 10000,
+                };
+              }
+
+              const prevName =
+                preDeleteLayout?.expanded.nodes[comment.nodeId]?.name ??
+                removedNames.get(comment.nodeId) ??
+                comment.nodeNameSnapshot;
+              comment.nodeId = null;
+              comment.nodeNameSnapshot = prevName;
+              comment.position = fallback;
+              comment.fallbackCanvasPosition = fallback;
+            }
+          }
         }
       });
 
@@ -2450,7 +2680,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     unpackPrefabInstance: (instanceNodeId) => {
-      const { project, activeScreenId, editingPrefabId } = get();
+      const { project, activeScreenId, activeAlternativeId, editingPrefabId } = get();
       const editable = resolveContainer(project);
       if (!editable) return;
       const inst = editable.nodes[instanceNodeId];
@@ -2489,6 +2719,20 @@ export const useStudioStore = create<StudioState>((set, get) => {
           n.childrenIds = n.childrenIds
             .map((cid) => oldToNew.get(cid) ?? cid);
           container.nodes[n.id] = n;
+        }
+
+        // Remap any comments anchored to expanded template children ("inst::src") to their new unpacked node IDs
+        if (activeScreenId && !editingPrefabId) {
+          const screen = draft.screens[activeScreenId];
+          const normAlt = activeAlternativeId || null;
+          if (screen?.comments && screen.comments.length > 0) {
+            for (const comment of screen.comments) {
+              if ((comment.alternativeId || null) !== normAlt) continue;
+              if (comment.nodeId && oldToNew.has(comment.nodeId)) {
+                comment.nodeId = oldToNew.get(comment.nodeId)!;
+              }
+            }
+          }
         }
       });
 
@@ -3007,6 +3251,232 @@ export const useStudioStore = create<StudioState>((set, get) => {
       get().commitProject((draft) => {
         delete draft.transitions[transitionId];
       });
+    },
+
+    // Comments & Handoff Notes (Design mode, Studio-only)
+    addScreenComment: (input) => {
+      const trimmedBody = input.body.trim();
+      if (!trimmedBody) return null;
+      const screen = get().project.screens[input.screenId];
+      if (!screen) return null;
+
+      const id = createId('cmt');
+      const now = new Date().toISOString();
+      const authorClean = (
+        input.author !== undefined ? input.author : get().commentAuthor
+      ).trim();
+      const normAlt =
+        input.alternativeId && screen.alternatives?.[input.alternativeId]
+          ? input.alternativeId
+          : null;
+
+      get().commitProject((draft) => {
+        const s = draft.screens[input.screenId];
+        if (!s) return;
+        if (!s.comments) s.comments = [];
+        const maxNum = s.comments.reduce(
+          (max, c) => (c.number > max ? c.number : max),
+          0
+        );
+        const comment: ScreenComment = {
+          id,
+          number: maxNum + 1,
+          alternativeId: normAlt,
+          nodeId: input.nodeId ?? null,
+          ...(input.nodeNameSnapshot
+            ? { nodeNameSnapshot: input.nodeNameSnapshot }
+            : {}),
+          position: { x: input.position.x, y: input.position.y },
+          ...(input.fallbackCanvasPosition
+            ? {
+                fallbackCanvasPosition: {
+                  x: input.fallbackCanvasPosition.x,
+                  y: input.fallbackCanvasPosition.y,
+                },
+              }
+            : {}),
+          category: input.category,
+          ...(authorClean ? { author: authorClean } : {}),
+          body: trimmedBody,
+          resolved: false,
+          createdAt: now,
+          replies: [],
+        };
+        s.comments.push(comment);
+      });
+
+      set({ showComments: true, activeCommentId: id });
+      try {
+        window.localStorage.setItem('uistudio_show_comments', 'true');
+      } catch {}
+      return id;
+    },
+
+    updateScreenComment: (screenId, commentId, patch, options) => {
+      get().commitProject(
+        (draft) => {
+          const s = draft.screens[screenId];
+          const target = s?.comments?.find((c) => c.id === commentId);
+          if (!target) return;
+          if (patch.body !== undefined) {
+            const trimmed = patch.body.trim();
+            if (trimmed) {
+              target.body = trimmed;
+              target.updatedAt = new Date().toISOString();
+            }
+          }
+          if (patch.category !== undefined) {
+            target.category = patch.category;
+          }
+          if (patch.nodeId !== undefined) {
+            target.nodeId = patch.nodeId;
+          }
+          if (patch.nodeNameSnapshot !== undefined) {
+            target.nodeNameSnapshot = patch.nodeNameSnapshot;
+          }
+          if (patch.position !== undefined) {
+            target.position = { x: patch.position.x, y: patch.position.y };
+          }
+          if (patch.fallbackCanvasPosition !== undefined) {
+            target.fallbackCanvasPosition = {
+              x: patch.fallbackCanvasPosition.x,
+              y: patch.fallbackCanvasPosition.y,
+            };
+          }
+        },
+        options
+      );
+    },
+
+    toggleResolveScreenComment: (screenId, commentId) => {
+      const authorClean = get().commentAuthor.trim();
+      let nowResolved = false;
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        const target = s?.comments?.find((c) => c.id === commentId);
+        if (!target) return;
+        target.resolved = !target.resolved;
+        nowResolved = target.resolved;
+        if (target.resolved) {
+          target.resolvedAt = new Date().toISOString();
+          if (authorClean) target.resolvedBy = authorClean;
+        } else {
+          delete target.resolvedAt;
+          delete target.resolvedBy;
+        }
+      });
+      if (nowResolved && !get().showResolvedComments && get().activeCommentId === commentId) {
+        set({ activeCommentId: null });
+      }
+    },
+
+    deleteScreenComment: (screenId, commentId) => {
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        if (!s?.comments) return;
+        s.comments = s.comments.filter((c) => c.id !== commentId);
+      });
+      if (get().activeCommentId === commentId) {
+        set({ activeCommentId: null });
+      }
+      if (get().hoveredCommentId === commentId) {
+        set({ hoveredCommentId: null });
+      }
+    },
+
+    addCommentReply: (screenId, commentId, body, author) => {
+      const trimmed = body.trim();
+      if (!trimmed) return null;
+      const screen = get().project.screens[screenId];
+      if (!screen?.comments?.some((c) => c.id === commentId)) return null;
+
+      const replyId = createId('rep');
+      const now = new Date().toISOString();
+      const authorClean = (
+        author !== undefined ? author : get().commentAuthor
+      ).trim();
+
+      get().commitProject((draft) => {
+        const target = draft.screens[screenId]?.comments?.find(
+          (c) => c.id === commentId
+        );
+        if (!target) return;
+        const reply: CommentReply = {
+          id: replyId,
+          ...(authorClean ? { author: authorClean } : {}),
+          body: trimmed,
+          createdAt: now,
+        };
+        target.replies.push(reply);
+      });
+      return replyId;
+    },
+
+    updateCommentReply: (screenId, commentId, replyId, body) => {
+      const trimmed = body.trim();
+      if (!trimmed) return;
+      get().commitProject((draft) => {
+        const target = draft.screens[screenId]?.comments?.find(
+          (c) => c.id === commentId
+        );
+        const reply = target?.replies.find((r) => r.id === replyId);
+        if (!reply) return;
+        reply.body = trimmed;
+        reply.updatedAt = new Date().toISOString();
+      });
+    },
+
+    deleteCommentReply: (screenId, commentId, replyId) => {
+      get().commitProject((draft) => {
+        const target = draft.screens[screenId]?.comments?.find(
+          (c) => c.id === commentId
+        );
+        if (!target) return;
+        target.replies = target.replies.filter((r) => r.id !== replyId);
+      });
+    },
+
+    focusComment: (screenId, commentId) => {
+      const { project } = get();
+      const screen = project.screens[screenId];
+      if (!screen) return;
+      const comment = screen.comments?.find((c) => c.id === commentId);
+      if (!comment) return;
+
+      const validAltId =
+        comment.alternativeId && screen.alternatives?.[comment.alternativeId]
+          ? comment.alternativeId
+          : null;
+      const view = getScreenVariantView(screen, validAltId);
+
+      // Select anchored node if it exists in this view (including expanded prefab children)
+      let nextSelected: string[] = view ? [view.rootNodeId] : [screen.rootNodeId];
+      if (comment.nodeId && view) {
+        const exp = expandNodeTreeWithPrefabs(
+          view.rootNodeId,
+          view.nodes,
+          project.prefabs
+        );
+        if (exp.nodes[comment.nodeId]) {
+          nextSelected = [comment.nodeId];
+        }
+      }
+
+      try {
+        window.localStorage.setItem('uistudio_show_comments', 'true');
+      } catch {}
+
+      set((s) => ({
+        mode: 'design',
+        activeFeatureId: screen.featureId,
+        activeScreenId: screenId,
+        activeAlternativeId: validAltId,
+        editingPrefabId: null,
+        selectedNodeIds: nextSelected,
+        showComments: true,
+        showResolvedComments: comment.resolved ? true : s.showResolvedComments,
+        activeCommentId: commentId,
+      }));
     },
   };
 });

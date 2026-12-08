@@ -13,6 +13,7 @@ import { openConfirmDialog } from '../../store/useDialogStore';
 import { RectTransformInspector } from './RectTransformInspector';
 import { ComponentInspectorCard } from './ComponentInspectors';
 import { CanvasSettingsFields } from './CanvasSettingsFields';
+import { InspectorCommentsSection } from './InspectorCommentsSection';
 import { hexToRgba, rgbaToHex } from '../../utils/color';
 import {
   getCachedExpandedTree,
@@ -162,15 +163,15 @@ export const RightInspector: React.FC = () => {
     project.devicePresets.find((p) => p.id === project.activeDevicePresetId) ??
     project.devicePresets[0];
 
-  const { expanded, layout } = useMemo(() => {
-    if (!editableRootId || !editableSourceNodes) {
-      return { expanded: null, layout: {} };
-    }
-    const metrics = computeCanvasMetrics(
+  const { expanded, layout, metrics } = useMemo(() => {
+    const computedMetrics = computeCanvasMetrics(
       project.canvasConfig,
       { x: activePreset.width, y: activePreset.height },
       activePreset.dpi
     );
+    if (!editableRootId || !editableSourceNodes) {
+      return { expanded: null, layout: {}, metrics: computedMetrics };
+    }
     const exp = getCachedExpandedTree(
       editableRootId,
       editableSourceNodes,
@@ -179,13 +180,13 @@ export const RightInspector: React.FC = () => {
     const lay = getCachedResolvedLayout(
       editableRootId,
       exp.nodes,
-      metrics.canvasWidth,
-      metrics.canvasHeight,
-      metrics.referencePixelsPerUnit,
+      computedMetrics.canvasWidth,
+      computedMetrics.canvasHeight,
+      computedMetrics.referencePixelsPerUnit,
       project.assets.sprites,
       project.assets.fonts
     );
-    return { expanded: exp, layout: lay };
+    return { expanded: exp, layout: lay, metrics: computedMetrics };
   }, [
     editableRootId,
     editableSourceNodes,
@@ -618,6 +619,20 @@ export const RightInspector: React.FC = () => {
               </div>
             )}
           </div>
+        )}
+
+        {/* Notes & Comments Section (for selected UI element or Screen/Popup root) */}
+        {!editingPrefab && activeScreen && (
+          <InspectorCommentsSection
+            screen={activeScreen}
+            alternativeId={activeAlternativeId}
+            selectedNodeId={selectedId}
+            selectedNodeName={selectedNode.name}
+            isRootNode={selectedId === editableRootId}
+            selectedRect={layout[selectedId]}
+            canvasWidth={metrics.canvasWidth}
+            canvasHeight={metrics.canvasHeight}
+          />
         )}
 
         {/* Unity-style + Add Component Selector */}

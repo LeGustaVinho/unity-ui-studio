@@ -10,6 +10,7 @@ import {
   isAdvancedComponent,
   isAdvancedLayoutComponent,
   isLayoutGroupComponent,
+  stripCommentsFromProject,
   validateProject,
 } from '../src/index.js';
 
@@ -408,5 +409,62 @@ describe('@unity-ui-studio/schema', () => {
     expect(conflictImpact.duplicateDirectGuids).toEqual([
       '11112222333344445555666677778888',
     ]);
+  });
+
+  it('validates ScreenComments & CommentReplies and strips them cleanly for Unity export', () => {
+    const project = createStarterProject('Comments Schema Test');
+    const screen = project.screens['screen_shop_main'];
+    const now = new Date().toISOString();
+
+    screen.comments = [
+      {
+        id: 'cmt_1',
+        number: 1,
+        alternativeId: null,
+        nodeId: 'btn_buy',
+        nodeNameSnapshot: 'BuyButton',
+        position: { x: 0.9, y: 0.1 },
+        fallbackCanvasPosition: { x: 0.72, y: 0.8 },
+        category: 'spec',
+        author: 'Gustavo',
+        body: 'Animate scale punch on tap',
+        resolved: false,
+        createdAt: now,
+        replies: [
+          {
+            id: 'rep_1',
+            author: 'Dev',
+            body: 'Will wire DOTween punch scale 0.15s',
+            createdAt: now,
+          },
+        ],
+      },
+      {
+        id: 'cmt_2',
+        number: 2,
+        alternativeId: null,
+        nodeId: null,
+        position: { x: 0.5, y: 0.25 },
+        category: 'question',
+        body: 'Should this show currency icon?',
+        resolved: true,
+        resolvedAt: now,
+        createdAt: now,
+        replies: [],
+      },
+    ];
+
+    expect(validateProject(project).success).toBe(true);
+
+    // Invalid category must fail validation
+    const invalidProject = JSON.parse(JSON.stringify(project));
+    invalidProject.screens['screen_shop_main'].comments[0].category = 'invalid_cat';
+    expect(validateProject(invalidProject).success).toBe(false);
+
+    // stripCommentsFromProject removes comments from all screens without mutating original
+    const stripped = stripCommentsFromProject(project);
+    expect(stripped.screens['screen_shop_main'].comments).toBeUndefined();
+    expect(project.screens['screen_shop_main'].comments).toHaveLength(2);
+    expect(validateProject(stripped).success).toBe(true);
   });
 });

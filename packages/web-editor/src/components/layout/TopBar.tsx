@@ -17,6 +17,8 @@ import {
   Layers,
   LayoutGrid,
   ListChecks,
+  MessageSquare,
+  MessageSquarePlus,
   MousePointer2,
   Play,
   Plus,
@@ -37,6 +39,7 @@ import {
 import { CanvasTool, useStudioStore, WorkspaceMode } from '../../store/useStudioStore';
 import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { CanvasSettingsFields } from '../inspector/CanvasSettingsFields';
+import { countOpenComments } from '../../utils/comments';
 import {
   LOCALE_METADATA,
   SUPPORTED_LOCALES,
@@ -54,6 +57,7 @@ const CREATION_TOOLS: {
 }[] = [
   { id: 'select', labelKey: 'topBar.tool.select', shortcut: 'V', icon: MousePointer2 },
   { id: 'hand', labelKey: 'topBar.tool.hand', shortcut: 'H', icon: Hand },
+  { id: 'comment', labelKey: 'topBar.tool.comment', shortcut: 'C', icon: MessageSquarePlus },
   { id: 'Empty', labelKey: 'topBar.tool.Empty', shortcut: 'F', icon: Square },
   { id: 'Image', labelKey: 'topBar.tool.Image', shortcut: 'R', icon: ImageIcon },
   { id: 'RawImage', labelKey: 'topBar.tool.RawImage', icon: ImagePlus },
@@ -106,6 +110,10 @@ export const TopBar: React.FC = () => {
   const activeTool = useStudioStore((s) => s.activeTool);
   const showAnchors = useStudioStore((s) => s.showAnchors);
   const showGrid = useStudioStore((s) => s.showGrid);
+  const showComments = useStudioStore((s) => s.showComments);
+  const activeScreenId = useStudioStore((s) => s.activeScreenId);
+  const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
+  const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
   const pastLen = useStudioStore((s) => s.past.length);
   const futureLen = useStudioStore((s) => s.future.length);
   const saveStatus = useStudioStore((s) => s.saveStatus);
@@ -120,6 +128,7 @@ export const TopBar: React.FC = () => {
   const setActiveTool = useStudioStore((s) => s.setActiveTool);
   const setShowAnchors = useStudioStore((s) => s.setShowAnchors);
   const setShowGrid = useStudioStore((s) => s.setShowGrid);
+  const setShowComments = useStudioStore((s) => s.setShowComments);
   const undo = useStudioStore((s) => s.undo);
   const redo = useStudioStore((s) => s.redo);
   const setActiveDevicePreset = useStudioStore((s) => s.setActiveDevicePreset);
@@ -133,6 +142,11 @@ export const TopBar: React.FC = () => {
 
   const [projectsMenuOpen, setProjectsMenuOpen] = useState(false);
   const [scalerMenuOpen, setScalerMenuOpen] = useState(false);
+
+  const activeScreen = activeScreenId ? project.screens[activeScreenId] : null;
+  const activeViewOpenComments = editingPrefabId
+    ? 0
+    : countOpenComments(activeScreen, activeAlternativeId);
 
   const handleNewProject = async () => {
     setProjectsMenuOpen(false);
@@ -312,12 +326,17 @@ export const TopBar: React.FC = () => {
               const Icon = tool.icon;
               const isSelected = activeTool === tool.id;
               const toolLabel = t(tool.labelKey);
+              const isNonWidgetTool =
+                tool.id === 'select' || tool.id === 'hand' || tool.id === 'comment';
+              const isCommentDisabled =
+                tool.id === 'comment' && Boolean(editingPrefabId);
               return (
                 <button
                   key={tool.id}
-                  draggable={tool.id !== 'select' && tool.id !== 'hand'}
+                  disabled={isCommentDisabled}
+                  draggable={!isNonWidgetTool}
                   onDragStart={(e) => {
-                    if (tool.id !== 'select' && tool.id !== 'hand') {
+                    if (!isNonWidgetTool) {
                       e.dataTransfer.setData(
                         'application/x-uistudio-asset',
                         JSON.stringify({ kind: 'widget', id: tool.id })
@@ -325,13 +344,19 @@ export const TopBar: React.FC = () => {
                     }
                   }}
                   onClick={() => setActiveTool(tool.id)}
-                  title={t('topBar.toolTooltip', {
-                    label: toolLabel,
-                    shortcut: tool.shortcut ? ` (${tool.shortcut})` : '',
-                  })}
-                  className={`p-1.5 rounded transition cursor-pointer ${
+                  title={
+                    isCommentDisabled
+                      ? t('comments.unavailableInTemplateTooltip')
+                      : t('topBar.toolTooltip', {
+                          label: toolLabel,
+                          shortcut: tool.shortcut ? ` (${tool.shortcut})` : '',
+                        })
+                  }
+                  className={`p-1.5 rounded transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
                     isSelected
-                      ? 'bg-blue-600 text-white'
+                      ? tool.id === 'comment'
+                        ? 'bg-sky-500 text-zinc-950'
+                        : 'bg-blue-600 text-white'
                       : tool.advancedOnly
                         ? 'text-indigo-300 hover:text-white hover:bg-indigo-600/30'
                         : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800'
@@ -380,6 +405,24 @@ export const TopBar: React.FC = () => {
               }`}
             >
               <Grid className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              data-testid="toggle-comments-visibility-btn"
+              onClick={() => setShowComments(!showComments)}
+              title={t('topBar.toggleCommentsTooltip')}
+              className={`relative p-1.5 rounded cursor-pointer ${
+                showComments
+                  ? 'bg-sky-500/20 text-sky-300'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              {activeViewOpenComments > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-sky-500 text-zinc-950 text-[8.5px] font-bold flex items-center justify-center">
+                  {activeViewOpenComments > 99 ? '99+' : activeViewOpenComments}
+                </span>
+              )}
             </button>
           </div>
         )}

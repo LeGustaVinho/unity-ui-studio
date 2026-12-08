@@ -822,6 +822,45 @@ export interface ScreenAlternative {
   nodes: Record<string, UINode>;
 }
 
+export type CommentCategory = 'note' | 'spec' | 'fix' | 'question';
+
+export interface CommentReply {
+  id: string;
+  author?: string;
+  body: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ScreenComment {
+  id: string;
+  /** Monotonic per-screen pin number (#1, #2, ...) */
+  number: number;
+  /** Optional alternative/state ID on this screen; null/undefined = Default view */
+  alternativeId?: string | null;
+  /** Optional anchored UINode ID (including expanded prefab child "inst::src"); null/undefined = screen/popup canvas */
+  nodeId?: string | null;
+  /** Snapshot of anchored node name at creation/update time (shown if detached after node deletion) */
+  nodeNameSnapshot?: string;
+  /**
+   * Normalized pin position (top-left origin, 0..1):
+   * - When anchored to a node: relative to the node's visual rect
+   * - When unanchored: relative to the logical Unity Canvas frame
+   */
+  position: Vec2;
+  /** Last known normalized canvas position (0..1) used to gracefully detach if anchored node is deleted */
+  fallbackCanvasPosition?: Vec2;
+  category: CommentCategory;
+  author?: string;
+  body: string;
+  resolved: boolean;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+  replies: CommentReply[];
+}
+
 export interface ScreenDocument {
   id: string;
   featureId: string;
@@ -835,6 +874,8 @@ export interface ScreenDocument {
   /** Optional visual alternatives or UI states for this screen/popup */
   alternatives?: Record<string, ScreenAlternative>;
   alternativeOrder?: string[];
+  /** Optional Studio-only comments and handoff notes (omitted on Unity export) */
+  comments?: ScreenComment[];
   flowPosition: Vec2;
 }
 

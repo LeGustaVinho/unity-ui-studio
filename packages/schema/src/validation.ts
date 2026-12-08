@@ -678,6 +678,35 @@ export const screenUnityPrefabLinkSchema = z.object({
   originalNodeMap: z.record(z.string(), unityPrefabNodeBindingSchema),
 });
 
+export const commentCategorySchema = z.enum(['note', 'spec', 'fix', 'question']);
+
+export const commentReplySchema = z.object({
+  id: z.string().min(1),
+  author: z.string().optional(),
+  body: z.string().min(1),
+  createdAt: z.string(),
+  updatedAt: z.string().optional(),
+});
+
+export const screenCommentSchema = z.object({
+  id: z.string().min(1),
+  number: z.number().int().min(1),
+  alternativeId: z.string().nullable().optional(),
+  nodeId: z.string().nullable().optional(),
+  nodeNameSnapshot: z.string().optional(),
+  position: vec2Schema,
+  fallbackCanvasPosition: vec2Schema.optional(),
+  category: commentCategorySchema,
+  author: z.string().optional(),
+  body: z.string().min(1),
+  resolved: z.boolean(),
+  resolvedAt: z.string().optional(),
+  resolvedBy: z.string().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string().optional(),
+  replies: z.array(commentReplySchema),
+});
+
 export const screenDocumentSchema = z.object({
   id: z.string().min(1),
   featureId: z.string().min(1),
@@ -689,6 +718,7 @@ export const screenDocumentSchema = z.object({
   nodes: z.record(z.string(), uiNodeSchema),
   alternatives: z.record(z.string(), screenAlternativeSchema).optional(),
   alternativeOrder: z.array(z.string()).optional(),
+  comments: z.array(screenCommentSchema).optional(),
   flowPosition: vec2Schema,
 });
 

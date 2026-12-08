@@ -19,6 +19,8 @@ import {
   LayoutGrid,
   Link2,
   Lock,
+  MessageSquare,
+  MessageSquarePlus,
   Package,
   Palette,
   Pencil,
@@ -56,6 +58,12 @@ import {
   extractFolderSegments,
 } from '../../utils/assetFolders';
 import { useI18n } from '../../i18n';
+import { CommentsPanel } from './CommentsPanel';
+import {
+  countOpenComments,
+  countOpenCommentsForNode,
+  countProjectOpenComments,
+} from '../../utils/comments';
 
 const unityPreviewCache = new Map<string, PrefabAsset | null>();
 const unityPreviewInFlight = new Map<string, Promise<PrefabAsset | null>>();
@@ -264,6 +272,9 @@ export const LeftSidebar: React.FC = () => {
     (s) => s.openExportModalForFeatures
   );
   const addWidgetNode = useStudioStore((s) => s.addWidgetNode);
+  const addScreenComment = useStudioStore((s) => s.addScreenComment);
+  const setActiveCommentId = useStudioStore((s) => s.setActiveCommentId);
+  const setShowComments = useStudioStore((s) => s.setShowComments);
 
   const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
   const [hierarchySearch, setHierarchySearch] = useState('');
@@ -430,6 +441,32 @@ export const LeftSidebar: React.FC = () => {
     addScreenAlternative(screenId, name, isState ? 'state' : 'visual', 'current');
   };
 
+  const totalProjectOpenComments = useMemo(
+    () => countProjectOpenComments(project),
+    [project]
+  );
+
+  const handleQuickAddNodeNote = async (nodeId: string, nodeName: string) => {
+    if (!activeScreen || editingPrefabId) return;
+    const body = await openPromptDialog({
+      title: t('comments.quickElementNoteTitle', { name: nodeName }),
+      message: t('comments.quickElementNotePrompt'),
+      confirmLabel: t('comments.post'),
+    });
+    if (!body) return;
+    const isRoot = nodeId === editableRootId;
+    addScreenComment({
+      screenId: activeScreen.id,
+      alternativeId: activeAlternativeId,
+      nodeId: isRoot ? null : nodeId,
+      nodeNameSnapshot: isRoot ? undefined : nodeName,
+      position: isRoot ? { x: 0.9, y: 0.08 } : { x: 1, y: 0 },
+      fallbackCanvasPosition: { x: 0.5, y: 0.5 },
+      category: 'note',
+      body,
+    });
+  };
+
   const renderHierarchyNode = (nodeId: string, depth: number) => {
     if (!expanded) return null;
     const node = expanded.nodes[nodeId];
@@ -445,6 +482,10 @@ export const LeftSidebar: React.FC = () => {
         ? explicitCollapse
         : isLargeHierarchy && depth >= 2;
     const isRoot = nodeId === editableRootId;
+    const nodeOpenComments =
+      !editingPrefabId && activeScreen
+        ? countOpenCommentsForNode(activeScreen, activeAlternativeId, nodeId)
+        : 0;
 
     return (
       <div key={nodeId}>
@@ -527,7 +568,43 @@ export const LeftSidebar: React.FC = () => {
             {node.name}
           </span>
 
+          {nodeOpenComments > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                selectNodes([nodeId]);
+                setShowComments(true);
+                const first = (activeScreen?.comments ?? []).find(
+                  (c) =>
+                    !c.resolved &&
+                    (c.alternativeId || null) === (activeAlternativeId || null) &&
+                    c.nodeId === nodeId
+                );
+                if (first) setActiveCommentId(first.id);
+              }}
+              title={t('comments.openCountTooltip', { count: nodeOpenComments })}
+              className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 text-[9px] font-semibold shrink-0 cursor-pointer hover:bg-sky-500/35"
+            >
+              <MessageSquare className="w-2.5 h-2.5" />
+              {nodeOpenComments}
+            </button>
+          )}
+
           <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5">
+            {!editingPrefabId && activeScreen && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleQuickAddNodeNote(nodeId, node.name);
+                }}
+                title={t('hierarchy.addNoteTooltip')}
+                className="p-0.5 hover:text-sky-300 cursor-pointer"
+              >
+                <MessageSquarePlus className="w-3 h-3" />
+              </button>
+            )}
             {!isRoot && !isPrefabInnerChild && !isPrefabRoot && (
               <button
                 onClick={(e) => {
@@ -1347,24 +1424,31 @@ export const LeftSidebar: React.FC = () => {
       className="bg-[#1c1d23] flex flex-col shrink-0 overflow-hidden"
     >
       {/* Tabs */}
-      <div className="grid grid-cols-3 border-b border-zinc-800 bg-[#18191e] text-[11px] font-medium shrink-0">
+      <div className="grid grid-cols-4 border-b border-zinc-800 bg-[#18191e] text-[10.5px] font-medium shrink-0">
         {(
           [
             { id: 'features', label: t('sidebar.tab.features') },
             { id: 'hierarchy', label: t('sidebar.tab.hierarchy') },
             { id: 'assets', label: t('sidebar.tab.assets') },
+            { id: 'comments', label: t('sidebar.tab.comments') },
           ] as const
         ).map((tab) => (
           <button
             key={tab.id}
+            data-testid={`left-tab-${tab.id}`}
             onClick={() => setLeftTab(tab.id)}
-            className={`py-2.5 text-center border-b-2 transition cursor-pointer ${
+            className={`py-2.5 px-1 text-center border-b-2 transition cursor-pointer flex items-center justify-center gap-1 min-w-0 ${
               leftTab === tab.id
                 ? 'border-blue-500 text-zinc-100 bg-[#1c1d23]'
                 : 'border-transparent text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            {tab.label}
+            <span className="truncate">{tab.label}</span>
+            {tab.id === 'comments' && totalProjectOpenComments > 0 && (
+              <span className="px-1 py-0.2 rounded-full bg-sky-500/25 text-sky-200 text-[9px] font-bold shrink-0">
+                {totalProjectOpenComments > 99 ? '99+' : totalProjectOpenComments}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -1508,6 +1592,7 @@ export const LeftSidebar: React.FC = () => {
                       const altList = altOrder
                         .map((aid) => sc.alternatives?.[aid])
                         .filter((a): a is NonNullable<typeof a> => Boolean(a));
+                      const screenOpenComments = countOpenComments(sc);
 
                       return (
                         <div key={sc.id} className="space-y-0.5">
@@ -1558,6 +1643,24 @@ export const LeftSidebar: React.FC = () => {
                               )}
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
+                              {screenOpenComments > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    selectScreen(sc.id, null);
+                                    setLeftTab('comments');
+                                    setShowComments(true);
+                                  }}
+                                  title={t('comments.openCountTooltip', {
+                                    count: screenOpenComments,
+                                  })}
+                                  className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-sky-500/20 hover:bg-sky-500/35 text-sky-300 text-[9px] font-semibold cursor-pointer"
+                                >
+                                  <MessageSquare className="w-2.5 h-2.5" />
+                                  {screenOpenComments}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -1616,6 +1719,7 @@ export const LeftSidebar: React.FC = () => {
                                   activeScreenId === sc.id &&
                                   activeAlternativeId === alt.id;
                                 const isState = alt.kind === 'state';
+                                const altOpenComments = countOpenComments(sc, alt.id);
                                 return (
                                   <div
                                     key={alt.id}
@@ -1636,7 +1740,19 @@ export const LeftSidebar: React.FC = () => {
                                       )}
                                       <span className="truncate">{alt.name}</span>
                                     </div>
-                                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 shrink-0">
+                                    <div className="flex items-center gap-0.5 shrink-0">
+                                      {altOpenComments > 0 && (
+                                        <span
+                                          title={t('comments.openCountTooltip', {
+                                            count: altOpenComments,
+                                          })}
+                                          className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 text-[9px] font-semibold mr-0.5"
+                                        >
+                                          <MessageSquare className="w-2.5 h-2.5" />
+                                          {altOpenComments}
+                                        </span>
+                                      )}
+                                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 shrink-0">
                                       <button
                                         onClick={(e) => {
                                           e.stopPropagation();
@@ -1678,6 +1794,7 @@ export const LeftSidebar: React.FC = () => {
                                       >
                                         <Trash2 className="w-3 h-3" />
                                       </button>
+                                      </div>
                                     </div>
                                   </div>
                                 );
@@ -2269,6 +2386,9 @@ export const LeftSidebar: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* TAB 4: COMMENTS & HANDOFF NOTES */}
+      {leftTab === 'comments' && <CommentsPanel />}
     </aside>
   );
 };

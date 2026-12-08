@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   computeCanvasMetrics,
   ComputedRect,
@@ -17,6 +17,18 @@ import {
 } from '../../utils/layoutCache';
 import { resolvePointerTargetNodeId } from '../../utils/canvasSelection';
 import {
+  computePinPlacement,
+  countOpenComments,
+  getCommentsForScreenView,
+  hitTestNodeForComment,
+  resolveCommentCanvasPoint,
+} from '../../utils/comments';
+import {
+  CommentCanvasOverlay,
+  type DraftCommentPin,
+} from './CommentCanvasOverlay';
+import { CommentThreadPopover } from './CommentThreadPopover';
+import {
   Activity,
   AlertTriangle,
   ArrowLeft,
@@ -26,13 +38,14 @@ import {
   GitBranch,
   Layers,
   Maximize2,
+  MessageSquare,
   Palette,
   Pencil,
   Plus,
   Star,
   Trash2,
 } from 'lucide-react';
-import { AlternativeKind } from '@unity-ui-studio/schema';
+import { AlternativeKind, CommentCategory, ScreenComment } from '@unity-ui-studio/schema';
 import { useI18n } from '../../i18n';
 
 interface SnapGuide {
@@ -68,10 +81,27 @@ export const ViewportStage: React.FC = () => {
   const pan = useStudioStore((s) => s.pan);
   const showAnchors = useStudioStore((s) => s.showAnchors);
   const showGrid = useStudioStore((s) => s.showGrid);
+  const showComments = useStudioStore((s) => s.showComments);
+  const showResolvedComments = useStudioStore((s) => s.showResolvedComments);
+  const activeCommentId = useStudioStore((s) => s.activeCommentId);
+  const hoveredCommentId = useStudioStore((s) => s.hoveredCommentId);
+  const commentAuthor = useStudioStore((s) => s.commentAuthor);
 
   const setZoom = useStudioStore((s) => s.setZoom);
   const setPan = useStudioStore((s) => s.setPan);
   const selectNodes = useStudioStore((s) => s.selectNodes);
+  const setActiveCommentId = useStudioStore((s) => s.setActiveCommentId);
+  const setHoveredCommentId = useStudioStore((s) => s.setHoveredCommentId);
+  const setCommentAuthor = useStudioStore((s) => s.setCommentAuthor);
+  const addScreenComment = useStudioStore((s) => s.addScreenComment);
+  const updateScreenComment = useStudioStore((s) => s.updateScreenComment);
+  const toggleResolveScreenComment = useStudioStore(
+    (s) => s.toggleResolveScreenComment
+  );
+  const deleteScreenComment = useStudioStore((s) => s.deleteScreenComment);
+  const addCommentReply = useStudioStore((s) => s.addCommentReply);
+  const updateCommentReply = useStudioStore((s) => s.updateCommentReply);
+  const deleteCommentReply = useStudioStore((s) => s.deleteCommentReply);
   const selectScreenAlternative = useStudioStore(
     (s) => s.selectScreenAlternative
   );
@@ -112,6 +142,57 @@ export const ViewportStage: React.FC = () => {
   const [newAltName, setNewAltName] = useState('');
   const [newAltKind, setNewAltKind] = useState<AlternativeKind>('state');
   const [newAltSource, setNewAltSource] = useState<'current' | 'blank'>('current');
+  const [draftPin, setDraftPin] = useState<DraftCommentPin | null>(null);
+  const [commentHoverNodeId, setCommentHoverNodeId] = useState<string | null>(null);
+  const [stageBoundsTick, setStageBoundsTick] = useState(0);
+  const [popoverAnchorStagePos, setPopoverAnchorStagePos] = useState<{
+    x: number;
+    y: number;
+    stageWidth: number;
+    stageHeight: number;
+  } | null>(null);
+
+  // Clear draft pin when context changes
+  React.useEffect(() => {
+    setDraftPin(null);
+    setCommentHoverNodeId(null);
+  }, [activeScreenId, activeAlternativeId, editingPrefabId]);
+
+  React.useEffect(() => {
+    if (activeTool !== 'comment') {
+      setDraftPin(null);
+      setCommentHoverNodeId(null);
+    }
+  }, [activeTool]);
+
+  React.useEffect(() => {
+    if (activeCommentId) {
+      setDraftPin(null);
+    }
+  }, [activeCommentId]);
+
+  // First Escape closes an open draft composer without exiting comment tool (second Escape exits in App.tsx)
+  React.useEffect(() => {
+    if (!draftPin) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setDraftPin(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [draftPin]);
+
+  // Recompute popover clamping when stage resizes
+  React.useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(() => setStageBoundsTick((n) => n + 1));
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
 
   // Track Spacebar for Figma-style hand panning
   React.useEffect(() => {
@@ -230,17 +311,59 @@ export const ViewportStage: React.FC = () => {
     metrics.canvasHeight,
   ]);
 
-  const clientToCanvasYUp = (clientX: number, clientY: number) => {
+  const clientToCanvasCss = (clientX: number, clientY: number) => {
     const frame = canvasFrameRef.current;
     if (!frame) return { x: 0, y: 0 };
     const box = frame.getBoundingClientRect();
-    const cssX = (clientX - box.left) / zoom;
-    const cssY = (clientY - box.top) / zoom;
+    return {
+      x: (clientX - box.left) / zoom,
+      y: (clientY - box.top) / zoom,
+    };
+  };
+
+  const clientToCanvasYUp = (clientX: number, clientY: number) => {
+    const { x: cssX, y: cssY } = clientToCanvasCss(clientX, clientY);
     // Center-relative Unity anchoredPosition when parent is centered
     return {
       x: Math.round(cssX - metrics.canvasWidth / 2),
       y: Math.round(metrics.canvasHeight / 2 - cssY),
     };
+  };
+
+  const placeDraftCommentAtClientPoint = (clientX: number, clientY: number) => {
+    if (editingPrefab || !activeScreen || !expanded || !canvasFrameRef.current) {
+      return;
+    }
+    const cssPt = clientToCanvasCss(clientX, clientY);
+    const edgeTolerance = 16 / Math.max(0.05, zoom);
+    const insideFrame =
+      cssPt.x >= -edgeTolerance &&
+      cssPt.y >= -edgeTolerance &&
+      cssPt.x <= metrics.canvasWidth + edgeTolerance &&
+      cssPt.y <= metrics.canvasHeight + edgeTolerance;
+    if (!insideFrame) {
+      setDraftPin(null);
+      if (activeCommentId) setActiveCommentId(null);
+      return;
+    }
+    const clampedX = Math.min(metrics.canvasWidth, Math.max(0, cssPt.x));
+    const clampedY = Math.min(metrics.canvasHeight, Math.max(0, cssPt.y));
+    const hitNodeId = hitTestNodeForComment({
+      canvasCssX: clampedX,
+      canvasCssY: clampedY,
+      rootNodeId: editableRootId,
+      nodes: expanded.nodes,
+      layout,
+      canvasHeight: metrics.canvasHeight,
+      skipRoot: true,
+    });
+    setActiveCommentId(null);
+    setDraftPin({
+      canvasCssX: clampedX,
+      canvasCssY: clampedY,
+      nodeId: hitNodeId,
+      nodeName: hitNodeId ? expanded.nodes[hitNodeId]?.name : undefined,
+    });
   };
 
   const handleStageWheel = (e: React.WheelEvent) => {
@@ -280,6 +403,13 @@ export const ViewportStage: React.FC = () => {
       return;
     }
 
+    if (activeTool === 'comment') {
+      if (!editingPrefab && activeScreen && canvasFrameRef.current) {
+        placeDraftCommentAtClientPoint(e.clientX, e.clientY);
+      }
+      return;
+    }
+
     // Creation tool click directly on canvas
     if (activeTool !== 'select' && canvasFrameRef.current) {
       const pos = clientToCanvasYUp(e.clientX, e.clientY);
@@ -287,9 +417,49 @@ export const ViewportStage: React.FC = () => {
       return;
     }
 
+    // Close open comment popover when clicking background
+    if (activeCommentId) setActiveCommentId(null);
+    if (draftPin) setDraftPin(null);
+
     // Clicked empty background outside canvas
     if (e.target === stageRef.current && editableRootId) {
       selectNodes([editableRootId]);
+    }
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent) => {
+    if (
+      activeTool !== 'comment' ||
+      editingPrefab ||
+      !activeScreen ||
+      !expanded ||
+      draftPin ||
+      !canvasFrameRef.current
+    ) {
+      if (commentHoverNodeId !== null) setCommentHoverNodeId(null);
+      return;
+    }
+    const cssPt = clientToCanvasCss(e.clientX, e.clientY);
+    if (
+      cssPt.x < 0 ||
+      cssPt.y < 0 ||
+      cssPt.x > metrics.canvasWidth ||
+      cssPt.y > metrics.canvasHeight
+    ) {
+      if (commentHoverNodeId !== null) setCommentHoverNodeId(null);
+      return;
+    }
+    const hitId = hitTestNodeForComment({
+      canvasCssX: cssPt.x,
+      canvasCssY: cssPt.y,
+      rootNodeId: editableRootId,
+      nodes: expanded.nodes,
+      layout,
+      canvasHeight: metrics.canvasHeight,
+      skipRoot: true,
+    });
+    if (hitId !== commentHoverNodeId) {
+      setCommentHoverNodeId(hitId);
     }
   };
 
@@ -299,11 +469,19 @@ export const ViewportStage: React.FC = () => {
       startPan(e);
       return;
     }
+    if (activeTool === 'comment') {
+      if (!editingPrefab && activeScreen && canvasFrameRef.current) {
+        placeDraftCommentAtClientPoint(e.clientX, e.clientY);
+      }
+      return;
+    }
     if (activeTool !== 'select') {
       const pos = clientToCanvasYUp(e.clientX, e.clientY);
       addWidgetNode(activeTool, editableRootId, pos);
       return;
     }
+    if (activeCommentId) setActiveCommentId(null);
+    if (draftPin) setDraftPin(null);
 
     if (!expanded) return;
 
@@ -584,7 +762,7 @@ export const ViewportStage: React.FC = () => {
           instantiatePrefab(payload.id, pos, editableRootId);
         } else if (payload.kind === 'widget') {
           addWidgetNode(
-            payload.id as Exclude<typeof activeTool, 'select' | 'hand'>,
+            payload.id as Exclude<typeof activeTool, 'select' | 'hand' | 'comment'>,
             editableRootId,
             pos
           );
@@ -629,6 +807,160 @@ export const ViewportStage: React.FC = () => {
     .filter((a): a is NonNullable<typeof a> => Boolean(a));
   const activeAlt = activeScreenView?.alternative ?? null;
 
+  const allViewComments = useMemo(
+    () =>
+      editingPrefab
+        ? []
+        : getCommentsForScreenView(activeScreen, activeAlternativeId),
+    [editingPrefab, activeScreen, activeAlternativeId]
+  );
+
+  const visibleViewComments = useMemo(
+    () =>
+      allViewComments.filter(
+        (c) =>
+          !c.resolved || showResolvedComments || c.id === activeCommentId
+      ),
+    [allViewComments, showResolvedComments, activeCommentId]
+  );
+
+  const activeComment = useMemo(
+    () =>
+      activeCommentId
+        ? allViewComments.find((c) => c.id === activeCommentId) ?? null
+        : null,
+    [activeCommentId, allViewComments]
+  );
+
+  const defaultOpenCommentsCount = countOpenComments(activeScreen, null);
+
+  const handleMoveCommentPin = (
+    commentId: string,
+    canvasCssX: number,
+    canvasCssY: number,
+    targetNodeId: string | null,
+    targetNodeName?: string
+  ) => {
+    if (!activeScreen) return;
+    const placement = computePinPlacement({
+      canvasCssX,
+      canvasCssY,
+      nodeId: targetNodeId,
+      layout,
+      canvasWidth: metrics.canvasWidth,
+      canvasHeight: metrics.canvasHeight,
+    });
+    updateScreenComment(activeScreen.id, commentId, {
+      nodeId: targetNodeId,
+      nodeNameSnapshot: targetNodeId ? targetNodeName : undefined,
+      position: placement.position,
+      fallbackCanvasPosition: placement.fallbackCanvasPosition,
+    });
+  };
+
+  const handleDetachCommentToScreen = (comment: ScreenComment) => {
+    if (!activeScreen) return;
+    const pt = resolveCommentCanvasPoint(
+      comment,
+      layout,
+      metrics.canvasWidth,
+      metrics.canvasHeight
+    );
+    const placement = computePinPlacement({
+      canvasCssX: pt.x,
+      canvasCssY: pt.y,
+      nodeId: null,
+      layout,
+      canvasWidth: metrics.canvasWidth,
+      canvasHeight: metrics.canvasHeight,
+    });
+    updateScreenComment(activeScreen.id, comment.id, {
+      nodeId: null,
+      nodeNameSnapshot: undefined,
+      position: placement.position,
+      fallbackCanvasPosition: placement.fallbackCanvasPosition,
+    });
+  };
+
+  const handleSubmitDraftComment = (params: {
+    body: string;
+    category: CommentCategory;
+    author: string;
+  }) => {
+    if (!activeScreen || !draftPin) return;
+    const placement = computePinPlacement({
+      canvasCssX: draftPin.canvasCssX,
+      canvasCssY: draftPin.canvasCssY,
+      nodeId: draftPin.nodeId,
+      layout,
+      canvasWidth: metrics.canvasWidth,
+      canvasHeight: metrics.canvasHeight,
+    });
+    addScreenComment({
+      screenId: activeScreen.id,
+      alternativeId: activeAlternativeId,
+      nodeId: draftPin.nodeId,
+      nodeNameSnapshot: draftPin.nodeName,
+      position: placement.position,
+      fallbackCanvasPosition: placement.fallbackCanvasPosition,
+      category: params.category,
+      body: params.body,
+      author: params.author,
+    });
+    setDraftPin(null);
+  };
+
+  // Measure popover anchor synchronously AFTER DOM transform commit so pan/zoom/banner changes have 0-frame lag
+  useLayoutEffect(() => {
+    void stageBoundsTick;
+    if (editingPrefab || !activeScreen || !showComments || (!draftPin && !activeComment)) {
+      setPopoverAnchorStagePos((prev) => (prev === null ? null : null));
+      return;
+    }
+    const stageEl = stageRef.current;
+    const frameEl = canvasFrameRef.current;
+    if (!stageEl || !frameEl) return;
+
+    const stageBox = stageEl.getBoundingClientRect();
+    const frameBox = frameEl.getBoundingClientRect();
+    const cssPt = draftPin
+      ? { x: draftPin.canvasCssX, y: draftPin.canvasCssY }
+      : resolveCommentCanvasPoint(
+          activeComment!,
+          layout,
+          metrics.canvasWidth,
+          metrics.canvasHeight
+        );
+    const next = {
+      x: Math.round((frameBox.left - stageBox.left + cssPt.x * zoom) * 10) / 10,
+      y: Math.round((frameBox.top - stageBox.top + cssPt.y * zoom) * 10) / 10,
+      stageWidth: Math.round(stageBox.width),
+      stageHeight: Math.round(stageBox.height),
+    };
+    setPopoverAnchorStagePos((prev) =>
+      prev &&
+      prev.x === next.x &&
+      prev.y === next.y &&
+      prev.stageWidth === next.stageWidth &&
+      prev.stageHeight === next.stageHeight
+        ? prev
+        : next
+    );
+  }, [
+    stageBoundsTick,
+    editingPrefab,
+    activeScreen,
+    showComments,
+    draftPin,
+    activeComment,
+    layout,
+    metrics.canvasWidth,
+    metrics.canvasHeight,
+    zoom,
+    pan.x,
+    pan.y,
+  ]);
+
   return (
     <div className="relative flex-1 min-w-0 flex flex-col overflow-hidden bg-[#121316]">
       {/* Alternatives & States Strip (for every Screen and Popup) */}
@@ -642,19 +974,26 @@ export const ViewportStage: React.FC = () => {
             {/* Default Pill */}
             <button
               onClick={() => selectScreenAlternative(null)}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer shrink-0 ${
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer shrink-0 ${
                 !activeAlt
                   ? 'bg-blue-600/30 text-blue-100 border border-blue-500/50'
                   : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
               }`}
             >
-              {t('common.default')}
+              <span>{t('common.default')}</span>
+              {defaultOpenCommentsCount > 0 && (
+                <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-blue-500/25 text-blue-200 text-[9px] font-semibold">
+                  <MessageSquare className="w-2.5 h-2.5" />
+                  {defaultOpenCommentsCount}
+                </span>
+              )}
             </button>
 
             {/* Alternative / State Pills */}
             {screenAlternatives.map((alt) => {
               const isSelected = activeAlt?.id === alt.id;
               const isState = alt.kind === 'state';
+              const altCommentsCount = countOpenComments(activeScreen, alt.id);
               return (
                 <button
                   key={alt.id}
@@ -673,6 +1012,12 @@ export const ViewportStage: React.FC = () => {
                     <Palette className="w-3 h-3 text-purple-400" />
                   )}
                   <span>{alt.name}</span>
+                  {altCommentsCount > 0 && (
+                    <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-zinc-800/90 text-zinc-200 text-[9px] font-semibold">
+                      <MessageSquare className="w-2.5 h-2.5" />
+                      {altCommentsCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -983,6 +1328,7 @@ export const ViewportStage: React.FC = () => {
         ref={stageRef}
         onWheel={handleStageWheel}
         onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
         onDragOver={(e) => {
           e.preventDefault();
           setDragOverCanvas(true);
@@ -994,9 +1340,11 @@ export const ViewportStage: React.FC = () => {
           cursor:
             isPanning || activeTool === 'hand' || spacePressed
               ? 'grab'
-              : activeTool !== 'select'
+              : activeTool === 'comment'
                 ? 'crosshair'
-                : 'default',
+                : activeTool !== 'select'
+                  ? 'crosshair'
+                  : 'default',
         }}
       >
         <div
@@ -1059,20 +1407,29 @@ export const ViewportStage: React.FC = () => {
             </div>
           </div>
 
-          {/* Simulated Unity Canvas Frame */}
+          {/* Simulated Unity Canvas Frame + Unclipped Comment Pins Overlay */}
           <div
-            ref={canvasFrameRef}
-            className={`relative checkerboard-bg shadow-[0_24px_80px_rgba(0,0,0,0.65)] ${
-              dragOverCanvas
-                ? 'ring-4 ring-blue-500/80'
-                : 'ring-1 ring-zinc-600/70'
-            }`}
+            className="relative"
             style={{
               width: `${metrics.canvasWidth}px`,
               height: `${metrics.canvasHeight}px`,
-              overflow: 'hidden',
             }}
           >
+            <div
+              ref={canvasFrameRef}
+              className={`relative checkerboard-bg shadow-[0_24px_80px_rgba(0,0,0,0.65)] ${
+                dragOverCanvas
+                  ? 'ring-4 ring-blue-500/80'
+                  : activeTool === 'comment' && !editingPrefab
+                    ? 'ring-2 ring-sky-400/75'
+                    : 'ring-1 ring-zinc-600/70'
+              }`}
+              style={{
+                width: `${metrics.canvasWidth}px`,
+                height: `${metrics.canvasHeight}px`,
+                overflow: 'hidden',
+              }}
+            >
             {/* 1. Optional Backdrop Screen behind Popup */}
             {popupBackdrop && (
               <div className="absolute inset-0 pointer-events-none opacity-95">
@@ -1347,8 +1704,98 @@ export const ViewportStage: React.FC = () => {
                   </div>
                 );
               })()}
+            </div>
+
+            {/* 6. Unclipped Comment Pins & Element Highlight Overlay (Design mode screens/popups) */}
+            {!editingPrefab && activeScreen && expanded && showComments && (
+              <CommentCanvasOverlay
+                screen={activeScreen}
+                comments={visibleViewComments}
+                nodes={expanded.nodes}
+                layout={layout}
+                rootNodeId={editableRootId}
+                canvasWidth={metrics.canvasWidth}
+                canvasHeight={metrics.canvasHeight}
+                zoom={zoom}
+                activeToolIsComment={activeTool === 'comment'}
+                activeCommentId={activeCommentId}
+                hoveredCommentId={hoveredCommentId}
+                hoverTargetNodeId={commentHoverNodeId}
+                draftPin={draftPin}
+                canvasFrameRef={canvasFrameRef}
+                onSelectComment={(cid) => {
+                  setDraftPin(null);
+                  setActiveCommentId(cid === activeCommentId ? null : cid);
+                }}
+                onHoverComment={setHoveredCommentId}
+                onMoveComment={handleMoveCommentPin}
+              />
+            )}
           </div>
         </div>
+
+        {/* Screen-space Comment Mode hint banner */}
+        {activeTool === 'comment' && !editingPrefab && activeScreen && (
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-sky-950/90 border border-sky-400/50 text-[11px] font-medium text-sky-100 shadow-xl backdrop-blur">
+            <MessageSquare className="w-3.5 h-3.5 text-sky-300" />
+            <span>{t('comments.canvasModeHint')}</span>
+          </div>
+        )}
+
+        {/* Screen-space Floating Comment Composer / Thread Popover */}
+        {!editingPrefab &&
+          activeScreen &&
+          expanded &&
+          showComments &&
+          popoverAnchorStagePos &&
+          (draftPin || activeComment) && (
+            <CommentThreadPopover
+              screen={activeScreen}
+              nodes={expanded.nodes}
+              anchorStageX={popoverAnchorStagePos.x}
+              anchorStageY={popoverAnchorStagePos.y}
+              stageWidth={popoverAnchorStagePos.stageWidth}
+              stageHeight={popoverAnchorStagePos.stageHeight}
+              authorName={commentAuthor}
+              onChangeAuthorName={setCommentAuthor}
+              draftPin={draftPin}
+              comment={activeComment}
+              viewComments={visibleViewComments}
+              onClose={() => {
+                setDraftPin(null);
+                setActiveCommentId(null);
+              }}
+              onDetachDraftToScreen={() =>
+                setDraftPin((prev) =>
+                  prev
+                    ? { ...prev, nodeId: null, nodeName: undefined }
+                    : null
+                )
+              }
+              onSubmitDraft={handleSubmitDraftComment}
+              onSelectComment={(cid) => setActiveCommentId(cid)}
+              onSelectNode={(nid) => selectNodes([nid])}
+              onUpdateComment={(cid, patch) =>
+                updateScreenComment(activeScreen.id, cid, patch)
+              }
+              onDetachCommentToScreen={handleDetachCommentToScreen}
+              onToggleResolve={(cid) =>
+                toggleResolveScreenComment(activeScreen.id, cid)
+              }
+              onDeleteComment={(cid) =>
+                deleteScreenComment(activeScreen.id, cid)
+              }
+              onAddReply={(cid, body, author) =>
+                addCommentReply(activeScreen.id, cid, body, author)
+              }
+              onUpdateReply={(cid, rid, body) =>
+                updateCommentReply(activeScreen.id, cid, rid, body)
+              }
+              onDeleteReply={(cid, rid) =>
+                deleteCommentReply(activeScreen.id, cid, rid)
+              }
+            />
+          )}
 
         {/* Bottom-right Zoom & Fit Controls */}
         <div className="absolute bottom-3 right-3 flex items-center gap-1 bg-zinc-900/90 backdrop-blur border border-zinc-700/80 rounded-lg px-2 py-1 text-xs text-zinc-300 shadow-lg">
