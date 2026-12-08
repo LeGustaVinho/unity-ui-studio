@@ -1,6 +1,6 @@
 {
   "name": "@unity-ui-studio/desktop",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Standalone desktop app for Unity UI Studio (WYSIWYG uGUI/TextMeshPro editor + Bridge Server).",
   "author": "Unity UI Studio",
   "private": true,
