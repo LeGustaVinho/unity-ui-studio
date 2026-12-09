@@ -179,6 +179,8 @@ export const PrefabThumbnail: React.FC<PrefabThumbnailProps> = ({
             layout={computed.layout}
             sprites={project.assets.sprites}
             fonts={project.assets.fonts}
+            tmpStyles={project.assets.tmpStyles}
+            showSpecialFxPlaceholders={false}
             referencePixelsPerUnit={project.canvasConfig.referencePixelsPerUnit}
           />
         </div>

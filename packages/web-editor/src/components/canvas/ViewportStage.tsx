@@ -5,6 +5,7 @@ import {
   ResizeHandle,
 } from '@unity-ui-studio/layout-engine';
 import {
+  getEditorVisibilityViewKey,
   getScreenVariantView,
   useStudioStore,
 } from '../../store/useStudioStore';
@@ -15,6 +16,7 @@ import {
   getCachedExpandedTree,
   getCachedResolvedLayout,
 } from '../../utils/layoutCache';
+import { useFontLoadVersion } from '../../utils/fontLoader';
 import { resolvePointerTargetNodeId } from '../../utils/canvasSelection';
 import {
   computePinPlacement,
@@ -86,6 +88,9 @@ export const ViewportStage: React.FC = () => {
   const activeCommentId = useStudioStore((s) => s.activeCommentId);
   const hoveredCommentId = useStudioStore((s) => s.hoveredCommentId);
   const commentAuthor = useStudioStore((s) => s.commentAuthor);
+  const editorHiddenNodesByView = useStudioStore(
+    (s) => s.editorHiddenNodesByView
+  );
 
   const setZoom = useStudioStore((s) => s.setZoom);
   const setPan = useStudioStore((s) => s.setPan);
@@ -133,6 +138,7 @@ export const ViewportStage: React.FC = () => {
 
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasFrameRef = useRef<HTMLDivElement>(null);
+  const fontLoadVersion = useFontLoadVersion();
 
   const [isPanning, setIsPanning] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
@@ -256,6 +262,23 @@ export const ViewportStage: React.FC = () => {
     );
   }, [editableRootId, editableSourceNodes, project.prefabs]);
 
+  const editorHiddenNodeIds = useMemo(() => {
+    const key = getEditorVisibilityViewKey({
+      project,
+      editingPrefabId,
+      activeScreenId,
+      activeAlternativeId,
+    });
+    const map = editorHiddenNodesByView[key];
+    return map ? new Set(Object.keys(map)) : undefined;
+  }, [
+    project,
+    editingPrefabId,
+    activeScreenId,
+    activeAlternativeId,
+    editorHiddenNodesByView,
+  ]);
+
   const layout = useMemo(() => {
     if (!editableRootId || !expanded) return {};
     return getCachedResolvedLayout(
@@ -265,7 +288,8 @@ export const ViewportStage: React.FC = () => {
       metrics.canvasHeight,
       metrics.referencePixelsPerUnit,
       project.assets.sprites,
-      project.assets.fonts
+      project.assets.fonts,
+      project.assets.tmpStyles
     );
   }, [
     editableRootId,
@@ -275,6 +299,8 @@ export const ViewportStage: React.FC = () => {
     metrics.referencePixelsPerUnit,
     project.assets.sprites,
     project.assets.fonts,
+    project.assets.tmpStyles,
+    fontLoadVersion,
   ]);
 
   // Optional backdrop screen behind a Popup when editing Popups
@@ -298,7 +324,8 @@ export const ViewportStage: React.FC = () => {
       metrics.canvasHeight,
       metrics.referencePixelsPerUnit,
       project.assets.sprites,
-      project.assets.fonts
+      project.assets.fonts,
+      project.assets.tmpStyles
     );
     return { screen: bgScreen, expanded: bgExpanded, layout: bgLayout };
   }, [
@@ -309,6 +336,7 @@ export const ViewportStage: React.FC = () => {
     project.prefabs,
     metrics.canvasWidth,
     metrics.canvasHeight,
+    fontLoadVersion,
   ]);
 
   const clientToCanvasCss = (clientX: number, clientY: number) => {
@@ -1439,6 +1467,7 @@ export const ViewportStage: React.FC = () => {
                   layout={popupBackdrop.layout}
                   sprites={project.assets.sprites}
                   fonts={project.assets.fonts}
+                  tmpStyles={project.assets.tmpStyles}
                   referencePixelsPerUnit={metrics.referencePixelsPerUnit}
                 />
               </div>
@@ -1466,6 +1495,8 @@ export const ViewportStage: React.FC = () => {
                 layout={layout}
                 sprites={project.assets.sprites}
                 fonts={project.assets.fonts}
+                tmpStyles={project.assets.tmpStyles}
+                editorHiddenNodeIds={editorHiddenNodeIds}
                 referencePixelsPerUnit={metrics.referencePixelsPerUnit}
                 onNodePointerDown={stableNodePointerDown}
                 onNodeDoubleClick={stableNodeDoubleClick}

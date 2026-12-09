@@ -10,6 +10,7 @@ import {
   SpriteAsset,
   TextAnchor,
   TmpTextComponent,
+  TmpTextStyleDefinition,
   UINode,
   Vec2,
   VerticalLayoutGroupComponent,
@@ -31,16 +32,20 @@ export interface TextMeasureInput {
   fontFamily?: string;
   bold: boolean;
   italic: boolean;
+  upperCase?: boolean;
+  lowerCase?: boolean;
   wordWrapping: boolean;
   maxWidth: number | null;
   characterSpacing: number;
   lineSpacing: number;
   richText?: boolean;
+  tmpStyles?: Record<string, TmpTextStyleDefinition>;
 }
 
 export interface LayoutResolveOptions {
   sprites?: Record<string, SpriteAsset>;
   fonts?: Record<string, FontAsset>;
+  tmpStyles?: Record<string, TmpTextStyleDefinition>;
   referencePixelsPerUnit?: number;
   measureText?: (input: TextMeasureInput) => Vec2;
 }
@@ -82,8 +87,14 @@ function clamp01(v: number): number {
   return Math.min(1, Math.max(0, v));
 }
 
+/**
+ * Matches UnityEngine.Mathf.Clamp(value, min, max): when min > max,
+ * `if (v < min) return min` takes precedence over `max`.
+ */
 function clamp(v: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, v));
+  if (v < min) return min;
+  if (v > max) return max;
+  return v;
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -319,15 +330,13 @@ function computeNodeAxisInput(
     const font = txt.fontId ? options.fonts?.[txt.fontId] : undefined;
     const w = working[node.id];
     const measured = measure({
-      text: txt.fontStyle.upperCase
-        ? txt.text.toUpperCase()
-        : txt.fontStyle.lowerCase
-          ? txt.text.toLowerCase()
-          : txt.text,
+      text: txt.text,
       fontSize: txt.autoSize ? txt.fontSizeMax : txt.fontSize,
       fontFamily: font?.familyName,
       bold: txt.fontStyle.bold,
       italic: txt.fontStyle.italic,
+      upperCase: txt.fontStyle.upperCase,
+      lowerCase: txt.fontStyle.lowerCase,
       wordWrapping: txt.wordWrapping,
       maxWidth:
         axis === 1
@@ -340,6 +349,10 @@ function computeNodeAxisInput(
       characterSpacing: txt.characterSpacing,
       lineSpacing: txt.lineSpacing,
       richText: txt.richText !== false,
+      tmpStyles:
+        txt.styleSheetStyles && options.tmpStyles
+          ? { ...options.tmpStyles, ...txt.styleSheetStyles }
+          : (txt.styleSheetStyles ?? options.tmpStyles),
     });
     const marginExtra =
       axis === 0
@@ -495,15 +508,16 @@ function calcHorizontalOrVerticalAlongAxis(
 
     const min = sizes.min * scaleFactor;
     const pref = sizes.preferred * scaleFactor;
+    const flex = sizes.flexible * scaleFactor;
 
     if (alongOtherAxis) {
       totalMin = Math.max(min + combinedPadding, totalMin);
       totalPreferred = Math.max(pref + combinedPadding, totalPreferred);
-      totalFlexible = Math.max(sizes.flexible, totalFlexible);
+      totalFlexible = Math.max(flex, totalFlexible);
     } else {
       totalMin += min + group.spacing;
       totalPreferred += pref + group.spacing;
-      totalFlexible += sizes.flexible;
+      totalFlexible += flex;
     }
   }
 

@@ -15,6 +15,7 @@ import {
   ImageComponent,
   LayoutElementComponent,
   MaskComponent,
+  MaskingShapeComponent,
   PrefabAsset,
   RawImageComponent,
   RectMask2DComponent,
@@ -26,6 +27,8 @@ import {
   ScrollbarComponent,
   ScrollRectComponent,
   SliderComponent,
+  SoftMaskableComponent,
+  SoftMaskComponent,
   SpriteStateData,
   TmpDropdownComponent,
   TmpInputFieldComponent,
@@ -363,6 +366,39 @@ export function createDefaultComponent(type: UIComponentType): UIComponent {
         enabled: true,
         showMaskGraphic: true,
       } satisfies MaskComponent;
+
+    case 'SoftMask':
+      return {
+        type: 'SoftMask',
+        enabled: true,
+        showMaskGraphic: true,
+        maskingMode: 'SoftMasking',
+        softnessRange: { min: 0, max: 1 },
+        downSamplingRate: 'x1',
+        antiAliasingThreshold: 0,
+        alphaHitTest: false,
+      } satisfies SoftMaskComponent;
+
+    case 'SoftMaskable':
+      return {
+        type: 'SoftMaskable',
+        enabled: true,
+        ignoreSelf: false,
+        ignoreChildren: false,
+        power: 1,
+      } satisfies SoftMaskableComponent;
+
+    case 'MaskingShape':
+      return {
+        type: 'MaskingShape',
+        enabled: true,
+        maskingMethod: 'Additive',
+        showMaskGraphic: false,
+        softnessRange: { min: 0, max: 1 },
+        antiAliasingThreshold: 0,
+        alphaHitTest: false,
+        raycastMethod: 'Auto',
+      } satisfies MaskingShapeComponent;
 
     case 'CanvasGroup':
       return {

@@ -215,6 +215,14 @@ namespace UnityUIStudio.Editor.Schema
     }
 
     [Serializable]
+    public class TmpTextStyleDefinitionDto
+    {
+        public string name;
+        public string openingDefinition;
+        public string closingDefinition;
+    }
+
+    [Serializable]
     public class UnityPreservedComponentDto
     {
         public string typeName;
@@ -224,6 +232,8 @@ namespace UnityUIStudio.Editor.Schema
         public string serializedJson;
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public List<UnityObjectRefBindingDto> objectRefs;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public bool? isGraphicEffect;
     }
 
     [Serializable]
@@ -405,6 +415,8 @@ namespace UnityUIStudio.Editor.Schema
         public Dictionary<string, FontAssetDto> fonts = new Dictionary<string, FontAssetDto>();
         [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
         public Dictionary<string, SpriteAtlasAssetDto> spriteAtlases = new Dictionary<string, SpriteAtlasAssetDto>();
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, TmpTextStyleDefinitionDto> tmpStyles;
     }
 
     [Serializable]
@@ -431,6 +443,8 @@ namespace UnityUIStudio.Editor.Schema
         public List<SpriteAssetDto> sprites = new List<SpriteAssetDto>();
         public List<FontAssetDto> fonts = new List<FontAssetDto>();
         public List<SpriteAtlasAssetDto> spriteAtlases = new List<SpriteAtlasAssetDto>();
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, TmpTextStyleDefinitionDto> tmpStyles;
         public List<PrefabAssetDto> prefabs = new List<PrefabAssetDto>();
         public List<string> warnings = new List<string>();
     }
@@ -471,12 +485,14 @@ namespace UnityUIStudio.Editor.Schema
         public string jobId;
         public string projectPath;
         public string syncedAt;
-        public string exporterVersion = "1.1.0";
+        public string exporterVersion = "1.2.0";
         public List<string> scanFolders = new List<string>();
         public bool fullReplace;
         public List<SpriteAssetDto> upsertedSprites = new List<SpriteAssetDto>();
         public List<FontAssetDto> upsertedFonts = new List<FontAssetDto>();
         public List<SpriteAtlasAssetDto> upsertedSpriteAtlases = new List<SpriteAtlasAssetDto>();
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, TmpTextStyleDefinitionDto> upsertedTmpStyles;
         public List<PrefabAssetDto> upsertedPrefabs = new List<PrefabAssetDto>();
         public List<string> removedGuids = new List<string>();
         public List<SyncedAssetRecordDto> assetRecords = new List<SyncedAssetRecordDto>();

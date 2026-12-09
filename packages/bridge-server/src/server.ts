@@ -14,6 +14,9 @@ import {
   type SupportedLocale,
   UIStudioProject,
   unitySyncCatalogSchema,
+  unitySyncDeltaBeginSchema,
+  unitySyncDeltaChunkSchema,
+  unitySyncDeltaCommitSchema,
   unitySyncDeltaSchema,
   type UnitySyncEditorResolution,
 } from '@unity-ui-studio/schema';
@@ -33,17 +36,21 @@ import {
 } from './bundleExporter.js';
 import {
   getDefaultWorkspaceConfigPath,
+  getSavedWorkspaceUnityLink,
   loadWorkspaceConfig,
   resolveInitialProjectsRoot,
   saveWorkspaceConfig,
+  saveWorkspaceUnityLink,
 } from './workspaceConfig.js';
 
 export {
   getDefaultWorkspaceConfigPath,
+  getSavedWorkspaceUnityLink,
   loadWorkspaceConfig,
   resolveInitialProjectsRoot,
   saveWorkspaceConfig,
   saveWorkspaceLocale,
+  saveWorkspaceUnityLink,
 } from './workspaceConfig.js';
 export { BRIDGE_TRANSLATIONS, tBridge } from './i18n.js';
 export {
@@ -80,41 +87,16 @@ export interface BridgeServerOptions {
 }
 
 /**
- * Project-agnostic local Unity project auto-detection:
- * 1) Explicit UNITY_PROJECT_PATH env var
- * 2) Any sibling/ancestor Unity project folder containing Assets/ + ProjectSettings/ProjectVersion.txt
+ * Resolves an explicitly configured local Unity project path via `UNITY_PROJECT_PATH`.
+ * Deliberately avoids scanning sibling directories of the Unity UI Studio installation
+ * folder so unrelated Unity projects on disk never override the user's configured project.
  */
-export function detectLocalUnityProject(studioRoot: string): string | undefined {
+export function detectLocalUnityProject(_studioRoot: string): string | undefined {
   if (
     process.env.UNITY_PROJECT_PATH &&
     fsSync.existsSync(path.join(process.env.UNITY_PROJECT_PATH, 'Assets'))
   ) {
     return path.resolve(process.env.UNITY_PROJECT_PATH);
-  }
-
-  const candidateRoots = [
-    path.resolve(studioRoot, '..'),
-    path.resolve(studioRoot, '..', '..'),
-    path.resolve(studioRoot, '..', '..', 'unity'),
-  ];
-  for (const dir of candidateRoots) {
-    if (!fsSync.existsSync(dir)) continue;
-    try {
-      for (const entry of fsSync.readdirSync(dir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const full = path.join(dir, entry.name);
-        if (
-          fsSync.existsSync(path.join(full, 'Assets')) &&
-          fsSync.existsSync(
-            path.join(full, 'ProjectSettings', 'ProjectVersion.txt')
-          )
-        ) {
-          return full;
-        }
-      }
-    } catch {
-      // ignore unreadable directories
-    }
   }
   return undefined;
 }
@@ -203,6 +185,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
   const applyProjectsRoot = async (nextRoot: string | null) => {
     activeProjectsRoot = nextRoot;
+    unityCatalog.resetActiveState();
     if (!nextRoot) {
       activeStore = null;
       activeRasterCache = null;
@@ -220,6 +203,8 @@ export function createBridgeServer(options: BridgeServerOptions) {
     await hydrateAllStoredProjects();
   };
 
+  let startupHydrationPromise: Promise<void> = Promise.resolve();
+
   const initialRoot = resolveInitialProjectsRoot(options.projectsRoot, configFilePath);
   if (initialRoot) {
     activeProjectsRoot = initialRoot;
@@ -228,9 +213,38 @@ export function createBridgeServer(options: BridgeServerOptions) {
     activeLegacyCatalogCachePath = path.join(initialRoot, '_unity-catalog-cache.json');
     unityCatalog.setRasterCache(activeRasterCache);
     unityCatalog.setSyncStorageRoot(path.join(initialRoot, '_unity-sync'));
-    void unityCatalog.loadMostRecentCachedCatalog(activeLegacyCatalogCachePath);
-    void hydrateAllStoredProjects();
+    startupHydrationPromise = (async () => {
+      await unityCatalog
+        .loadMostRecentCachedCatalog(activeLegacyCatalogCachePath!)
+        .catch(() => false);
+      await hydrateAllStoredProjects().catch(() => undefined);
+    })();
   }
+
+  const getEffectiveUnityDefaults = (): {
+    projectPath: string | null;
+    scanFolders: string[] | null;
+  } => {
+    const savedLink = getSavedWorkspaceUnityLink(activeProjectsRoot, configFilePath);
+    if (savedLink?.projectPath) {
+      return {
+        projectPath: savedLink.projectPath,
+        scanFolders: savedLink.scanFolders ?? null,
+      };
+    }
+    const activeCat = unityCatalog.getActiveCatalog();
+    const activeState = unityCatalog.getActiveSyncState();
+    if (activeCat?.projectPath) {
+      return {
+        projectPath: activeCat.projectPath,
+        scanFolders: activeState?.scanFolders?.length ? activeState.scanFolders : null,
+      };
+    }
+    return {
+      projectPath: options.defaultUnityProjectPath ?? null,
+      scanFolders: null,
+    };
+  };
 
   const getRequestLocale = (req: express.Request): SupportedLocale => {
     const bodyLocale = (req.body as { locale?: unknown } | undefined)?.locale;
@@ -273,27 +287,65 @@ export function createBridgeServer(options: BridgeServerOptions) {
   };
 
   // Health & defaults
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (_req, res) => {
+    await startupHydrationPromise;
     const webDistServed = Boolean(
       options.webDistDir && fsSync.existsSync(options.webDistDir)
     );
+    const unityDefaults = getEffectiveUnityDefaults();
     res.json({
       ok: true,
       service: 'unity-ui-studio-bridge',
       workspaceConfigured: Boolean(activeProjectsRoot),
       projectsRoot: activeProjectsRoot,
       unityEditorConnected: unityCatalog.isUnityEditorConnected(),
-      defaultUnityProjectPath: options.defaultUnityProjectPath ?? null,
+      defaultUnityProjectPath: unityDefaults.projectPath,
+      defaultUnityScanFolders: unityDefaults.scanFolders,
       webDistServed,
     });
   });
 
   // Workspace Root Folder Configuration (mandatory user-declared save path)
-  app.get('/api/workspace', (_req, res) => {
+  app.get('/api/workspace', async (_req, res) => {
+    await startupHydrationPromise;
+    const unityDefaults = getEffectiveUnityDefaults();
     res.json({
       configured: Boolean(activeProjectsRoot),
       projectsRoot: activeProjectsRoot,
+      defaultUnityProjectPath: unityDefaults.projectPath,
+      defaultUnityScanFolders: unityDefaults.scanFolders,
     });
+  });
+
+  app.put('/api/workspace/unity-link', async (req, res) => {
+    const locale = getRequestLocale(req);
+    try {
+      const rawPath = req.body?.projectPath;
+      if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        res
+          .status(400)
+          .json({ error: tBridge(locale, 'error.projectPathRequired') });
+        return;
+      }
+      const scanFolders = Array.isArray(req.body?.scanFolders)
+        ? (req.body.scanFolders as unknown[])
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : undefined;
+      await saveWorkspaceUnityLink(
+        activeProjectsRoot,
+        rawPath.trim(),
+        scanFolders,
+        configFilePath
+      );
+      const unityDefaults = getEffectiveUnityDefaults();
+      res.json({
+        ok: true,
+        projectPath: unityDefaults.projectPath,
+        scanFolders: unityDefaults.scanFolders,
+      });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
   });
 
   app.put('/api/workspace', async (req, res) => {
@@ -632,10 +684,11 @@ export function createBridgeServer(options: BridgeServerOptions) {
   app.post('/api/unity/sync', (req, res) => {
     const locale = getRequestLocale(req);
     try {
+      const unityDefaults = getEffectiveUnityDefaults();
       const projectPath =
         typeof req.body?.projectPath === 'string' && req.body.projectPath.trim()
           ? req.body.projectPath.trim()
-          : options.defaultUnityProjectPath;
+          : unityDefaults.projectPath;
       if (!projectPath) {
         res
           .status(400)
@@ -644,13 +697,20 @@ export function createBridgeServer(options: BridgeServerOptions) {
       }
       const scanFolders: string[] = Array.isArray(req.body?.scanFolders)
         ? req.body.scanFolders
-        : ['Assets'];
+        : unityDefaults.scanFolders ?? ['Assets'];
       const forceFull = Boolean(req.body?.forceFull);
       const editorVersionOverride =
         typeof req.body?.editorVersionOverride === 'string' &&
         req.body.editorVersionOverride.trim()
           ? req.body.editorVersionOverride.trim()
           : undefined;
+
+      void saveWorkspaceUnityLink(
+        activeProjectsRoot,
+        projectPath,
+        scanFolders,
+        configFilePath
+      ).catch(() => undefined);
 
       const job = syncOrchestrator.startSync({
         projectPath,
@@ -671,7 +731,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
       const projectPath =
         typeof req.query.projectPath === 'string' && req.query.projectPath.trim()
           ? req.query.projectPath.trim()
-          : options.defaultUnityProjectPath;
+          : getEffectiveUnityDefaults().projectPath;
       if (!projectPath) {
         res
           .status(400)
@@ -751,14 +811,14 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.post('/api/unity/sync/jobs/:jobId/progress', (req, res) => {
-    syncOrchestrator.reportUnityProgress(req.params.jobId, {
+    const { cancelled } = syncOrchestrator.reportUnityProgress(req.params.jobId, {
       progress:
         typeof req.body?.progress === 'number' ? req.body.progress : undefined,
       stageLabel:
         typeof req.body?.stageLabel === 'string' ? req.body.stageLabel : undefined,
       error: typeof req.body?.error === 'string' ? req.body.error : undefined,
     });
-    res.json({ ok: true });
+    res.json({ ok: true, cancelled });
   });
 
   app.post('/api/unity/sync/delta', async (req, res) => {
@@ -783,6 +843,65 @@ export function createBridgeServer(options: BridgeServerOptions) {
       });
     } catch (err) {
       res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/unity/sync/delta/begin', (req, res) => {
+    const parsed = unitySyncDeltaBeginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: tBridge(getRequestLocale(req), 'error.invalidDeltaPayload'),
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+    try {
+      const { sessionId } = syncOrchestrator.beginDeltaSession(parsed.data);
+      res.json({ ok: true, sessionId });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/unity/sync/delta/chunk', (req, res) => {
+    const parsed = unitySyncDeltaChunkSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: tBridge(getRequestLocale(req), 'error.invalidDeltaPayload'),
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+    try {
+      const result = syncOrchestrator.appendDeltaChunk(parsed.data);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/unity/sync/delta/commit', async (req, res) => {
+    const parsed = unitySyncDeltaCommitSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: tBridge(getRequestLocale(req), 'error.invalidDeltaPayload'),
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+    try {
+      const { catalog, stats } = await syncOrchestrator.commitDeltaSession(parsed.data);
+      res.json({
+        ok: true,
+        source: catalog.source,
+        spriteCount: catalog.sprites.length,
+        fontCount: catalog.fonts.length,
+        spriteAtlasCount: catalog.spriteAtlases?.length ?? 0,
+        prefabCount: catalog.prefabs.length,
+        stats,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -860,14 +979,16 @@ export function createBridgeServer(options: BridgeServerOptions) {
     });
   });
 
-  app.get('/api/unity/catalog/summary', (_req, res) => {
+  app.get('/api/unity/catalog/summary', async (_req, res) => {
+    await startupHydrationPromise;
     res.json({
       catalog: unityCatalog.getCatalogSummary(),
       unityEditorConnected: unityCatalog.isUnityEditorConnected(),
     });
   });
 
-  app.get('/api/unity/catalog/prefab/:id', (req, res) => {
+  app.get('/api/unity/catalog/prefab/:id', async (req, res) => {
+    await startupHydrationPromise;
     const mode = req.query.mode === 'preview' ? 'preview' : 'full';
     const prefab = unityCatalog.getPrefabById(req.params.id, mode);
     if (!prefab) {
@@ -879,7 +1000,8 @@ export function createBridgeServer(options: BridgeServerOptions) {
     res.json({ prefab });
   });
 
-  app.get('/api/unity/catalog', (_req, res) => {
+  app.get('/api/unity/catalog', async (_req, res) => {
+    await startupHydrationPromise;
     res.json({
       catalog: unityCatalog.getActiveCatalog(),
       unityEditorConnected: unityCatalog.isUnityEditorConnected(),
@@ -1010,7 +1132,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
       const project =
         req.body?.project ?? (await store.loadProject(req.params.id));
       const unityProjectPath =
-        req.body?.unityProjectPath || options.defaultUnityProjectPath;
+        req.body?.unityProjectPath || getEffectiveUnityDefaults().projectPath;
       if (!project || !unityProjectPath) {
         res.status(400).json({
           error: tBridge(

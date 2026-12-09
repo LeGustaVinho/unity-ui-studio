@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
   BridgeApiError,
@@ -64,6 +64,9 @@ export const UnitySyncModal: React.FC = () => {
   const defaultUnityProjectPath = useStudioStore(
     (s) => s.defaultUnityProjectPath
   );
+  const defaultUnityScanFolders = useStudioStore(
+    (s) => s.defaultUnityScanFolders
+  );
   const activeJob = useStudioStore((s) => s.activeUnitySyncJob);
 
   const setOpen = useStudioStore((s) => s.setUnitySyncModalOpen);
@@ -71,12 +74,19 @@ export const UnitySyncModal: React.FC = () => {
   const setUnityScanFolders = useStudioStore((s) => s.setUnityScanFolders);
   const showToast = useStudioStore((s) => s.showToast);
 
-  const [projectPath, setProjectPath] = useState(
-    project.unityLink?.projectPath || defaultUnityProjectPath || ''
-  );
-  const [foldersText, setFoldersText] = useState(
-    (project.unityLink?.scanFolders ?? ['Assets']).join('\n')
-  );
+  const resolvedSavedPath =
+    project.unityLink?.projectPath || defaultUnityProjectPath || '';
+  const resolvedSavedFolders =
+    project.unityLink?.scanFolders && project.unityLink.scanFolders.length > 0
+      ? project.unityLink.scanFolders
+      : defaultUnityScanFolders && defaultUnityScanFolders.length > 0
+        ? defaultUnityScanFolders
+        : ['Assets'];
+
+  const [projectPath, setProjectPath] = useState(resolvedSavedPath);
+  const [foldersText, setFoldersText] = useState(resolvedSavedFolders.join('\n'));
+  const userEditedPathRef = useRef(false);
+  const userEditedFoldersRef = useRef(false);
   const [forceFull, setForceFull] = useState(false);
   const [envStatus, setEnvStatus] = useState<UnityEnvironmentStatus | null>(
     null
@@ -94,11 +104,43 @@ export const UnitySyncModal: React.FC = () => {
   const isRunning =
     activeJob?.status === 'running' || activeJob?.status === 'awaiting-action';
 
+  // Reset local edit flags whenever switching Studio projects or opening the modal
   useEffect(() => {
-    if (!projectPath && (project.unityLink?.projectPath || defaultUnityProjectPath)) {
-      setProjectPath(project.unityLink?.projectPath || defaultUnityProjectPath || '');
+    userEditedPathRef.current = false;
+    userEditedFoldersRef.current = false;
+    setProjectPath(resolvedSavedPath);
+    setFoldersText(resolvedSavedFolders.join('\n'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id, open]);
+
+  // Keep modal fields synced with persisted project.unityLink / workspace defaults
+  // (fixes startup race where /api/health arrives before loadProject finishes)
+  useEffect(() => {
+    if (!userEditedPathRef.current && resolvedSavedPath) {
+      setProjectPath(resolvedSavedPath);
     }
-  }, [defaultUnityProjectPath, project.unityLink?.projectPath, projectPath]);
+  }, [resolvedSavedPath]);
+
+  const savedFoldersKey = resolvedSavedFolders.join('\n');
+  useEffect(() => {
+    if (!userEditedFoldersRef.current && savedFoldersKey) {
+      setFoldersText(savedFoldersKey);
+    }
+  }, [savedFoldersKey]);
+
+  const parseScanFoldersInput = (raw: string): string[] => {
+    const list = raw
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    return list.length > 0 ? list : ['Assets'];
+  };
+
+  const persistConfiguredLink = (nextPath: string, nextFoldersRaw = foldersText) => {
+    const trimmed = nextPath.trim();
+    if (!trimmed) return;
+    setUnityScanFolders(trimmed, parseScanFoldersInput(nextFoldersRaw));
+  };
 
   // Load Unity environment info (CLI, installed/running editors, registered projects) when modal opens
   useEffect(() => {
@@ -431,7 +473,15 @@ export const UnitySyncModal: React.FC = () => {
                   type="text"
                   disabled={isRunning}
                   value={projectPath}
-                  onChange={(e) => setProjectPath(e.target.value)}
+                  onChange={(e) => {
+                    userEditedPathRef.current = true;
+                    setProjectPath(e.target.value);
+                  }}
+                  onBlur={() => {
+                    if (userEditedPathRef.current && projectPath.trim()) {
+                      persistConfiguredLink(projectPath, foldersText);
+                    }
+                  }}
                   placeholder={t('modal.unitySync.projectFolderPlaceholder')}
                   className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 font-mono focus:outline-none focus:border-blue-500 disabled:opacity-50"
                 />
@@ -444,7 +494,11 @@ export const UnitySyncModal: React.FC = () => {
                         projectPath.trim() || undefined,
                         t('modal.unitySync.pickProjectTitle')
                       );
-                      if (picked) setProjectPath(picked);
+                      if (picked) {
+                        userEditedPathRef.current = true;
+                        setProjectPath(picked);
+                        persistConfiguredLink(picked, foldersText);
+                      }
                     }}
                     className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs text-zinc-100 cursor-pointer shrink-0 disabled:opacity-40"
                   >
@@ -464,7 +518,11 @@ export const UnitySyncModal: React.FC = () => {
                   <button
                     key={proj.path}
                     type="button"
-                    onClick={() => setProjectPath(proj.path)}
+                    onClick={() => {
+                      userEditedPathRef.current = true;
+                      setProjectPath(proj.path);
+                      persistConfiguredLink(proj.path, foldersText);
+                    }}
                     title={proj.path}
                     className={`px-2 py-0.5 rounded-md border text-[10px] cursor-pointer transition ${
                       projectPath.trim().toLowerCase() === proj.path.toLowerCase()
@@ -491,7 +549,15 @@ export const UnitySyncModal: React.FC = () => {
               rows={2}
               disabled={isRunning}
               value={foldersText}
-              onChange={(e) => setFoldersText(e.target.value)}
+              onChange={(e) => {
+                userEditedFoldersRef.current = true;
+                setFoldersText(e.target.value);
+              }}
+              onBlur={() => {
+                if (userEditedFoldersRef.current && projectPath.trim()) {
+                  persistConfiguredLink(projectPath, foldersText);
+                }
+              }}
               className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 font-mono focus:outline-none focus:border-blue-500 disabled:opacity-50"
             />
           </label>

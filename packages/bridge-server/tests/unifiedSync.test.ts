@@ -818,4 +818,273 @@ describe('Unified Incremental Unity Sync', () => {
       fs.rmSync(pkgCacheDir, { recursive: true, force: true });
     }
   });
+
+  it('supports queued async Pipeline sync with chunked delta upload, sharded catalog disk persistence, and workspace Unity link persistence', async () => {
+    const projectDir = createFakeUnityProject('6000.3.20f1');
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-ws-chunked-'));
+    const pkgCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-pkg-chunked-'));
+    const configFilePath = path.join(projectsRoot, 'workspace.json');
+    const sprGuid = '77777777777777777777777777777777';
+    const prefabGuid = '88888888888888888888888888888888';
+    writeFakeAsset(projectDir, 'Assets/UI/Hero.png', sprGuid, 'png-bytes');
+    writeFakeAsset(projectDir, 'Assets/UI/MainMenu.prefab', prefabGuid, 'prefab-bytes');
+
+    const runPipelineSyncMock = vi.fn(async (_cli, projPath, args) => {
+      // Simulate non-blocking Pipeline command: return immediately with queued=true,
+      // then stream progress and chunked delta asynchronously on a timer!
+      setTimeout(async () => {
+        await fetch(`${args.bridgeUrl}/api/unity/sync/jobs/${args.jobId}/progress`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ progress: 0.4, stageLabel: 'Scanning prefabs...' }),
+        });
+
+        const beginRes = await fetch(`${args.bridgeUrl}/api/unity/sync/delta/begin`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            jobId: args.jobId,
+            projectPath: projPath,
+            syncedAt: new Date().toISOString(),
+            exporterVersion: UNITY_SYNC_PROTOCOL_VERSION,
+            scanFolders: ['Assets/UI'],
+            fullReplace: true,
+            removedGuids: [],
+            stats: { added: 2, modified: 0, removed: 0, unchanged: 0 },
+            warnings: [],
+          }),
+        });
+        const { sessionId } = (await beginRes.json()) as { sessionId: string };
+
+        // Chunk 1: sprite + assetRecords
+        await fetch(`${args.bridgeUrl}/api/unity/sync/delta/chunk`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId,
+            upsertedSprites: [
+              {
+                id: `unity_spr_${sprGuid}`,
+                name: 'Hero',
+                path: 'Assets/UI/Hero.png',
+                unityGuid: sprGuid,
+                unityAssetPath: 'Assets/UI/Hero.png',
+                width: 64,
+                height: 64,
+                pixelsPerUnit: 100,
+                border: { left: 0, bottom: 0, right: 0, top: 0 },
+                pivot: { x: 0.5, y: 0.5 },
+                source: 'unity-sync',
+              },
+            ],
+            assetRecords: [
+              {
+                guid: sprGuid,
+                assetPath: 'Assets/UI/Hero.png',
+                kind: 'sprite',
+                unityDependencyHash: 'h-hero',
+                dependencyGuids: [],
+                producedSpriteIds: [`unity_spr_${sprGuid}`],
+              },
+              {
+                guid: prefabGuid,
+                assetPath: 'Assets/UI/MainMenu.prefab',
+                kind: 'prefab',
+                unityDependencyHash: 'h-menu',
+                dependencyGuids: [sprGuid],
+                producedPrefabIds: [`unity_prefab_${prefabGuid}`],
+              },
+            ],
+          }),
+        });
+
+        // Chunk 2: prefab (gzipped)
+        const prefabChunk = zlib.gzipSync(
+          Buffer.from(
+            JSON.stringify({
+              sessionId,
+              upsertedPrefabs: [
+                {
+                  id: `unity_prefab_${prefabGuid}`,
+                  name: 'MainMenu',
+                  category: 'Unity Prefabs',
+                  source: 'unity-sync',
+                  unityPrefabGuid: prefabGuid,
+                  unityAssetPath: 'Assets/UI/MainMenu.prefab',
+                  rootNodeId: 'root',
+                  nodes: {
+                    root: {
+                      id: 'root',
+                      name: 'MainMenu',
+                      active: true,
+                      parentId: null,
+                      childrenIds: [],
+                      rectTransform: createRectTransform(),
+                      components: [],
+                    },
+                  },
+                },
+              ],
+            }),
+            'utf8'
+          )
+        );
+        await fetch(`${args.bridgeUrl}/api/unity/sync/delta/chunk`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Encoding': 'gzip',
+          },
+          body: prefabChunk,
+        });
+
+        // Commit session
+        await fetch(`${args.bridgeUrl}/api/unity/sync/delta/commit`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+        });
+      }, 40);
+
+      return { ok: true, queued: true };
+    });
+
+    const mockCli = createMockCliClient({
+      listRunningEditors: vi.fn(async () => [
+        {
+          pid: 9999,
+          projectPath: projectDir,
+          projectName: 'FakeGame',
+          editorVersion: '6000.3.20f1',
+          port: 7800,
+          hasPipeline: true,
+          reachable: true,
+        },
+      ]),
+      getPipelineStatus: vi.fn(async () => ({ ready: true, state: 'ready' })),
+      runPipelineSync: runPipelineSyncMock,
+    });
+
+    const { server } = createBridgeServer({
+      port: 0,
+      projectsRoot,
+      configFilePath,
+      bundledUnityPackageDir: BUNDLED_UNITY_PACKAGE_DIR,
+      unityCliClient: mockCli,
+      unityPackageCacheDir: pkgCacheDir,
+    });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+    try {
+      const startRes = await fetch(`${baseUrl}/api/unity/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectPath: projectDir, scanFolders: ['Assets/UI'] }),
+      });
+      expect(startRes.status).toBe(202);
+      const { job } = (await startRes.json()) as { job: UnitySyncJobSnapshot };
+
+      const done = await waitForJobState(
+        baseUrl,
+        job.jobId,
+        (j) => j.status === 'completed'
+      );
+      expect(done.mode).toBe('live-pipeline');
+      expect(done.summary?.sprites).toBe(1);
+      expect(done.summary?.prefabs).toBe(1);
+      expect(runPipelineSyncMock).toHaveBeenCalledTimes(1);
+
+      // Verify /api/health persisted configured Unity projectPath & scanFolders
+      const healthRes = await fetch(`${baseUrl}/api/health`);
+      const health = (await healthRes.json()) as {
+        defaultUnityProjectPath: string | null;
+        defaultUnityScanFolders: string[] | null;
+      };
+      expect(path.resolve(health.defaultUnityProjectPath!)).toBe(path.resolve(projectDir));
+      expect(health.defaultUnityScanFolders).toEqual(['Assets/UI']);
+
+      // Verify sharded catalog-meta.json + prefabs/*.json persisted & reloads cleanly
+      const mgr2 = new UnityCatalogManager(undefined, path.join(projectsRoot, '_unity-sync'));
+      const reloaded = await mgr2.loadProjectState(projectDir);
+      expect(reloaded.catalog?.sprites).toHaveLength(1);
+      expect(reloaded.catalog?.prefabs).toHaveLength(1);
+      expect(reloaded.syncState?.exporterVersion).toBe(UNITY_SYNC_PROTOCOL_VERSION);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(projectDir, { recursive: true, force: true });
+      fs.rmSync(projectsRoot, { recursive: true, force: true });
+      fs.rmSync(pkgCacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails open-editor sync job immediately when Unity reports an error instead of hanging', async () => {
+    const projectDir = createFakeUnityProject('6000.3.20f1');
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-ws-err-'));
+    const pkgCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-pkg-err-'));
+    writeFakeAsset(projectDir, 'Assets/UI/Hero.png', '99999999999999999999999999999999', 'png');
+
+    const mockCli = createMockCliClient({
+      listRunningEditors: vi.fn(async () => [
+        {
+          pid: 1234,
+          projectPath: projectDir,
+          projectName: 'FakeGame',
+          editorVersion: '6000.3.20f1',
+          port: 7800,
+          hasPipeline: true,
+          reachable: true,
+        },
+      ]),
+      getPipelineStatus: vi.fn(async () => ({ ready: true, state: 'ready' })),
+      runPipelineSync: vi.fn(async (_cli, _projPath, args) => {
+        setTimeout(async () => {
+          await fetch(`${args.bridgeUrl}/api/unity/sync/jobs/${args.jobId}/progress`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              progress: 0,
+              stageLabel: 'Upload failed',
+              error: 'Simulated Unity upload failure',
+            }),
+          });
+        }, 30);
+        return { ok: true, queued: true };
+      }),
+    });
+
+    const { server } = createBridgeServer({
+      port: 0,
+      projectsRoot,
+      bundledUnityPackageDir: BUNDLED_UNITY_PACKAGE_DIR,
+      unityCliClient: mockCli,
+      unityPackageCacheDir: pkgCacheDir,
+    });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+    try {
+      const startRes = await fetch(`${baseUrl}/api/unity/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectPath: projectDir, scanFolders: ['Assets/UI'] }),
+      });
+      const { job } = (await startRes.json()) as { job: UnitySyncJobSnapshot };
+      const failed = await waitForJobState(
+        baseUrl,
+        job.jobId,
+        (j) => j.status === 'failed',
+        3000
+      );
+      expect(failed.status).toBe('failed');
+      expect(failed.error?.message).toContain('Simulated Unity upload failure');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(projectDir, { recursive: true, force: true });
+      fs.rmSync(projectsRoot, { recursive: true, force: true });
+      fs.rmSync(pkgCacheDir, { recursive: true, force: true });
+    }
+  });
 });

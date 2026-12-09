@@ -75,6 +75,39 @@ namespace UnityUIStudio.Editor.UI
 
         private void OnInspectorUpdate()
         {
+            if (UIStudioAsyncSyncRunner.IsRunning)
+            {
+                var status = UIStudioAsyncSyncRunner.GetStatus();
+                _opState = OperationState.Running;
+                _progress = status.Progress;
+                _progressLabel = $"{status.StageLabel} ({status.ElapsedSeconds:F1}s)";
+                Repaint();
+                return;
+            }
+            if (_opState == OperationState.Running && UIStudioAsyncSyncRunner.TryConsumeLastResult(out var lastRes))
+            {
+                _activeTimer?.Stop();
+                if (lastRes.cancelled)
+                {
+                    _progress = 0f;
+                    _progressLabel = "Sync cancelled";
+                    SetWarning("Sync cancelled by user.", "No changes were committed to the Bridge Server.");
+                }
+                else if (lastRes.ok)
+                {
+                    _progress = 1f;
+                    _progressLabel = $"Completed in {lastRes.elapsedSeconds:F1}s";
+                    SetSuccess($"Sync completed in {lastRes.elapsedSeconds:F1}s!", lastRes.message + "\nUnity UI Studio updates automatically.");
+                }
+                else
+                {
+                    _progress = 0f;
+                    _progressLabel = "Sync failed";
+                    SetError("Sync to Unity UI Studio failed.", lastRes.message);
+                }
+                Repaint();
+                return;
+            }
             if (_activePush != null && !_activePush.IsDone)
             {
                 var p = 0.70f + 0.28f * _activePush.UploadProgress;
@@ -91,8 +124,8 @@ namespace UnityUIStudio.Editor.UI
             _selectedTab = GUILayout.Toolbar(_selectedTab, new[] { "Sync to Web Studio", "Import from Web Studio" });
             EditorGUILayout.Space(8);
 
-            var isUploading = _activePush != null && !_activePush.IsDone;
-            using (new EditorGUI.DisabledScope(isUploading))
+            var isSyncing = UIStudioAsyncSyncRunner.IsRunning || (_activePush != null && !_activePush.IsDone);
+            using (new EditorGUI.DisabledScope(isSyncing))
             {
                 if (_selectedTab == 0)
                 {
@@ -105,7 +138,7 @@ namespace UnityUIStudio.Editor.UI
             }
 
             EditorGUILayout.Space(10);
-            DrawProgressAndStatusPanel(isUploading);
+            DrawProgressAndStatusPanel(isSyncing);
         }
 
         private void DrawSyncTab()
@@ -155,88 +188,67 @@ namespace UnityUIStudio.Editor.UI
 
             _opState = OperationState.Running;
             _progress = 0.02f;
-            _progressLabel = "Fetching incremental sync state from Bridge...";
+            _progressLabel = "Starting non-blocking incremental sync...";
             _statusHeadline = "Syncing Unity assets to Unity UI Studio...";
             _activeTimer = Stopwatch.StartNew();
             Repaint();
 
-            try
-            {
-                var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-                var reqDto = UIStudioPrefabExporter.FetchSyncRequestFromBridge(
-                    _bridgeUrl,
-                    projectRoot,
-                    folders,
-                    _forceFullSync);
-
-                var built = UIStudioPrefabExporter.BuildIncrementalDelta(reqDto, (p, msg) =>
+            bool started = UIStudioAsyncSyncRunner.StartFromEditorWindow(
+                _bridgeUrl,
+                folders,
+                _forceFullSync,
+                refreshAssets: true,
+                onProgress: (p, msg) =>
                 {
-                    _progress = p * 0.72f;
+                    _progress = p;
                     _progressLabel = msg;
-                    return EditorUtility.DisplayCancelableProgressBar("Unity UI Studio — Incremental Sync", msg, p * 0.72f);
-                });
-
-                if (built.Delta.warnings != null && built.Delta.warnings.Count > 0)
+                    Repaint();
+                },
+                onDone: (ok, cancelled, msg, warnings) =>
                 {
-                    _warnings.AddRange(built.Delta.warnings);
-                }
-
-                var (ok, msg) = UIStudioPrefabExporter.PushDeltaToBridgeSync(
-                    _bridgeUrl,
-                    built.Delta,
-                    built.RasterAssetPaths,
-                    (p, stage) =>
+                    _activeTimer?.Stop();
+                    var elapsed = _activeTimer != null ? _activeTimer.Elapsed.TotalSeconds : 0;
+                    if (warnings != null && warnings.Count > 0)
                     {
-                        _progress = p;
-                        _progressLabel = stage;
-                        EditorUtility.DisplayProgressBar("Unity UI Studio — Incremental Sync", stage, p);
-                    });
+                        _warnings.AddRange(warnings);
+                    }
 
-                _activeTimer?.Stop();
-                var elapsed = _activeTimer != null ? _activeTimer.Elapsed.TotalSeconds : 0;
-
-                if (ok)
-                {
-                    _progress = 1f;
-                    _progressLabel = $"Completed in {elapsed:F1}s";
-                    if (_warnings.Count > 0)
+                    if (cancelled)
                     {
-                        SetWarning(
-                            $"Sync completed with {_warnings.Count} warning(s) in {elapsed:F1}s.",
-                            msg + "\nUnity UI Studio updates automatically.");
+                        _progress = 0f;
+                        _progressLabel = "Sync cancelled";
+                        SetWarning("Sync cancelled by user.", "No changes were committed to the Bridge Server.");
+                    }
+                    else if (ok)
+                    {
+                        _progress = 1f;
+                        _progressLabel = $"Completed in {elapsed:F1}s";
+                        if (_warnings.Count > 0)
+                        {
+                            SetWarning(
+                                $"Sync completed with {_warnings.Count} warning(s) in {elapsed:F1}s.",
+                                msg + "\nUnity UI Studio updates automatically.");
+                        }
+                        else
+                        {
+                            SetSuccess(
+                                $"Sync completed in {elapsed:F1}s!",
+                                msg + "\nUnity UI Studio updates automatically.");
+                        }
                     }
                     else
                     {
-                        SetSuccess(
-                            $"Sync completed in {elapsed:F1}s!",
-                            msg + "\nUnity UI Studio updates automatically.");
+                        _progress = 0f;
+                        _progressLabel = "Sync failed";
+                        SetError("Sync to Unity UI Studio failed.", msg);
                     }
-                }
-                else
-                {
-                    _progress = 0f;
-                    _progressLabel = "Sync failed";
-                    SetError("Sync to Unity UI Studio failed.", msg);
-                }
-            }
-            catch (OperationCanceledException)
+                    Repaint();
+                });
+
+            if (!started)
             {
                 _activeTimer?.Stop();
-                SetWarning("Sync cancelled by user.", "No changes were sent to the Bridge Server.");
-            }
-            catch (Exception ex)
-            {
-                _activeTimer?.Stop();
-                SetError(
-                    "Failed while syncing Unity assets.",
-                    ex.Message,
-                    ex.ToString());
-                UnityEngine.Debug.LogException(ex);
-            }
-            finally
-            {
-                EditorUtility.ClearProgressBar();
-                Repaint();
+                SetWarning("A sync job is already running.", "Wait for the active sync to finish or cancel it first.");
             }
         }
 
@@ -501,8 +513,9 @@ namespace UnityUIStudio.Editor.UI
                 if (isUploading)
                 {
                     EditorGUILayout.Space(4);
-                    if (GUILayout.Button("Cancel Upload", GUILayout.Height(24)))
+                    if (GUILayout.Button("Cancel Sync", GUILayout.Height(24)))
                     {
+                        UIStudioAsyncSyncRunner.CancelCurrentJob();
                         _activePush?.Cancel();
                     }
                 }

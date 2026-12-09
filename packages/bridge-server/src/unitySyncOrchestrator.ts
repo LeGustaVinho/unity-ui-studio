@@ -10,6 +10,9 @@ import {
   type UnityEnvironmentStatus,
   type UnitySyncActionRequired,
   type UnitySyncCatalog,
+  type UnitySyncDeltaBeginPayload,
+  type UnitySyncDeltaChunkPayload,
+  type UnitySyncDeltaCommitPayload,
   type UnitySyncDeltaPayload,
   type UnitySyncEditorResolution,
   type UnitySyncJobSnapshot,
@@ -51,11 +54,22 @@ interface PendingLiveJob {
   bridgeUrl: string;
 }
 
+interface DeltaChunkSession {
+  sessionId: string;
+  createdAt: number;
+  lastChunkAt: number;
+  chunkCount: number;
+  delta: UnitySyncDeltaPayload;
+}
+
 interface ActiveJobRuntime {
   snapshot: UnitySyncJobSnapshot;
   locale: SupportedLocale;
   abortController: AbortController;
   startedAtMs: number;
+  lastUnityProgressAt: number;
+  receivedUnityActivity: boolean;
+  scriptsChanged?: boolean;
   diskFingerprints?: Map<string, DiskFileFingerprint>;
   scriptSignature?: string;
   requiredVersion?: string;
@@ -114,6 +128,7 @@ export class UnitySyncOrchestrator {
   private currentActiveJobId: string | null = null;
   private liveEditors = new Map<string, LiveEditorRegistration>();
   private pendingLiveJobs = new Map<string, PendingLiveJob>();
+  private deltaSessions = new Map<string, DeltaChunkSession>();
 
   constructor(options: UnitySyncOrchestratorOptions) {
     this.catalogManager = options.catalogManager;
@@ -251,8 +266,13 @@ export class UnitySyncOrchestrator {
         normalizeUnityProjectPath(rt.snapshot.projectPath) === normalizedPath &&
         compareSemver(payload.packageVersion, UNITY_SYNC_PROTOCOL_VERSION) >= 0
       ) {
-        rt.actionResumeResolve?.();
+        rt.snapshot.status = 'running';
+        rt.snapshot.actionRequired = undefined;
+        rt.lastUnityProgressAt = Date.now();
+        this.emitJobUpdate(rt);
+        const resolve = rt.actionResumeResolve;
         rt.actionResumeResolve = undefined;
+        resolve?.();
       }
     }
 
@@ -321,6 +341,8 @@ export class UnitySyncOrchestrator {
       locale,
       abortController: new AbortController(),
       startedAtMs: Date.now(),
+      lastUnityProgressAt: Date.now(),
+      receivedUnityActivity: false,
       resolvedEditorVersion: params.editorVersionOverride,
     };
 
@@ -430,7 +452,15 @@ export class UnitySyncOrchestrator {
     if (this.currentActiveJobId === jobId) {
       this.currentActiveJobId = null;
     }
+    for (const [k, pending] of this.pendingLiveJobs.entries()) {
+      if (pending.jobId === jobId) {
+        this.pendingLiveJobs.delete(k);
+      }
+    }
+    this.cleanupDeltaSessionsForJob(jobId);
     rt.deltaPromiseReject?.(new Error(cancelMsg));
+    rt.deltaPromiseResolve = undefined;
+    rt.deltaPromiseReject = undefined;
     this.emitJobUpdate(rt);
     void this.cleanupTempFiles(rt);
     return true;
@@ -439,13 +469,46 @@ export class UnitySyncOrchestrator {
   reportUnityProgress(
     jobId: string,
     payload: { progress?: number; stageLabel?: string; error?: string }
-  ): void {
+  ): { cancelled: boolean } {
     const rt = this.jobs.get(jobId);
-    if (!rt || rt.snapshot.status !== 'running') return;
+    if (!rt) return { cancelled: false };
+    if (rt.snapshot.status === 'cancelled') {
+      return { cancelled: true };
+    }
+    const isFocusWait =
+      rt.snapshot.status === 'awaiting-action' &&
+      rt.snapshot.actionRequired?.kind === 'focus-unity-editor';
+    if (rt.snapshot.status !== 'running' && !isFocusWait) {
+      return { cancelled: false };
+    }
+
+    rt.lastUnityProgressAt = Date.now();
+    rt.receivedUnityActivity = true;
+
+    if (isFocusWait) {
+      rt.snapshot.status = 'running';
+      rt.snapshot.actionRequired = undefined;
+      const resume = rt.actionResumeResolve;
+      rt.actionResumeResolve = undefined;
+      resume?.();
+    }
+
     if (payload.error) {
       this.appendLog(rt, `Unity error: ${payload.error}`);
-      return;
+      this.setStep(
+        rt,
+        'unity-sync',
+        'error',
+        payload.stageLabel || tBridge(rt.locale, 'sync.failedTitle')
+      );
+      this.cleanupDeltaSessionsForJob(jobId);
+      const reject = rt.deltaPromiseReject;
+      rt.deltaPromiseResolve = undefined;
+      rt.deltaPromiseReject = undefined;
+      reject?.(new Error(payload.error));
+      return { cancelled: false };
     }
+
     const localPct =
       typeof payload.progress === 'number'
         ? Math.max(0, Math.min(1, payload.progress))
@@ -455,6 +518,122 @@ export class UnitySyncOrchestrator {
     const label =
       payload.stageLabel || tBridge(rt.locale, 'sync.syncingInUnity');
     this.setStep(rt, 'unity-sync', 'running', label, Math.round(localPct * 100));
+    return { cancelled: false };
+  }
+
+  private pruneExpiredDeltaSessions(): void {
+    const now = Date.now();
+    for (const [id, session] of this.deltaSessions.entries()) {
+      if (now - session.lastChunkAt > 30 * 60_000) {
+        this.deltaSessions.delete(id);
+      }
+    }
+  }
+
+  private cleanupDeltaSessionsForJob(jobId: string): void {
+    for (const [id, session] of this.deltaSessions.entries()) {
+      if (session.delta.jobId === jobId) {
+        this.deltaSessions.delete(id);
+      }
+    }
+  }
+
+  beginDeltaSession(begin: UnitySyncDeltaBeginPayload): { sessionId: string } {
+    this.pruneExpiredDeltaSessions();
+    const sessionId = createId('dsess');
+    const now = Date.now();
+    if (begin.jobId) {
+      const rt = this.jobs.get(begin.jobId);
+      if (rt) {
+        rt.lastUnityProgressAt = now;
+        rt.receivedUnityActivity = true;
+      }
+    }
+    this.deltaSessions.set(sessionId, {
+      sessionId,
+      createdAt: now,
+      lastChunkAt: now,
+      chunkCount: 0,
+      delta: {
+        jobId: begin.jobId,
+        projectPath: begin.projectPath,
+        syncedAt: begin.syncedAt,
+        exporterVersion: begin.exporterVersion,
+        scanFolders: begin.scanFolders,
+        fullReplace: begin.fullReplace,
+        upsertedSprites: [],
+        upsertedFonts: [],
+        upsertedSpriteAtlases: [],
+        ...(begin.upsertedTmpStyles
+          ? { upsertedTmpStyles: begin.upsertedTmpStyles }
+          : {}),
+        upsertedPrefabs: [],
+        removedGuids: begin.removedGuids ?? [],
+        assetRecords: [],
+        stats: begin.stats,
+        warnings: begin.warnings ?? [],
+      },
+    });
+    return { sessionId };
+  }
+
+  appendDeltaChunk(chunk: UnitySyncDeltaChunkPayload): {
+    ok: true;
+    chunkCount: number;
+  } {
+    const session = this.deltaSessions.get(chunk.sessionId);
+    if (!session) {
+      throw new Error(`Delta upload session '${chunk.sessionId}' not found or expired.`);
+    }
+    session.lastChunkAt = Date.now();
+    session.chunkCount++;
+    if (session.delta.jobId) {
+      const rt = this.jobs.get(session.delta.jobId);
+      if (rt) {
+        rt.lastUnityProgressAt = session.lastChunkAt;
+        rt.receivedUnityActivity = true;
+      }
+    }
+    if (chunk.upsertedSprites?.length) {
+      session.delta.upsertedSprites.push(...chunk.upsertedSprites);
+    }
+    if (chunk.upsertedFonts?.length) {
+      session.delta.upsertedFonts.push(...chunk.upsertedFonts);
+    }
+    if (chunk.upsertedSpriteAtlases?.length) {
+      if (!session.delta.upsertedSpriteAtlases) {
+        session.delta.upsertedSpriteAtlases = [];
+      }
+      session.delta.upsertedSpriteAtlases.push(...chunk.upsertedSpriteAtlases);
+    }
+    if (chunk.upsertedPrefabs?.length) {
+      session.delta.upsertedPrefabs.push(...chunk.upsertedPrefabs);
+    }
+    if (chunk.assetRecords?.length) {
+      session.delta.assetRecords.push(...chunk.assetRecords);
+    }
+    if (chunk.warnings?.length) {
+      session.delta.warnings.push(...chunk.warnings);
+    }
+    return { ok: true, chunkCount: session.chunkCount };
+  }
+
+  async commitDeltaSession(
+    commit: UnitySyncDeltaCommitPayload
+  ): Promise<{ catalog: UnitySyncCatalog; stats: UnitySyncDeltaPayload['stats'] }> {
+    const session = this.deltaSessions.get(commit.sessionId);
+    if (!session) {
+      throw new Error(`Delta upload session '${commit.sessionId}' not found or expired.`);
+    }
+    this.deltaSessions.delete(commit.sessionId);
+    if (commit.stats) {
+      session.delta.stats = commit.stats;
+    }
+    if (commit.warnings?.length) {
+      session.delta.warnings.push(...commit.warnings);
+    }
+    const catalog = await this.receiveDelta(session.delta);
+    return { catalog, stats: session.delta.stats };
   }
 
   /**
@@ -610,6 +789,10 @@ export class UnitySyncOrchestrator {
 
       rt.diskFingerprints = diskDiff.currentFilesByGuid;
       rt.scriptSignature = diskDiff.scriptSignature;
+      rt.scriptsChanged = Boolean(
+        syncState?.scriptSignature &&
+          syncState.scriptSignature !== diskDiff.scriptSignature
+      );
       this.appendLog(rt, `Pre-flight diff: ${diskDiff.classification} (${diskDiff.reason})`);
 
       // Fast-Path A: Zero changes -> complete immediately without launching Unity!
@@ -1027,7 +1210,7 @@ export class UnitySyncOrchestrator {
     const t = (key: Parameters<typeof tBridge>[1], params?: Parameters<typeof tBridge>[2]) =>
       tBridge(rt.locale, key, params);
 
-    // Path 1: Open Unity Editor with com.unity.pipeline ready -> instant CLI command!
+    // Path 1: Open Unity Editor with com.unity.pipeline ready -> queue non-blocking frame-sliced sync!
     if (hasPipeline) {
       const pipeStatus = await this.cli.getPipelineStatus(
         cliPath,
@@ -1073,6 +1256,26 @@ export class UnitySyncOrchestrator {
               })
             );
           }
+        } else if (rt.scriptsChanged) {
+          // Never assume Unity auto-compiles edited C# scripts when Auto Refresh is disabled
+          this.setStep(
+            rt,
+            'unity-sync',
+            'running',
+            t('sync.openEditor.refreshingCommands')
+          );
+          const rec = await this.cli.runRecompile(
+            cliPath,
+            rt.snapshot.projectPath,
+            signal
+          );
+          if (!rec.ok && rec.compileErrors?.length) {
+            throw new Error(
+              t('sync.openEditor.compileErrors', {
+                errors: rec.compileErrors.join('\n'),
+              })
+            );
+          }
         }
 
         this.setStep(
@@ -1081,6 +1284,7 @@ export class UnitySyncOrchestrator {
           'running',
           t('sync.openEditor.runningPipeline')
         );
+        rt.lastUnityProgressAt = Date.now();
         const cmdRes = await this.cli.runPipelineSync(
           cliPath,
           rt.snapshot.projectPath,
@@ -1088,9 +1292,20 @@ export class UnitySyncOrchestrator {
           signal
         );
         if (cmdRes.ok) {
+          await this.waitForDeltaWithActivityWatchdog(rt, deltaPromise);
           return;
         }
-        // If package was already in manifest or just staged, try one resolve+recompile before falling back
+        // If Unity already started reporting progress for this job (e.g. older synchronous package
+        // timed out on the CLI RPC while still actively exporting), do NOT start a duplicate job!
+        if (rt.receivedUnityActivity) {
+          this.appendLog(
+            rt,
+            `Pipeline RPC returned (${cmdRes.error ?? 'timeout'}), but Unity is actively syncing this job — waiting for completion...`
+          );
+          await this.waitForDeltaWithActivityWatchdog(rt, deltaPromise);
+          return;
+        }
+        // If package was already in manifest or just staged, try one explicit resolve+recompile before falling back
         const errLower = (cmdRes.error ?? '').toLowerCase();
         if (
           !packageJustChanged &&
@@ -1109,11 +1324,19 @@ export class UnitySyncOrchestrator {
             rt.snapshot.projectPath,
             signal
           );
-          await this.cli.runRecompile(
+          const rec = await this.cli.runRecompile(
             cliPath,
             rt.snapshot.projectPath,
             signal
           );
+          if (!rec.ok && rec.compileErrors?.length) {
+            throw new Error(
+              t('sync.openEditor.compileErrors', {
+                errors: rec.compileErrors.join('\n'),
+              })
+            );
+          }
+          rt.lastUnityProgressAt = Date.now();
           const retryRes = await this.cli.runPipelineSync(
             cliPath,
             rt.snapshot.projectPath,
@@ -1121,6 +1344,11 @@ export class UnitySyncOrchestrator {
             signal
           );
           if (retryRes.ok) {
+            await this.waitForDeltaWithActivityWatchdog(rt, deltaPromise);
+            return;
+          }
+          if (rt.receivedUnityActivity) {
+            await this.waitForDeltaWithActivityWatchdog(rt, deltaPromise);
             return;
           }
         }
@@ -1146,6 +1374,10 @@ export class UnitySyncOrchestrator {
         message: t('sync.openEditor.focusMessage'),
       });
       this.checkAborted(rt);
+      if (rt.receivedUnityActivity) {
+        await this.waitForDeltaWithActivityWatchdog(rt, deltaPromise);
+        return;
+      }
       live = this.getFreshLiveEditor(rt.snapshot.projectPath);
     }
 
@@ -1177,6 +1409,7 @@ export class UnitySyncOrchestrator {
     }
 
     rt.snapshot.mode = 'live-bridge';
+    rt.lastUnityProgressAt = Date.now();
     this.setStep(
       rt,
       'unity-sync',
@@ -1189,19 +1422,49 @@ export class UnitySyncOrchestrator {
       bridgeUrl,
     });
 
-    // Wait until Unity posts the delta back to Bridge (or timeout / cancel)
-    await Promise.race([
-      deltaPromise,
-      new Promise<never>((_, reject) => {
-        const onAbort = () => reject(new Error(t('sync.cancelled')));
-        signal.addEventListener('abort', onAbort, { once: true });
-        const tmr = setTimeout(() => {
-          signal.removeEventListener('abort', onAbort);
-          reject(new Error(t('sync.openEditor.timeout')));
-        }, 300_000);
-        tmr.unref();
-      }),
-    ]);
+    // Wait until Unity posts the delta back to Bridge (or inactivity timeout / error / cancel)
+    await this.waitForDeltaWithActivityWatchdog(rt, deltaPromise);
+  }
+
+  /**
+   * Waits for `deltaPromise` while resetting the inactivity deadline whenever Unity
+   * streams progress or uploads chunks, so huge initial syncs never time out while
+   * actively working, yet genuine stalls or Unity errors fail promptly.
+   */
+  private async waitForDeltaWithActivityWatchdog(
+    rt: ActiveJobRuntime,
+    deltaPromise: Promise<UnitySyncCatalog>,
+    inactivityTimeoutMs = 180_000
+  ): Promise<UnitySyncCatalog> {
+    const signal = rt.abortController.signal;
+    const t = (key: Parameters<typeof tBridge>[1]) => tBridge(rt.locale, key);
+    rt.lastUnityProgressAt = Date.now();
+
+    let watchdogInterval: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+
+    try {
+      return await Promise.race([
+        deltaPromise,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(new Error(t('sync.cancelled')));
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
+          watchdogInterval = setInterval(() => {
+            if (Date.now() - rt.lastUnityProgressAt > inactivityTimeoutMs) {
+              reject(new Error(t('sync.openEditor.timeout')));
+            }
+          }, 2000);
+          watchdogInterval.unref();
+        }),
+      ]);
+    } finally {
+      if (watchdogInterval) clearInterval(watchdogInterval);
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
   }
 
   private waitForEditorChoice(

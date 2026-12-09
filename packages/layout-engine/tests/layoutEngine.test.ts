@@ -283,3 +283,79 @@ describe('Prefab expansion, overrides, and tree layout resolution', () => {
     expect(rects['shop_btn_details::pbtn_label'].height).toBeCloseTo(120, 4);
   });
 });
+
+describe('Unity HorizontalLayoutGroup parity (clamp min>max & childScale)', () => {
+  it('preserves child minHeight when childScaleHeight=true and minHeight exceeds parent innerSize', () => {
+    const nodes: Record<string, any> = {
+      root: {
+        id: 'root',
+        name: 'Container',
+        active: true,
+        parentId: null,
+        childrenIds: ['slot'],
+        rectTransform: {
+          anchorMin: { x: 0, y: 0 },
+          anchorMax: { x: 0, y: 0 },
+          anchoredPosition: { x: 0, y: 0 },
+          sizeDelta: { x: 240, y: 114.2 },
+          pivot: { x: 0, y: 0 },
+          rotationZ: 0,
+          scale: { x: 1, y: 1 },
+        },
+        components: [
+          {
+            type: 'HorizontalLayoutGroup',
+            enabled: true,
+            padding: { left: 0, right: 0, top: 0, bottom: 0 },
+            spacing: 0,
+            childAlignment: 'MiddleCenter',
+            reverseArrangement: false,
+            childControlWidth: true,
+            childControlHeight: true,
+            childScaleWidth: true,
+            childScaleHeight: true,
+            childForceExpandWidth: false,
+            childForceExpandHeight: true,
+          },
+        ],
+      },
+      slot: {
+        id: 'slot',
+        name: 'ScaledSquareSlot',
+        active: true,
+        parentId: 'root',
+        childrenIds: [],
+        rectTransform: {
+          anchorMin: { x: 0, y: 0 },
+          anchorMax: { x: 0, y: 0 },
+          anchoredPosition: { x: 0, y: 0 },
+          sizeDelta: { x: 0, y: 0 },
+          pivot: { x: 0.5, y: 0.5 },
+          rotationZ: 0,
+          scale: { x: 0.5, y: 0.5 },
+        },
+        components: [
+          {
+            type: 'LayoutElement',
+            enabled: true,
+            ignoreLayout: false,
+            minWidth: 200,
+            minHeight: 200,
+            preferredWidth: 200,
+            preferredHeight: 200,
+            flexibleWidth: -1,
+            flexibleHeight: -1,
+            layoutPriority: 1,
+          },
+        ],
+      },
+    };
+
+    const rects = resolveTreeLayout('root', nodes, { x: 1080, y: 2160 });
+    expect(rects['slot'].width).toBeCloseTo(200, 3);
+    expect(rects['slot'].height).toBeCloseTo(200, 3);
+    // Visual canvas bounds with 0.5 scale remain a 100x100 square
+    expect(rects['slot'].canvasBounds.width).toBeCloseTo(100, 3);
+    expect(rects['slot'].canvasBounds.height).toBeCloseTo(100, 3);
+  });
+});

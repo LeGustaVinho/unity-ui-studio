@@ -3,8 +3,11 @@ import {
   FontAsset,
   SpriteAsset,
   TmpTextComponent,
+  TmpTextStyleDefinition,
 } from '@unity-ui-studio/schema';
 import { rgbaToCss } from '../../utils/color';
+import { measureBrowserText } from '../../utils/textMeasure';
+import { useFontLoadVersion } from '../../utils/fontLoader';
 import {
   parseTmpRichText,
   stripTmpRichText,
@@ -17,6 +20,7 @@ interface TmpTextRendererProps {
   font?: FontAsset;
   allFonts?: Record<string, FontAsset>;
   sprites?: Record<string, SpriteAsset>;
+  tmpStyles?: Record<string, TmpTextStyleDefinition>;
   width: number;
   height: number;
   overrideText?: string;
@@ -66,41 +70,104 @@ function findMatchingSprite(
  * including Unity TMP Rich Text (HTML-like markup tags) rendered safely as React elements.
  */
 export const TmpTextRenderer: React.FC<TmpTextRendererProps> = React.memo(
-  ({ component, font, allFonts, sprites, width, height, overrideText }) => {
+  ({
+    component,
+    font,
+    allFonts,
+    sprites,
+    tmpStyles,
+    width,
+    height,
+    overrideText,
+  }) => {
+    const fontLoadVersion = useFontLoadVersion();
     const rawText = overrideText !== undefined ? overrideText : component.text;
     const richTextEnabled = component.richText !== false;
     const hasMarkup = richTextEnabled && rawText.includes('<');
 
-    // Measure plain text (tags stripped) when estimating TMP AutoSize
+    const effectiveStyles = useMemo(() => {
+      if (component.styleSheetStyles && tmpStyles) {
+        return { ...tmpStyles, ...component.styleSheetStyles };
+      }
+      return component.styleSheetStyles ?? tmpStyles;
+    }, [tmpStyles, component.styleSheetStyles]);
+
+    const marginLeft = component.margin?.left ?? 0;
+    const marginTop = component.margin?.top ?? 0;
+    const marginRight = component.margin?.right ?? 0;
+    const marginBottom = component.margin?.bottom ?? 0;
+    const availW = Math.max(1, width - marginLeft - marginRight);
+    const availH = Math.max(1, height - marginTop - marginBottom);
+
+    // Measure plain text (tags & styles expanded/stripped) when estimating TMP AutoSize
     const plainForSizing = useMemo(() => {
-      const base = hasMarkup ? stripTmpRichText(rawText) : rawText;
+      const base = hasMarkup
+        ? stripTmpRichText(rawText, effectiveStyles)
+        : rawText;
       if (component.fontStyle.upperCase) return base.toUpperCase();
       if (component.fontStyle.lowerCase) return base.toLowerCase();
       return base;
     }, [
       rawText,
       hasMarkup,
+      effectiveStyles,
       component.fontStyle.upperCase,
       component.fontStyle.lowerCase,
     ]);
 
-    // Approximate TMP auto-size if enabled
-    let effectiveSize = component.fontSize;
-    if (component.autoSize && plainForSizing.length > 0) {
-      const estCharWidth = 0.56;
-      const maxByWidth =
-        width / Math.max(1, plainForSizing.length * estCharWidth);
-      const maxByHeight = height * 0.78;
-      effectiveSize = Math.max(
-        component.fontSizeMin,
-        Math.min(component.fontSizeMax, Math.min(maxByWidth, maxByHeight))
-      );
-    }
+    // Fit TMP AutoSize using browser font metrics + binary search (respecting wordWrapping & margins)
+    const effectiveSize = useMemo(() => {
+      if (!component.autoSize || plainForSizing.length === 0) {
+        return component.fontSize;
+      }
+      const minSz = Math.max(1, component.fontSizeMin || 1);
+      const maxSz = Math.max(minSz, component.fontSizeMax || component.fontSize);
+      const fits = (sz: number): boolean => {
+        const m = measureBrowserText({
+          text: plainForSizing,
+          fontSize: sz,
+          fontFamily: font?.familyName,
+          bold: component.fontStyle.bold,
+          italic: component.fontStyle.italic,
+          wordWrapping: component.wordWrapping,
+          maxWidth: component.wordWrapping ? availW : null,
+          characterSpacing: component.characterSpacing,
+          lineSpacing: component.lineSpacing,
+          richText: false,
+        });
+        return m.x <= availW + 1 && m.y <= availH + 1;
+      };
+      if (fits(maxSz)) return maxSz;
+      if (!fits(minSz)) return minSz;
+      let lo = minSz;
+      let hi = maxSz;
+      for (let iter = 0; iter < 8; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (fits(mid)) lo = mid;
+        else hi = mid;
+      }
+      return Math.round(lo * 10) / 10;
+    }, [
+      component.autoSize,
+      component.fontSize,
+      component.fontSizeMin,
+      component.fontSizeMax,
+      component.fontStyle.bold,
+      component.fontStyle.italic,
+      component.wordWrapping,
+      component.characterSpacing,
+      component.lineSpacing,
+      font?.familyName,
+      plainForSizing,
+      availW,
+      availH,
+      fontLoadVersion,
+    ]);
 
     const richBlocks = useMemo<TmpRichTextBlock[] | null>(() => {
       if (!hasMarkup) return null;
-      return parseTmpRichText(rawText, effectiveSize);
-    }, [hasMarkup, rawText, effectiveSize]);
+      return parseTmpRichText(rawText, effectiveSize, effectiveStyles);
+    }, [hasMarkup, rawText, effectiveSize, effectiveStyles]);
 
     const alignItems =
       component.verticalAlignment === 'Top'
@@ -344,10 +411,28 @@ export const TmpTextRenderer: React.FC<TmpTextRendererProps> = React.memo(
       });
     };
 
+    const hasMargin =
+      Math.abs(marginLeft) > 0.01 ||
+      Math.abs(marginTop) > 0.01 ||
+      Math.abs(marginRight) > 0.01 ||
+      Math.abs(marginBottom) > 0.01;
+
     return (
       <div
-        className="w-full h-full flex pointer-events-none"
+        className="flex pointer-events-none"
         style={{
+          position: hasMargin ? 'absolute' : 'relative',
+          ...(hasMargin
+            ? {
+                left: `${marginLeft}px`,
+                top: `${marginTop}px`,
+                right: `${marginRight}px`,
+                bottom: `${marginBottom}px`,
+              }
+            : {
+                width: '100%',
+                height: '100%',
+              }),
           alignItems,
           justifyContent,
           overflow: isClipped ? 'hidden' : 'visible',

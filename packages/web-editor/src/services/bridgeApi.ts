@@ -27,12 +27,15 @@ export interface BridgeHealth {
   projectsRoot: string | null;
   unityEditorConnected: boolean;
   defaultUnityProjectPath: string | null;
+  defaultUnityScanFolders?: string[] | null;
 }
 
 export interface WorkspaceConfigResponse {
   ok?: boolean;
   configured: boolean;
   projectsRoot: string | null;
+  defaultUnityProjectPath?: string | null;
+  defaultUnityScanFolders?: string[] | null;
   projects?: BridgeProjectSummary[];
 }
 
@@ -138,6 +141,16 @@ export const bridgeApi = {
     return await fetchJson<WorkspaceConfigResponse>('/api/workspace', {
       method: 'PUT',
       body: JSON.stringify({ projectsRoot, createIfMissing }),
+    });
+  },
+
+  async saveWorkspaceUnityLink(
+    projectPath: string,
+    scanFolders?: string[]
+  ): Promise<{ ok: boolean; projectPath: string | null; scanFolders: string[] | null }> {
+    return await fetchJson('/api/workspace/unity-link', {
+      method: 'PUT',
+      body: JSON.stringify({ projectPath, scanFolders }),
     });
   },
 

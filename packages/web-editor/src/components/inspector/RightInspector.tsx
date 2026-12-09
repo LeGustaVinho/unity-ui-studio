@@ -6,9 +6,11 @@ import {
 } from '@unity-ui-studio/schema';
 import { computeCanvasMetrics } from '@unity-ui-studio/layout-engine';
 import {
+  getEditorVisibilityViewKey,
   getScreenVariantView,
   useStudioStore,
 } from '../../store/useStudioStore';
+import { detectNodeSpecialFx } from '../../utils/specialFx';
 import { openConfirmDialog } from '../../store/useDialogStore';
 import { RectTransformInspector } from './RectTransformInspector';
 import { ComponentInspectorCard } from './ComponentInspectors';
@@ -24,6 +26,8 @@ import {
   Box,
   ChevronDown,
   ChevronRight,
+  Eye,
+  EyeOff,
   GitBranch,
   Package,
   Pencil,
@@ -31,6 +35,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Unlink,
   Upload,
 } from 'lucide-react';
@@ -59,6 +64,9 @@ const ADDABLE_COMPONENTS: {
   { type: 'ScrollRect', categoryKey: 'inspector.compCategory.interactive', descKey: 'inspector.compDesc.ScrollRect' },
   { type: 'RectMask2D', categoryKey: 'inspector.compCategory.masking', descKey: 'inspector.compDesc.RectMask2D' },
   { type: 'Mask', categoryKey: 'inspector.compCategory.masking', descKey: 'inspector.compDesc.Mask' },
+  { type: 'SoftMask', categoryKey: 'inspector.compCategory.masking', descKey: 'inspector.compDesc.SoftMask' },
+  { type: 'SoftMaskable', categoryKey: 'inspector.compCategory.masking', descKey: 'inspector.compDesc.SoftMaskable' },
+  { type: 'MaskingShape', categoryKey: 'inspector.compCategory.masking', descKey: 'inspector.compDesc.MaskingShape' },
   { type: 'CanvasGroup', categoryKey: 'inspector.compCategory.masking', descKey: 'inspector.compDesc.CanvasGroup' },
   {
     type: 'Canvas',
@@ -120,6 +128,10 @@ export const RightInspector: React.FC = () => {
   const selectedNodeIds = useStudioStore((s) => s.selectedNodeIds);
 
   const updateNodeMeta = useStudioStore((s) => s.updateNodeMeta);
+  const editorHiddenNodesByView = useStudioStore(
+    (s) => s.editorHiddenNodesByView
+  );
+  const setEditorNodeHidden = useStudioStore((s) => s.setEditorNodeHidden);
   const addComponentToNode = useStudioStore((s) => s.addComponentToNode);
   const groupNodeAsPrefab = useStudioStore((s) => s.groupNodeAsPrefab);
   const openPrefabForEditing = useStudioStore((s) => s.openPrefabForEditing);
@@ -184,7 +196,8 @@ export const RightInspector: React.FC = () => {
       computedMetrics.canvasHeight,
       computedMetrics.referencePixelsPerUnit,
       project.assets.sprites,
-      project.assets.fonts
+      project.assets.fonts,
+      project.assets.tmpStyles
     );
     return { expanded: exp, layout: lay, metrics: computedMetrics };
   }, [
@@ -194,6 +207,7 @@ export const RightInspector: React.FC = () => {
     project.canvasConfig,
     project.assets.sprites,
     project.assets.fonts,
+    project.assets.tmpStyles,
     activePreset,
   ]);
 
@@ -234,14 +248,28 @@ export const RightInspector: React.FC = () => {
   const hasAnyLayoutGroup = selectedNode.components.some((c) =>
     isLayoutGroupComponent(c.type)
   );
+  const hasAnyGraphicMask =
+    attachedTypes.has('Mask') || attachedTypes.has('SoftMask');
   const filteredAddables = ADDABLE_COMPONENTS.filter(
     (item) =>
       (!item.advancedOnly || advancedMode) &&
       !attachedTypes.has(item.type) &&
       !(hasAnyLayoutGroup && isLayoutGroupComponent(item.type)) &&
+      !(hasAnyGraphicMask && (item.type === 'Mask' || item.type === 'SoftMask')) &&
       (item.type.toLowerCase().includes(compSearch.toLowerCase()) ||
         t(item.descKey).toLowerCase().includes(compSearch.toLowerCase()))
   );
+
+  const editorViewKey = getEditorVisibilityViewKey({
+    project,
+    editingPrefabId,
+    activeScreenId,
+    activeAlternativeId,
+  });
+  const isEditorHidden = Boolean(
+    editorHiddenNodesByView[editorViewKey]?.[selectedId]
+  );
+  const specialFx = detectNodeSpecialFx(selectedNode);
 
   const visibleComponents = selectedNode.components.filter(
     (comp) =>
@@ -293,6 +321,24 @@ export const RightInspector: React.FC = () => {
             </button>
           )}
         </div>
+
+        {/* Editor-Only Hidden Status Banner (does not affect Unity SetActive) */}
+        {isEditorHidden && (
+          <div className="px-2 py-1.5 rounded-lg bg-amber-950/45 border border-amber-500/35 flex items-center justify-between gap-2 text-[11px] text-amber-200">
+            <span className="inline-flex items-center gap-1.5 truncate">
+              <EyeOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="truncate">{t('inspector.editorHiddenNotice')}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditorNodeHidden(selectedId, false)}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/25 hover:bg-amber-500/40 text-amber-100 text-[10px] font-semibold shrink-0 cursor-pointer"
+            >
+              <Eye className="w-3 h-3" />
+              {t('inspector.showInViewport')}
+            </button>
+          </div>
+        )}
 
         {/* Template Instance Bar */}
         {ownership && ownerPrefab && (
@@ -575,6 +621,37 @@ export const RightInspector: React.FC = () => {
             canRemove={!ownership}
           />
         ))}
+
+        {/* Special FX / Custom Shader Notice (Unity-only; no browser shader preview) */}
+        {specialFx.hasSpecialFx && (
+          <div className="border-b border-zinc-800 p-3 bg-fuchsia-950/20 space-y-1.5 text-[11px]">
+            <div className="flex items-center gap-1.5 text-fuchsia-300 font-semibold">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              {t('inspector.specialFxTitle')}
+            </div>
+            <p className="text-[10px] text-fuchsia-200/75 leading-relaxed">
+              {t('inspector.specialFxDesc')}
+            </p>
+            <div className="flex flex-wrap gap-1 pt-0.5">
+              {specialFx.materials.map((mat) => (
+                <span
+                  key={`mat-${mat}`}
+                  className="px-1.5 py-0.5 rounded bg-fuchsia-900/45 border border-fuchsia-500/35 text-[10px] text-fuchsia-100 font-mono"
+                >
+                  Shader: {mat}
+                </span>
+              ))}
+              {specialFx.fxComponents.map((fx) => (
+                <span
+                  key={`fx-${fx}`}
+                  className="px-1.5 py-0.5 rounded bg-purple-900/45 border border-purple-500/35 text-[10px] text-purple-100 font-mono"
+                >
+                  FX: {fx}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Preserved Unity Round-Trip Metadata (read-only indicator) */}
         {hasPreservedInfo && preservedData && (

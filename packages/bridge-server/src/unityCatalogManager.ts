@@ -25,6 +25,10 @@ import {
   readImageDimensions,
 } from './metaParser.js';
 import { isPsdExt, PsdRasterCache } from './psdRasterizer.js';
+import {
+  hydrateStaticSdfFontsSync,
+  loadTmpStylesFromUnityProjectSync,
+} from './tmpAssetHydrator.js';
 import { normalizeUnityProjectPath } from './unityCli.js';
 
 export interface UnityAssetIndexEntry {
@@ -87,6 +91,46 @@ function hashPrefabContent(prefab: PrefabAsset): string {
     .slice(0, 16);
 }
 
+function sanitizePrefabFileName(prefabId: string): string {
+  const safe = prefabId.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return `${safe || 'prefab'}.json`;
+}
+
+interface ShardedCatalogMeta {
+  format: 'sharded-v1';
+  projectPath: string;
+  syncedAt: string;
+  source: UnitySyncCatalog['source'];
+  sprites: SpriteAsset[];
+  fonts: FontAsset[];
+  spriteAtlases?: SpriteAtlasAsset[];
+  tmpStyles?: UnitySyncCatalog['tmpStyles'];
+  warnings: string[];
+  lastSyncStats?: UnitySyncStats;
+  prefabFiles: Record<string, string>;
+}
+
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  let nextIdx = 0;
+  const count = Math.min(limit, items.length);
+  const runners: Promise<void>[] = [];
+  for (let i = 0; i < count; i++) {
+    runners.push(
+      (async () => {
+        while (nextIdx < items.length) {
+          const idx = nextIdx++;
+          await worker(items[idx]);
+        }
+      })()
+    );
+  }
+  await Promise.all(runners);
+}
+
 export function getProjectSyncHash(projectPath: string): string {
   return crypto
     .createHash('sha256')
@@ -105,6 +149,7 @@ export class UnityCatalogManager {
   private activeCatalog: UnitySyncCatalog | null = null;
   private activeSyncState: UnityIncrementalSyncState | null = null;
   private prefabHashCache = new Map<string, string>();
+  private persistedPrefabHashes = new Map<string, string>();
   private lastEditorPingAt: number | null = null;
   private rasterCache?: PsdRasterCache;
   private syncStorageRoot?: string;
@@ -120,6 +165,14 @@ export class UnityCatalogManager {
 
   setSyncStorageRoot(syncStorageRoot?: string): void {
     this.syncStorageRoot = syncStorageRoot;
+  }
+
+  resetActiveState(): void {
+    this.guidIndex.clear();
+    this.activeCatalog = null;
+    this.activeSyncState = null;
+    this.prefabHashCache.clear();
+    this.persistedPrefabHashes.clear();
   }
 
   getAssetByGuid(guid: string): UnityAssetIndexEntry | undefined {
@@ -194,7 +247,54 @@ export class UnityCatalogManager {
       }
     }
 
+    // Hydrate Static SDF TMP fonts whose sourceFontFile was unset during export
+    const fontList = Object.values(project.assets?.fonts ?? {});
+    if (fontList.length > 0) {
+      hydrateStaticSdfFontsSync(fontList, resolvedRoot, (resolved) => {
+        this.guidIndex.set(resolved.guid, {
+          guid: resolved.guid,
+          absolutePath: resolved.absolutePath,
+          unityAssetPath: resolved.unityAssetPath,
+          mimeType: resolved.mimeType,
+        });
+        added++;
+      });
+    }
+
+    // Hydrate project-level TMP_StyleSheet definitions when missing
+    if (
+      project.assets &&
+      (!project.assets.tmpStyles ||
+        Object.keys(project.assets.tmpStyles).length === 0)
+    ) {
+      const diskStyles =
+        this.activeCatalog?.tmpStyles ??
+        loadTmpStylesFromUnityProjectSync(resolvedRoot);
+      if (diskStyles && Object.keys(diskStyles).length > 0) {
+        project.assets.tmpStyles = diskStyles;
+      }
+    }
+
     return added;
+  }
+
+  private hydrateCatalogFontsAndStyles(catalog: UnitySyncCatalog): void {
+    if (Array.isArray(catalog.fonts) && catalog.fonts.length > 0) {
+      hydrateStaticSdfFontsSync(catalog.fonts, catalog.projectPath, (resolved) => {
+        this.guidIndex.set(resolved.guid, {
+          guid: resolved.guid,
+          absolutePath: resolved.absolutePath,
+          unityAssetPath: resolved.unityAssetPath,
+          mimeType: resolved.mimeType,
+        });
+      });
+    }
+    if (!catalog.tmpStyles || Object.keys(catalog.tmpStyles).length === 0) {
+      const diskStyles = loadTmpStylesFromUnityProjectSync(catalog.projectPath);
+      if (diskStyles && Object.keys(diskStyles).length > 0) {
+        catalog.tmpStyles = diskStyles;
+      }
+    }
   }
 
   private indexCatalogAssets(catalog: UnitySyncCatalog): void {
@@ -235,6 +335,74 @@ export class UnityCatalogManager {
     }
   }
 
+  private async readCatalogFromDir(dir: string): Promise<UnitySyncCatalog | null> {
+    // 1. Prefer sharded format (catalog-meta.json + prefabs/*.json) — immune to V8 512 MiB string limit
+    try {
+      const rawMeta = await fs.readFile(path.join(dir, 'catalog-meta.json'), 'utf8');
+      const meta = JSON.parse(rawMeta) as ShardedCatalogMeta;
+      if (
+        meta &&
+        meta.format === 'sharded-v1' &&
+        Array.isArray(meta.sprites) &&
+        Array.isArray(meta.fonts)
+      ) {
+        const prefabsDir = path.join(dir, 'prefabs');
+        const entries = Object.entries(meta.prefabFiles ?? {});
+        const loadedPrefabs: PrefabAsset[] = [];
+        await runWithConcurrency(entries, 24, async ([prefabId, fileName]) => {
+          const safeName = path.basename(fileName);
+          try {
+            const rawPrefab = await fs.readFile(
+              path.join(prefabsDir, safeName),
+              'utf8'
+            );
+            const parsed = JSON.parse(rawPrefab) as PrefabAsset;
+            if (parsed && parsed.id) {
+              loadedPrefabs.push(parsed);
+              const h = hashPrefabContent(parsed);
+              this.persistedPrefabHashes.set(`${dir}:${prefabId}`, h);
+            }
+          } catch {
+            // Skip missing/corrupt shard
+          }
+        });
+        loadedPrefabs.sort((a, b) => a.name.localeCompare(b.name));
+        const catalog: UnitySyncCatalog = {
+          projectPath: meta.projectPath,
+          syncedAt: meta.syncedAt,
+          source: meta.source,
+          sprites: meta.sprites,
+          fonts: meta.fonts,
+          spriteAtlases: meta.spriteAtlases ?? [],
+          ...(meta.tmpStyles ? { tmpStyles: meta.tmpStyles } : {}),
+          prefabs: loadedPrefabs,
+          warnings: meta.warnings ?? [],
+          ...(meta.lastSyncStats ? { lastSyncStats: meta.lastSyncStats } : {}),
+        };
+        await this.hydrateMissingSpriteRects(catalog);
+        this.hydrateCatalogFontsAndStyles(catalog);
+        return catalog;
+      }
+    } catch {
+      // fall back to legacy monolithic catalog.json
+    }
+
+    // 2. Legacy monolithic catalog.json fallback
+    try {
+      const rawCat = await fs.readFile(path.join(dir, 'catalog.json'), 'utf8');
+      const parsed = JSON.parse(rawCat) as UnitySyncCatalog;
+      if (parsed && Array.isArray(parsed.sprites) && Array.isArray(parsed.prefabs)) {
+        await this.hydrateMissingSpriteRects(parsed);
+        this.hydrateCatalogFontsAndStyles(parsed);
+        return parsed;
+      }
+    } catch {
+      // no cached catalog for this project yet
+    }
+
+    return null;
+  }
+
   /**
    * Loads persisted catalog + incremental sync state for a specific Unity project.
    */
@@ -255,19 +423,8 @@ export class UnityCatalogManager {
       };
     }
 
-    let catalog: UnitySyncCatalog | null = null;
+    const catalog = await this.readCatalogFromDir(dir);
     let syncState: UnityIncrementalSyncState | null = null;
-
-    try {
-      const rawCat = await fs.readFile(path.join(dir, 'catalog.json'), 'utf8');
-      const parsed = JSON.parse(rawCat) as UnitySyncCatalog;
-      if (parsed && Array.isArray(parsed.sprites) && Array.isArray(parsed.prefabs)) {
-        await this.hydrateMissingSpriteRects(parsed);
-        catalog = parsed;
-      }
-    } catch {
-      // no cached catalog for this project yet
-    }
 
     try {
       const rawState = await fs.readFile(path.join(dir, 'sync-state.json'), 'utf8');
@@ -299,25 +456,22 @@ export class UnityCatalogManager {
         let newestMtime = 0;
         for (const entry of entries) {
           if (!entry.isDirectory()) continue;
-          const catFile = path.join(this.syncStorageRoot, entry.name, 'catalog.json');
-          try {
-            const st = await fs.stat(catFile);
-            if (st.mtimeMs > newestMtime) {
-              newestMtime = st.mtimeMs;
-              newestDir = path.join(this.syncStorageRoot, entry.name);
+          const candidateDir = path.join(this.syncStorageRoot, entry.name);
+          for (const fname of ['catalog-meta.json', 'catalog.json']) {
+            try {
+              const st = await fs.stat(path.join(candidateDir, fname));
+              if (st.mtimeMs > newestMtime) {
+                newestMtime = st.mtimeMs;
+                newestDir = candidateDir;
+              }
+            } catch {
+              // ignore missing file
             }
-          } catch {
-            // skip incomplete dir
           }
         }
         if (newestDir) {
-          const rawCat = await fs.readFile(
-            path.join(newestDir, 'catalog.json'),
-            'utf8'
-          );
-          const parsed = JSON.parse(rawCat) as UnitySyncCatalog;
-          if (parsed && Array.isArray(parsed.sprites) && Array.isArray(parsed.prefabs)) {
-            await this.hydrateMissingSpriteRects(parsed);
+          const parsed = await this.readCatalogFromDir(newestDir);
+          if (parsed) {
             this.activeCatalog = parsed;
             this.indexCatalogAssets(parsed);
             this.rebuildPrefabHashes(parsed);
@@ -361,12 +515,70 @@ export class UnityCatalogManager {
     const dir = this.getProjectStorageDir(this.activeCatalog.projectPath);
     if (!dir) return;
     try {
-      await fs.mkdir(dir, { recursive: true });
+      const prefabsDir = path.join(dir, 'prefabs');
+      await fs.mkdir(prefabsDir, { recursive: true });
+
+      const prefabFiles: Record<string, string> = {};
+      const desiredFiles = new Set<string>();
+      const prefabsToWrite: Array<{
+        prefab: PrefabAsset;
+        fileName: string;
+        hash: string;
+      }> = [];
+
+      for (const prefab of this.activeCatalog.prefabs) {
+        const fileName = sanitizePrefabFileName(prefab.id);
+        prefabFiles[prefab.id] = fileName;
+        desiredFiles.add(fileName);
+        const hash =
+          this.prefabHashCache.get(prefab.id) ?? hashPrefabContent(prefab);
+        const cacheKey = `${dir}:${prefab.id}`;
+        if (this.persistedPrefabHashes.get(cacheKey) !== hash) {
+          prefabsToWrite.push({ prefab, fileName, hash });
+        }
+      }
+
+      await runWithConcurrency(prefabsToWrite, 24, async ({ prefab, fileName, hash }) => {
+        const fullPath = path.join(prefabsDir, fileName);
+        await fs.writeFile(fullPath, JSON.stringify(prefab), 'utf8');
+        this.persistedPrefabHashes.set(`${dir}:${prefab.id}`, hash);
+      });
+
+      // Prune removed prefab shards
+      try {
+        const existingFiles = await fs.readdir(prefabsDir);
+        for (const f of existingFiles) {
+          if (!desiredFiles.has(f)) {
+            await fs.rm(path.join(prefabsDir, f), { force: true }).catch(() => undefined);
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      const meta: ShardedCatalogMeta = {
+        format: 'sharded-v1',
+        projectPath: this.activeCatalog.projectPath,
+        syncedAt: this.activeCatalog.syncedAt,
+        source: this.activeCatalog.source,
+        sprites: this.activeCatalog.sprites,
+        fonts: this.activeCatalog.fonts,
+        spriteAtlases: this.activeCatalog.spriteAtlases ?? [],
+        ...(this.activeCatalog.tmpStyles
+          ? { tmpStyles: this.activeCatalog.tmpStyles }
+          : {}),
+        warnings: this.activeCatalog.warnings ?? [],
+        ...(this.activeCatalog.lastSyncStats
+          ? { lastSyncStats: this.activeCatalog.lastSyncStats }
+          : {}),
+        prefabFiles,
+      };
       await fs.writeFile(
-        path.join(dir, 'catalog.json'),
-        JSON.stringify(this.activeCatalog),
+        path.join(dir, 'catalog-meta.json'),
+        JSON.stringify(meta),
         'utf8'
       );
+
       if (this.activeSyncState) {
         await fs.writeFile(
           path.join(dir, 'sync-state.json'),
@@ -374,6 +586,9 @@ export class UnityCatalogManager {
           'utf8'
         );
       }
+
+      // Clean up legacy monolithic catalog.json once sharded state is safely written
+      await fs.rm(path.join(dir, 'catalog.json'), { force: true }).catch(() => undefined);
     } catch {
       // non-fatal cache write error
     }
@@ -389,6 +604,24 @@ export class UnityCatalogManager {
     if (markConnected) {
       this.lastEditorPingAt = Date.now();
     }
+    const normalizedFonts = catalog.fonts.map((f) => ({
+      ...f,
+      url: f.unityFontGuid ? `/api/unity/asset/${f.unityFontGuid}` : f.url,
+    }));
+    hydrateStaticSdfFontsSync(normalizedFonts, catalog.projectPath, (resolved) => {
+      this.guidIndex.set(resolved.guid, {
+        guid: resolved.guid,
+        absolutePath: resolved.absolutePath,
+        unityAssetPath: resolved.unityAssetPath,
+        mimeType: resolved.mimeType,
+      });
+    });
+
+    const normalizedTmpStyles =
+      catalog.tmpStyles && Object.keys(catalog.tmpStyles).length > 0
+        ? catalog.tmpStyles
+        : loadTmpStylesFromUnityProjectSync(catalog.projectPath);
+
     const normalized: UnitySyncCatalog = {
       ...catalog,
       source: 'unity-editor',
@@ -396,11 +629,9 @@ export class UnityCatalogManager {
         ...s,
         url: s.unityGuid ? `/api/unity/asset/${s.unityGuid}` : s.url,
       })),
-      fonts: catalog.fonts.map((f) => ({
-        ...f,
-        url: f.unityFontGuid ? `/api/unity/asset/${f.unityFontGuid}` : f.url,
-      })),
+      fonts: normalizedFonts,
       spriteAtlases: catalog.spriteAtlases ?? [],
+      ...(normalizedTmpStyles ? { tmpStyles: normalizedTmpStyles } : {}),
     };
     this.activeCatalog = normalized;
     this.indexCatalogAssets(normalized);
@@ -640,6 +871,23 @@ export class UnityCatalogManager {
       }
     }
 
+    const resolvedFontsList = Array.from(fontMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name)
+    );
+    hydrateStaticSdfFontsSync(resolvedFontsList, delta.projectPath, (resolved) => {
+      this.guidIndex.set(resolved.guid, {
+        guid: resolved.guid,
+        absolutePath: resolved.absolutePath,
+        unityAssetPath: resolved.unityAssetPath,
+        mimeType: resolved.mimeType,
+      });
+    });
+    const nextTmpStyles =
+      delta.upsertedTmpStyles && Object.keys(delta.upsertedTmpStyles).length > 0
+        ? delta.upsertedTmpStyles
+        : (baseCatalog.tmpStyles ??
+          loadTmpStylesFromUnityProjectSync(delta.projectPath));
+
     const updatedCatalog: UnitySyncCatalog = {
       projectPath: delta.projectPath,
       syncedAt: delta.syncedAt,
@@ -647,12 +895,11 @@ export class UnityCatalogManager {
       sprites: Array.from(spriteMap.values()).sort((a, b) =>
         a.name.localeCompare(b.name)
       ),
-      fonts: Array.from(fontMap.values()).sort((a, b) =>
-        a.name.localeCompare(b.name)
-      ),
+      fonts: resolvedFontsList,
       spriteAtlases: Array.from(atlasMap.values()).sort((a, b) =>
         a.name.localeCompare(b.name)
       ),
+      ...(nextTmpStyles ? { tmpStyles: nextTmpStyles } : {}),
       prefabs: Array.from(prefabMap.values()).sort((a, b) =>
         a.name.localeCompare(b.name)
       ),
@@ -762,6 +1009,7 @@ export class UnityCatalogManager {
       sprites: catalog.sprites,
       fonts: catalog.fonts,
       spriteAtlases: catalog.spriteAtlases ?? [],
+      ...(catalog.tmpStyles ? { tmpStyles: catalog.tmpStyles } : {}),
       prefabs: catalog.prefabs.map((p) => ({
         id: p.id,
         name: p.name,

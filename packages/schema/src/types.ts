@@ -1,5 +1,5 @@
 export const SCHEMA_VERSION = '1.0.0' as const;
-export const UNITY_SYNC_PROTOCOL_VERSION = '1.1.0' as const;
+export const UNITY_SYNC_PROTOCOL_VERSION = '1.2.0' as const;
 
 export const ADVANCED_LAYOUT_COMPONENT_TYPES = [
   'HorizontalLayoutGroup',
@@ -206,6 +206,12 @@ export interface FontAsset {
   source: AssetSource;
 }
 
+export interface TmpTextStyleDefinition {
+  name: string;
+  openingDefinition: string;
+  closingDefinition: string;
+}
+
 // ---------------------------------------------------------------------------
 // Supported uGUI Components (v1 — explicitly excluding Layout Groups)
 // ---------------------------------------------------------------------------
@@ -320,6 +326,8 @@ export interface TmpTextComponent {
   outlineColor: RGBA;
   /** TMP_Text.margin (left, top, right, bottom) affecting layout preferred size */
   margin?: LayoutPadding;
+  /** Optional per-component TMP_StyleSheet override styles (takes precedence over project default tmpStyles) */
+  styleSheetStyles?: Record<string, TmpTextStyleDefinition>;
   richText?: boolean;
   raycastTarget: boolean;
 }
@@ -510,6 +518,41 @@ export interface MaskComponent {
   showMaskGraphic: boolean;
 }
 
+export type SoftMaskingMode = 'SoftMasking' | 'AntiAliasing' | 'Normal';
+export type SoftMaskDownSamplingRate = 'None' | 'x1' | 'x2' | 'x4' | 'x8';
+export type MaskingShapeMethod = 'Additive' | 'Subtract';
+export type MaskingShapeRaycastMethod = 'Auto' | 'Additive' | 'Subtract' | 'Ignore';
+
+export interface SoftMaskComponent {
+  type: 'SoftMask';
+  enabled: boolean;
+  showMaskGraphic: boolean;
+  maskingMode: SoftMaskingMode;
+  softnessRange: { min: number; max: number };
+  downSamplingRate: SoftMaskDownSamplingRate;
+  antiAliasingThreshold: number;
+  alphaHitTest: boolean;
+}
+
+export interface SoftMaskableComponent {
+  type: 'SoftMaskable';
+  enabled: boolean;
+  ignoreSelf: boolean;
+  ignoreChildren: boolean;
+  power: number;
+}
+
+export interface MaskingShapeComponent {
+  type: 'MaskingShape';
+  enabled: boolean;
+  maskingMethod: MaskingShapeMethod;
+  showMaskGraphic: boolean;
+  softnessRange: { min: number; max: number };
+  antiAliasingThreshold: number;
+  alphaHitTest: boolean;
+  raycastMethod: MaskingShapeRaycastMethod;
+}
+
 export interface CanvasGroupComponent {
   type: 'CanvasGroup';
   enabled: boolean;
@@ -649,6 +692,9 @@ export type UIComponent =
   | ScrollRectComponent
   | RectMask2DComponent
   | MaskComponent
+  | SoftMaskComponent
+  | SoftMaskableComponent
+  | MaskingShapeComponent
   | CanvasGroupComponent
   | CanvasRendererComponent
   | CanvasComponent
@@ -684,6 +730,8 @@ export interface UnityPreservedComponentData {
   scriptGuid?: string;
   serializedJson: string;
   objectRefs?: UnityObjectRefBinding[];
+  /** True when the Unity component implements IMaterialModifier, IMeshModifier, or is a ParticleSystem */
+  isGraphicEffect?: boolean;
 }
 
 export interface UnityPreservedEventData {
@@ -932,6 +980,8 @@ export interface UIStudioProject {
     sprites: Record<string, SpriteAsset>;
     fonts: Record<string, FontAsset>;
     spriteAtlases?: Record<string, SpriteAtlasAsset>;
+    /** Project-level TextMeshPro StyleSheet definitions keyed by style name */
+    tmpStyles?: Record<string, TmpTextStyleDefinition>;
     /** Tagged favorite asset keys ("template:<id>", "sprite:<id>", "atlas:<id>", "font:<id>") */
     favorites?: string[];
   };
@@ -1000,6 +1050,7 @@ export interface UnitySyncCatalog {
   sprites: SpriteAsset[];
   fonts: FontAsset[];
   spriteAtlases?: SpriteAtlasAsset[];
+  tmpStyles?: Record<string, TmpTextStyleDefinition>;
   prefabs: PrefabAsset[];
   warnings: string[];
   lastSyncStats?: UnitySyncStats;
@@ -1024,6 +1075,7 @@ export interface UnitySyncCatalogSummary {
   sprites: SpriteAsset[];
   fonts: FontAsset[];
   spriteAtlases: SpriteAtlasAsset[];
+  tmpStyles?: Record<string, TmpTextStyleDefinition>;
   prefabs: UnityPrefabSummary[];
   warnings: string[];
   lastSyncStats?: UnitySyncStats;
@@ -1039,11 +1091,41 @@ export interface UnitySyncDeltaPayload {
   upsertedSprites: SpriteAsset[];
   upsertedFonts: FontAsset[];
   upsertedSpriteAtlases?: SpriteAtlasAsset[];
+  upsertedTmpStyles?: Record<string, TmpTextStyleDefinition>;
   upsertedPrefabs: PrefabAsset[];
   removedGuids: string[];
   assetRecords: SyncedAssetRecord[];
   stats: UnitySyncStats;
   warnings: string[];
+}
+
+export interface UnitySyncDeltaBeginPayload {
+  jobId?: string;
+  projectPath: string;
+  syncedAt: string;
+  exporterVersion: string;
+  scanFolders: string[];
+  fullReplace: boolean;
+  upsertedTmpStyles?: Record<string, TmpTextStyleDefinition>;
+  removedGuids: string[];
+  stats: UnitySyncStats;
+  warnings: string[];
+}
+
+export interface UnitySyncDeltaChunkPayload {
+  sessionId: string;
+  upsertedSprites?: SpriteAsset[];
+  upsertedFonts?: FontAsset[];
+  upsertedSpriteAtlases?: SpriteAtlasAsset[];
+  upsertedPrefabs?: PrefabAsset[];
+  assetRecords?: SyncedAssetRecord[];
+  warnings?: string[];
+}
+
+export interface UnitySyncDeltaCommitPayload {
+  sessionId: string;
+  stats?: UnitySyncStats;
+  warnings?: string[];
 }
 
 export interface UnityInstalledEditorInfo {

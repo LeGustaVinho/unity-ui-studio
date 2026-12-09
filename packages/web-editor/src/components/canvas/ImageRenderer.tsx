@@ -2,6 +2,7 @@ import React, { useId } from 'react';
 import { ImageComponent, RGBA, SpriteAsset } from '@unity-ui-studio/schema';
 import { computeNineSlicePatches } from '@unity-ui-studio/layout-engine';
 import { isWhiteOpaque, rgbaToCss } from '../../utils/color';
+import type { NodeSpecialFxInfo } from '../../utils/specialFx';
 
 interface ImageRendererProps {
   component: ImageComponent;
@@ -10,6 +11,8 @@ interface ImageRendererProps {
   height: number;
   referencePixelsPerUnit: number;
   overrideColor?: RGBA;
+  specialFx?: NodeSpecialFxInfo;
+  showSpecialFxPlaceholders?: boolean;
 }
 
 function buildRadialClipPath(
@@ -45,11 +48,47 @@ export const ImageRenderer: React.FC<ImageRendererProps> = React.memo(({
   height,
   referencePixelsPerUnit,
   overrideColor,
+  specialFx,
+  showSpecialFxPlaceholders = true,
 }) => {
   const uid = useId().replace(/:/g, '_');
   const tint = overrideColor ?? component.color;
   const safeW = Math.max(0.01, width);
   const safeH = Math.max(0.01, height);
+
+  // Spriteless Image driven by a custom Unity Shader/Material (no browser shader preview):
+  // signal its special FX bounds cleanly instead of obscuring underlying UI with an opaque quad.
+  if ((!sprite || !sprite.url) && specialFx?.isShaderOnlyImage) {
+    if (!showSpecialFxPlaceholders) return null;
+    const fillCss = rgbaToCss({ ...tint, a: Math.min(0.04, tint.a * 0.04) });
+    const borderCss = rgbaToCss({ ...tint, a: Math.min(0.5, Math.max(0.25, tint.a * 0.45)) });
+    return (
+      <div
+        className="pointer-events-none flex items-start justify-start p-1.5 overflow-hidden"
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: fillCss,
+          border: `1px dashed ${borderCss}`,
+          boxSizing: 'border-box',
+        }}
+      >
+        <span
+          className="px-1.5 py-0.5 rounded font-mono font-semibold tracking-wide truncate"
+          style={{
+            maxWidth: 'calc(100% - 8px)',
+            fontSize: `${Math.max(10, Math.min(13, Math.round(Math.min(safeW, safeH) * 0.06)))}px`,
+            lineHeight: 1.2,
+            backgroundColor: 'rgba(15, 17, 24, 0.72)',
+            color: '#f5d0fe',
+            border: '1px solid rgba(217, 70, 239, 0.5)',
+          }}
+        >
+          FX · {specialFx.summaryLabel}
+        </span>
+      </div>
+    );
+  }
 
   // No sprite assigned -> Unity renders a solid colored quad
   if (!sprite || !sprite.url) {

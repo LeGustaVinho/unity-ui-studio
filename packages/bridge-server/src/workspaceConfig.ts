@@ -4,10 +4,56 @@ import os from 'node:os';
 import path from 'node:path';
 import { isSupportedLocale, type SupportedLocale } from '@unity-ui-studio/schema';
 
+export interface SavedWorkspaceUnityLink {
+  projectPath: string;
+  scanFolders?: string[];
+  updatedAt?: string;
+}
+
 export interface WorkspaceConfigData {
   projectsRoot: string | null;
   locale?: SupportedLocale;
+  lastUnityProjectPath?: string | null;
+  lastUnityScanFolders?: string[];
+  unityLinksByRoot?: Record<string, SavedWorkspaceUnityLink>;
   updatedAt?: string;
+}
+
+function normalizeRootKey(p: string): string {
+  const resolved = path.resolve(p.trim()).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function sanitizeScanFolders(folders: unknown): string[] | undefined {
+  if (!Array.isArray(folders)) return undefined;
+  const cleaned = folders
+    .filter((f): f is string => typeof f === 'string')
+    .map((f) => f.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
+    .filter(Boolean);
+  return cleaned.length > 0 ? Array.from(new Set(cleaned)) : undefined;
+}
+
+function sanitizeUnityLinksByRoot(
+  raw: unknown
+): Record<string, SavedWorkspaceUnityLink> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, SavedWorkspaceUnityLink> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== 'object') continue;
+    const obj = v as Partial<SavedWorkspaceUnityLink>;
+    if (
+      typeof obj.projectPath === 'string' &&
+      obj.projectPath.trim().length > 0
+    ) {
+      const scanFolders = sanitizeScanFolders(obj.scanFolders);
+      out[k] = {
+        projectPath: path.resolve(obj.projectPath.trim()),
+        ...(scanFolders ? { scanFolders } : {}),
+        ...(typeof obj.updatedAt === 'string' ? { updatedAt: obj.updatedAt } : {}),
+      };
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /**
@@ -45,6 +91,23 @@ export function loadWorkspaceConfig(
     const savedLocale = isSupportedLocale(parsed?.locale)
       ? parsed.locale
       : undefined;
+    const savedLastUnityPath =
+      typeof parsed?.lastUnityProjectPath === 'string' &&
+      parsed.lastUnityProjectPath.trim().length > 0 &&
+      path.isAbsolute(parsed.lastUnityProjectPath.trim())
+        ? path.resolve(parsed.lastUnityProjectPath.trim())
+        : undefined;
+    const savedLastScanFolders = sanitizeScanFolders(parsed?.lastUnityScanFolders);
+    const savedLinksByRoot = sanitizeUnityLinksByRoot(parsed?.unityLinksByRoot);
+    const extra: Partial<WorkspaceConfigData> = {
+      ...(savedLocale ? { locale: savedLocale } : {}),
+      ...(savedLastUnityPath ? { lastUnityProjectPath: savedLastUnityPath } : {}),
+      ...(savedLastScanFolders
+        ? { lastUnityScanFolders: savedLastScanFolders }
+        : {}),
+      ...(savedLinksByRoot ? { unityLinksByRoot: savedLinksByRoot } : {}),
+      ...(parsed.updatedAt ? { updatedAt: parsed.updatedAt } : {}),
+    };
     if (
       typeof parsed?.projectsRoot === 'string' &&
       parsed.projectsRoot.trim().length > 0 &&
@@ -52,15 +115,13 @@ export function loadWorkspaceConfig(
     ) {
       return {
         projectsRoot: path.resolve(parsed.projectsRoot.trim()),
-        locale: savedLocale,
-        updatedAt: parsed.updatedAt,
+        ...extra,
       };
     }
-    if (savedLocale) {
+    if (Object.keys(extra).length > 0) {
       return {
         projectsRoot: null,
-        locale: savedLocale,
-        updatedAt: parsed.updatedAt,
+        ...extra,
       };
     }
   } catch {
@@ -76,8 +137,8 @@ export async function saveWorkspaceConfig(
   const existing = loadWorkspaceConfig(configFilePath);
   const resolved = path.resolve(projectsRoot.trim());
   const data: WorkspaceConfigData = {
+    ...existing,
     projectsRoot: resolved,
-    ...(existing.locale ? { locale: existing.locale } : {}),
     updatedAt: new Date().toISOString(),
   };
   await fs.mkdir(path.dirname(configFilePath), { recursive: true });
@@ -91,6 +152,7 @@ export async function saveWorkspaceLocale(
 ): Promise<WorkspaceConfigData> {
   const existing = loadWorkspaceConfig(configFilePath);
   const data: WorkspaceConfigData = {
+    ...existing,
     projectsRoot: existing.projectsRoot,
     locale,
     updatedAt: new Date().toISOString(),
@@ -98,6 +160,66 @@ export async function saveWorkspaceLocale(
   await fs.mkdir(path.dirname(configFilePath), { recursive: true });
   await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
   return data;
+}
+
+export async function saveWorkspaceUnityLink(
+  projectsRoot: string | null,
+  unityProjectPath: string,
+  scanFolders?: string[],
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Promise<WorkspaceConfigData> {
+  const existing = loadWorkspaceConfig(configFilePath);
+  const resolvedUnity = path.resolve(unityProjectPath.trim());
+  const cleanedFolders = sanitizeScanFolders(scanFolders);
+  const now = new Date().toISOString();
+  const nextLinksByRoot: Record<string, SavedWorkspaceUnityLink> = {
+    ...(existing.unityLinksByRoot ?? {}),
+  };
+  if (projectsRoot && projectsRoot.trim()) {
+    const key = normalizeRootKey(projectsRoot);
+    const prev = nextLinksByRoot[key];
+    nextLinksByRoot[key] = {
+      projectPath: resolvedUnity,
+      scanFolders: cleanedFolders ?? prev?.scanFolders,
+      updatedAt: now,
+    };
+  }
+  const data: WorkspaceConfigData = {
+    ...existing,
+    projectsRoot: existing.projectsRoot,
+    lastUnityProjectPath: resolvedUnity,
+    ...(cleanedFolders
+      ? { lastUnityScanFolders: cleanedFolders }
+      : existing.lastUnityScanFolders
+        ? { lastUnityScanFolders: existing.lastUnityScanFolders }
+        : {}),
+    ...(Object.keys(nextLinksByRoot).length > 0
+      ? { unityLinksByRoot: nextLinksByRoot }
+      : {}),
+    updatedAt: now,
+  };
+  await fs.mkdir(path.dirname(configFilePath), { recursive: true });
+  await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
+  return data;
+}
+
+export function getSavedWorkspaceUnityLink(
+  projectsRoot: string | null,
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): SavedWorkspaceUnityLink | null {
+  const cfg = loadWorkspaceConfig(configFilePath);
+  if (projectsRoot && projectsRoot.trim() && cfg.unityLinksByRoot) {
+    const byRoot = cfg.unityLinksByRoot[normalizeRootKey(projectsRoot)];
+    if (byRoot?.projectPath) return byRoot;
+  }
+  if (cfg.lastUnityProjectPath) {
+    return {
+      projectPath: cfg.lastUnityProjectPath,
+      scanFolders: cfg.lastUnityScanFolders,
+      updatedAt: cfg.updatedAt,
+    };
+  }
+  return null;
 }
 
 /**

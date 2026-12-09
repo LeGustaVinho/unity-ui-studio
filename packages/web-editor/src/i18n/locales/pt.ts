@@ -161,7 +161,15 @@ export const pt: Record<TranslationKey, string> = {
   'hierarchy.groupAsTemplateTooltip': 'Agrupar Selecionado como Template Reutilizável',
   'hierarchy.groupNodeAsTemplateTooltip': 'Agrupar como Template Reutilizável',
   'hierarchy.deleteSelectedTooltip': 'Excluir Selecionado (Del)',
-  'hierarchy.toggleActiveTooltip': 'Alternar Ativo',
+  'hierarchy.toggleActiveTooltip': 'Alternar SetActive na Unity (activeSelf)',
+  'hierarchy.hideInEditorTooltip':
+    'Ocultar apenas no Viewport do Studio (não altera SetActive na Unity)',
+  'hierarchy.showInEditorTooltip':
+    'Mostrar no Viewport do Studio (SetActive da Unity inalterado)',
+  'hierarchy.editorHiddenBanner': '{count} oculto(s) no viewport',
+  'hierarchy.showAllHidden': 'Mostrar todos',
+  'hierarchy.specialFxTooltip':
+    'FX / Shader especial da Unity (sem preview no Studio): {details}',
   'hierarchy.toggleLockTooltip': 'Alternar Bloqueio',
   'hierarchy.filterWithCount': 'Filtrar {count} GameObjects...',
   'hierarchy.filterPlaceholder': 'Filtrar GameObjects...',
@@ -304,7 +312,17 @@ export const pt: Record<TranslationKey, string> = {
   'inspector.compDesc.ScrollRect': 'Área rolável (viewport)',
   'inspector.compDesc.RectMask2D': 'Máscara de recorte retangular rápida',
   'inspector.compDesc.Mask': 'Máscara de estêncil baseada em gráfico',
+  'inspector.compDesc.SoftMask': 'Máscara com alpha suave (Coffee SoftMaskForUGUI)',
+  'inspector.compDesc.SoftMaskable':
+    'Configura comportamento sob SoftMask (ignorar si/filhos, força)',
+  'inspector.compDesc.MaskingShape':
+    'Forma adicional aditiva ou subtrativa dentro de um SoftMask',
   'inspector.compDesc.CanvasGroup': 'Controle de opacidade e raycast do grupo',
+  'inspector.editorHiddenNotice': 'Oculto no Viewport do Studio (SetActive mantido)',
+  'inspector.showInViewport': 'Mostrar',
+  'inspector.specialFxTitle': 'FX / Shader Especial (Unity)',
+  'inspector.specialFxDesc':
+    'Este elemento usa shader ou efeito gráfico customizado da Unity. Shaders não são emulados no Studio e são preservados intactos no export para a Unity.',
   'inspector.compDesc.Canvas':
     'Sub-Canvas aninhado com Override Sorting e Sort Order',
   'inspector.compDesc.GraphicRaycaster':
@@ -540,6 +558,16 @@ export const pt: Record<TranslationKey, string> = {
   'components.mask.showMaskGraphic': 'Mostrar Gráfico da Máscara',
   'components.mask.desc':
     'Usa o gráfico Image deste nó (e o alfa do sprite) como máscara de estêncil para os elementos filhos.',
+  'components.softMask.maskingMode': 'Modo de Máscara',
+  'components.softMask.softnessRange': 'Faixa de Suavidade',
+  'components.softMask.aaThreshold': 'Limiar de Anti-Aliasing',
+  'components.softMask.downSampling': 'Taxa de Down Sampling',
+  'components.softMask.alphaHitTest': 'Alpha Hit Test',
+  'components.softMaskable.ignoreSelf': 'Ignorar Este Elemento',
+  'components.softMaskable.ignoreChildren': 'Ignorar Filhos',
+  'components.softMaskable.power': 'Potência do Soft Mask',
+  'components.maskingShape.method': 'Método de Máscara',
+  'components.maskingShape.raycastMethod': 'Método de Raycast',
   'components.canvasRenderer.cullTransparentMesh': 'Cull Transparent Mesh',
   'components.canvasGroup.alpha': 'Opacidade (Alpha)',
   'components.canvasGroup.blocksRaycasts': 'Bloqueia Raycasts',

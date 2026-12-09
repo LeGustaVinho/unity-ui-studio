@@ -143,6 +143,14 @@ export function applyUnityCatalogSummaryToDraft(
     }
   }
 
+  // 3.5 TMP_StyleSheet definitions
+  if (summary.tmpStyles && Object.keys(summary.tmpStyles).length > 0) {
+    draft.assets.tmpStyles = {
+      ...(draft.assets.tmpStyles ?? {}),
+      ...summary.tmpStyles,
+    };
+  }
+
   // 4. Cached Unity prefabs: prune deleted ones and invalidate modified ones
   for (const [pid, prefab] of Object.entries(draft.prefabs)) {
     if (prefab.source !== 'unity-sync') continue;
@@ -224,6 +232,18 @@ function readStoredWidth(key: string, fallback: number, min: number, max: number
     // ignore storage errors
   }
   return fallback;
+}
+
+export function getEditorVisibilityViewKey(state: {
+  project: { id: string };
+  editingPrefabId: string | null;
+  activeScreenId: string | null;
+  activeAlternativeId: string | null;
+}): string {
+  const target = state.editingPrefabId
+    ? `prefab:${state.editingPrefabId}`
+    : `screen:${state.activeScreenId ?? 'none'}:${state.activeAlternativeId ?? 'default'}`;
+  return `${state.project.id}::${target}`;
 }
 
 export function getScreenVariantView(
@@ -358,6 +378,8 @@ export interface StudioState {
   zoom: number;
   pan: Vec2;
   flowFilterFeatureId: string | null;
+  /** Editor-only visually hidden nodes per view key (never mutates Unity SetActive / node.active or project JSON) */
+  editorHiddenNodesByView: Record<string, Record<string, true>>;
 
   // Modals & Bridge Status
   bridgeOnline: boolean;
@@ -366,6 +388,7 @@ export interface StudioState {
   workspaceModalOpen: boolean;
   unityEditorConnected: boolean;
   defaultUnityProjectPath: string | null;
+  defaultUnityScanFolders: string[] | null;
   saveStatus: 'saved' | 'saving' | 'offline-saved' | 'error';
   projectList: BridgeProjectSummary[];
   unityCatalogPrefabs: UnityPrefabSummary[];
@@ -426,6 +449,9 @@ export interface StudioState {
   setActiveDevicePreset: (presetId: string) => void;
   updateCanvasConfig: (partial: Partial<CanvasScalerConfig>) => void;
   selectNodes: (ids: string[]) => void;
+  toggleEditorNodeHidden: (nodeId: string) => void;
+  setEditorNodeHidden: (nodeId: string, hidden: boolean) => void;
+  unhideAllEditorNodes: () => void;
   selectScreen: (screenId: string, alternativeId?: string | null) => void;
   selectScreenAlternative: (alternativeId: string | null) => void;
   openPrefabForEditing: (prefabId: string) => void;
@@ -821,6 +847,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     zoom: 0.36,
     pan: { x: 0, y: 0 },
     flowFilterFeatureId: null,
+    editorHiddenNodesByView: {},
 
     bridgeOnline: false,
     workspaceConfigured: false,
@@ -828,6 +855,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     workspaceModalOpen: false,
     unityEditorConnected: false,
     defaultUnityProjectPath: null,
+    defaultUnityScanFolders: null,
     saveStatus: 'saved',
     projectList: [],
     unityCatalogPrefabs: [],
@@ -850,6 +878,51 @@ export const useStudioStore = create<StudioState>((set, get) => {
       setTimeout(() => {
         if (get().toastMessage === msg) set({ toastMessage: null });
       }, duration);
+    },
+
+    toggleEditorNodeHidden: (nodeId) => {
+      const state = get();
+      const viewKey = getEditorVisibilityViewKey(state);
+      const current = state.editorHiddenNodesByView[viewKey] ?? {};
+      const nextMap = { ...current };
+      if (nextMap[nodeId]) {
+        delete nextMap[nodeId];
+      } else {
+        nextMap[nodeId] = true;
+      }
+      set({
+        editorHiddenNodesByView: {
+          ...state.editorHiddenNodesByView,
+          [viewKey]: nextMap,
+        },
+      });
+    },
+
+    setEditorNodeHidden: (nodeId, hidden) => {
+      const state = get();
+      const viewKey = getEditorVisibilityViewKey(state);
+      const current = state.editorHiddenNodesByView[viewKey] ?? {};
+      const nextMap = { ...current };
+      if (hidden) {
+        nextMap[nodeId] = true;
+      } else {
+        delete nextMap[nodeId];
+      }
+      set({
+        editorHiddenNodesByView: {
+          ...state.editorHiddenNodesByView,
+          [viewKey]: nextMap,
+        },
+      });
+    },
+
+    unhideAllEditorNodes: () => {
+      const state = get();
+      const viewKey = getEditorVisibilityViewKey(state);
+      if (!state.editorHiddenNodesByView[viewKey]) return;
+      const nextAll = { ...state.editorHiddenNodesByView };
+      delete nextAll[viewKey];
+      set({ editorHiddenNodesByView: nextAll });
     },
 
     setWorkspaceModalOpen: (open) => {
@@ -896,9 +969,18 @@ export const useStudioStore = create<StudioState>((set, get) => {
           ensureAllFontsLoaded(loaded.assets.fonts);
         }
 
-        // Hydrate any cached Unity catalog inside the newly selected root folder
+        // Hydrate any cached Unity catalog & workspace defaults inside the newly selected root folder
         try {
-          const catRes = await bridgeApi.getUnityCatalogSummary();
+          const [wsRes, catRes] = await Promise.all([
+            bridgeApi.getWorkspace().catch(() => null),
+            bridgeApi.getUnityCatalogSummary(),
+          ]);
+          if (wsRes) {
+            set({
+              defaultUnityProjectPath: wsRes.defaultUnityProjectPath ?? null,
+              defaultUnityScanFolders: wsRes.defaultUnityScanFolders ?? null,
+            });
+          }
           if (catRes.catalog) {
             get().mergeUnityCatalogSummary(catRes.catalog);
             set({ unityEditorConnected: catRes.unityEditorConnected });
@@ -931,6 +1013,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
           workspaceModalOpen: !health.workspaceConfigured,
           unityEditorConnected: health.unityEditorConnected,
           defaultUnityProjectPath: health.defaultUnityProjectPath,
+          defaultUnityScanFolders: health.defaultUnityScanFolders ?? null,
         });
 
         // Connect WebSocket for live Unity Editor & workspace notifications
@@ -1148,7 +1231,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
               bridgeApi.getActiveUnitySyncJob().catch(() => ({ job: null })),
             ]);
             if (catRes.catalog) {
-              get().mergeUnityCatalogSummary(catRes.catalog);
+              const currentLinkPath = get().project.unityLink?.projectPath;
+              const norm = (p: string) =>
+                p.trim().replace(/[\\/]+$/, '').toLowerCase();
+              if (
+                !currentLinkPath ||
+                norm(currentLinkPath) === norm(catRes.catalog.projectPath)
+              ) {
+                get().mergeUnityCatalogSummary(catRes.catalog);
+              }
               set({ unityEditorConnected: catRes.unityEditorConnected });
             }
             if (activeJobRes.job) {
@@ -1184,6 +1275,16 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
     createNewProject: async (name) => {
       const fresh = createStarterProject(name.trim() || 'New Unity UI Project');
+      const { defaultUnityProjectPath, defaultUnityScanFolders } = get();
+      if (defaultUnityProjectPath) {
+        fresh.unityLink = {
+          projectPath: defaultUnityProjectPath,
+          scanFolders:
+            defaultUnityScanFolders && defaultUnityScanFolders.length > 0
+              ? [...defaultUnityScanFolders]
+              : ['Assets'],
+        };
+      }
       const featId = fresh.featureOrder[0] ?? null;
       const scrId = featId ? fresh.features[featId]?.screenIds[0] ?? null : null;
       set({
@@ -1337,6 +1438,10 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     saveNow: async () => {
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
       const { project, bridgeOnline, workspaceConfigured } = get();
       if (bridgeOnline && !workspaceConfigured) {
         set({ workspaceModalOpen: true, saveStatus: 'error' });
@@ -1611,16 +1716,31 @@ export const useStudioStore = create<StudioState>((set, get) => {
     setUnitySyncModalOpen: (unitySyncModalOpen) => set({ unitySyncModalOpen }),
     setActiveUnitySyncJob: (activeUnitySyncJob) => set({ activeUnitySyncJob }),
     setUnityScanFolders: (projectPath, scanFolders) => {
+      const trimmedPath = projectPath.trim();
+      const normalizedFolders = scanFolders.length > 0 ? scanFolders : ['Assets'];
+      if (trimmedPath) {
+        set({
+          defaultUnityProjectPath: trimmedPath,
+          defaultUnityScanFolders: normalizedFolders,
+        });
+      }
       get().commitProject(
         (draft) => {
           draft.unityLink = {
             ...draft.unityLink,
-            projectPath,
-            scanFolders: scanFolders.length > 0 ? scanFolders : ['Assets'],
+            projectPath: trimmedPath,
+            scanFolders: normalizedFolders,
           };
         },
         { skipHistory: true }
       );
+      if (trimmedPath && get().bridgeOnline) {
+        void bridgeApi
+          .saveWorkspaceUnityLink(trimmedPath, normalizedFolders)
+          .catch(() => undefined);
+      }
+      // Flush immediately so closing the app shortly after configuring the Unity path never loses it
+      void get().saveNow();
     },
     setExportModalOpen: (exportModalOpen) =>
       set({
@@ -3075,6 +3195,12 @@ export const useStudioStore = create<StudioState>((set, get) => {
           }
           for (const fn of catalog.fonts) {
             draft.assets.fonts[fn.id] = fn;
+          }
+          if (catalog.tmpStyles && Object.keys(catalog.tmpStyles).length > 0) {
+            draft.assets.tmpStyles = {
+              ...(draft.assets.tmpStyles ?? {}),
+              ...catalog.tmpStyles,
+            };
           }
           if (catalog.spriteAtlases && catalog.spriteAtlases.length > 0) {
             if (!draft.assets.spriteAtlases) {

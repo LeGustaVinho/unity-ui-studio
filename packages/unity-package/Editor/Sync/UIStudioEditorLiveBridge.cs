@@ -23,7 +23,6 @@ namespace UnityUIStudio.Editor.Sync
         private static double _nextPollAt;
         private static UnityWebRequest _inFlightReq;
         private static UnityWebRequestAsyncOperation _inFlightOp;
-        private static bool _isExecutingJob;
         private static bool _bridgeWasReachable;
 
         [Serializable]
@@ -51,7 +50,7 @@ namespace UnityUIStudio.Editor.Sync
 
         private static void Tick()
         {
-            if (Application.isBatchMode || _isExecutingJob) return;
+            if (Application.isBatchMode) return;
             if (EditorApplication.isCompiling || EditorApplication.isUpdating) return;
 
             if (_inFlightOp != null)
@@ -94,7 +93,7 @@ namespace UnityUIStudio.Editor.Sync
 
                 if (jobToRun != null)
                 {
-                    ExecutePendingJob(jobToRun);
+                    EnqueuePendingJob(jobToRun);
                 }
                 return;
             }
@@ -126,30 +125,17 @@ namespace UnityUIStudio.Editor.Sync
             }
         }
 
-        private static void ExecutePendingJob(PendingJobDto job)
+        private static void EnqueuePendingJob(PendingJobDto job)
         {
-            _isExecutingJob = true;
-            try
+            var bridgeUrl = string.IsNullOrWhiteSpace(job.bridgeUrl) ? DefaultBridgeUrl : job.bridgeUrl;
+            var (accepted, alreadyRunning, message) = UIStudioAsyncSyncRunner.TryEnqueueJob(
+                job.requestFile,
+                bridgeUrl,
+                job.jobId,
+                refreshAssets: true);
+            if (!accepted && !alreadyRunning)
             {
-                var bridgeUrl = string.IsNullOrWhiteSpace(job.bridgeUrl) ? DefaultBridgeUrl : job.bridgeUrl;
-                var result = UIStudioCliSync.ExecuteIncrementalSync(
-                    job.requestFile,
-                    bridgeUrl,
-                    job.jobId,
-                    refreshAssets: true);
-                if (!result.Ok)
-                {
-                    Debug.LogWarning($"[Unity UI Studio] Live sync job {job.jobId} failed: {result.Message}");
-                }
-                else
-                {
-                    Debug.Log($"[Unity UI Studio] Live sync job {job.jobId} completed: {result.Message}");
-                }
-            }
-            finally
-            {
-                _isExecutingJob = false;
-                _nextPollAt = EditorApplication.timeSinceStartup + 0.5;
+                Debug.LogWarning($"[Unity UI Studio] Could not start live sync job {job.jobId}: {message}");
             }
         }
     }

@@ -281,6 +281,7 @@ export const PrototypePlayer: React.FC = () => {
       {
         sprites: project.assets.sprites,
         fonts: project.assets.fonts,
+        tmpStyles: project.assets.tmpStyles,
         referencePixelsPerUnit: metrics.referencePixelsPerUnit,
         measureText: measureBrowserText,
       }
@@ -292,8 +293,10 @@ export const PrototypePlayer: React.FC = () => {
         layout={lay}
         sprites={project.assets.sprites}
         fonts={project.assets.fonts}
+        tmpStyles={project.assets.tmpStyles}
         referencePixelsPerUnit={metrics.referencePixelsPerUnit}
         interactive
+        showSpecialFxPlaceholders={false}
         playState={makePlayStateForScreen(sc.id, exp.nodes)}
       />
     );

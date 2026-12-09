@@ -13,7 +13,7 @@ import type {
   UIStudioProject,
 } from '@unity-ui-studio/schema';
 import { bridgeApi } from '../../services/bridgeApi';
-import { ensureAllFontsLoaded } from '../../utils/fontLoader';
+import { ensureAllFontsLoaded, useFontLoadVersion } from '../../utils/fontLoader';
 import { measureBrowserText } from '../../utils/textMeasure';
 import { rgbaToCss } from '../../utils/color';
 import { NodeRenderer } from '../canvas/NodeRenderer';
@@ -165,6 +165,7 @@ export const RenderView: React.FC = () => {
   const [project, setProject] = useState<UIStudioProject | null>(null);
   const [error, setError] = useState<string | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
+  const fontLoadVersion = useFontLoadVersion();
 
   useEffect(() => {
     window.__uistudioRenderState = {
@@ -241,6 +242,7 @@ export const RenderView: React.FC = () => {
         {
           sprites: project.assets.sprites,
           fonts: project.assets.fonts,
+          tmpStyles: project.assets.tmpStyles,
           referencePixelsPerUnit: metrics.referencePixelsPerUnit,
           measureText: measureBrowserText,
         }
@@ -285,6 +287,7 @@ export const RenderView: React.FC = () => {
       {
         sprites: project.assets.sprites,
         fonts: project.assets.fonts,
+        tmpStyles: project.assets.tmpStyles,
         referencePixelsPerUnit: metrics.referencePixelsPerUnit,
         measureText: measureBrowserText,
       }
@@ -313,6 +316,7 @@ export const RenderView: React.FC = () => {
           {
             sprites: project.assets.sprites,
             fonts: project.assets.fonts,
+            tmpStyles: project.assets.tmpStyles,
             referencePixelsPerUnit: metrics.referencePixelsPerUnit,
             measureText: measureBrowserText,
           }
@@ -338,7 +342,15 @@ export const RenderView: React.FC = () => {
       backdrop,
       popupOptions,
     };
-  }, [project, screenId, templateId, alternativeId, deviceParam, backdropParam]);
+  }, [
+    project,
+    screenId,
+    templateId,
+    alternativeId,
+    deviceParam,
+    backdropParam,
+    fontLoadVersion,
+  ]);
 
   const layoutEntries = useMemo<RenderNodeLayoutEntry[]>(() => {
     if (!resolved || !resolved.ok) return [];
@@ -497,6 +509,7 @@ export const RenderView: React.FC = () => {
               layout={backdrop.layout}
               sprites={project.assets.sprites}
               fonts={project.assets.fonts}
+              tmpStyles={project.assets.tmpStyles}
               referencePixelsPerUnit={metrics.referencePixelsPerUnit}
             />
           </div>
@@ -521,6 +534,7 @@ export const RenderView: React.FC = () => {
           layout={layout}
           sprites={project.assets.sprites}
           fonts={project.assets.fonts}
+          tmpStyles={project.assets.tmpStyles}
           referencePixelsPerUnit={metrics.referencePixelsPerUnit}
         />
 

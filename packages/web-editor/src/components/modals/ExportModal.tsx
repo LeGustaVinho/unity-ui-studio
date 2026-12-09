@@ -106,6 +106,7 @@ export const ExportModal: React.FC = () => {
       return;
     }
     setDirectOverwriteConfirmed(false);
+    setCustomUnityPath('');
     if (preselectedFeatureIds && preselectedFeatureIds.length > 0) {
       setExportScope('selected');
       setSelectedFeatureIds(

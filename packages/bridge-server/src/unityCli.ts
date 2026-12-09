@@ -453,7 +453,7 @@ export interface UnityCliClient {
     projectPath: string,
     args: { requestFile: string; bridgeUrl: string; jobId: string },
     signal?: AbortSignal
-  ): Promise<{ ok: boolean; error?: string }>;
+  ): Promise<{ ok: boolean; queued?: boolean; error?: string }>;
   runHeadlessSync(
     cliPath: string,
     projectPath: string,
@@ -816,8 +816,8 @@ export class DefaultUnityCliClient implements UnityCliClient {
     // Trigger UPM package resolution inside the open Editor (may trigger a domain reload)
     await this.runJson<unknown>(
       cliPath,
-      ['command', 'package_resolve', '--project-path', projectPath],
-      { timeoutMs: 120_000, signal }
+      ['command', 'package_resolve', '--project-path', projectPath, '--timeout', '120'],
+      { timeoutMs: 130_000, signal }
     ).catch(() => undefined);
 
     // Give Unity a short moment to kick off UPM resolve / domain reload, then wait until Pipeline is ready again
@@ -844,7 +844,7 @@ export class DefaultUnityCliClient implements UnityCliClient {
     projectPath: string,
     args: { requestFile: string; bridgeUrl: string; jobId: string },
     signal?: AbortSignal
-  ): Promise<{ ok: boolean; error?: string }> {
+  ): Promise<{ ok: boolean; queued?: boolean; error?: string }> {
     const res = await this.runJson<unknown>(
       cliPath,
       [
@@ -852,6 +852,8 @@ export class DefaultUnityCliClient implements UnityCliClient {
         'uistudio_sync',
         '--project-path',
         projectPath,
+        '--timeout',
+        '120',
         '--request_file',
         args.requestFile,
         '--bridge_url',
@@ -859,10 +861,31 @@ export class DefaultUnityCliClient implements UnityCliClient {
         '--job_id',
         args.jobId,
       ],
-      { timeoutMs: 300_000, signal }
+      { timeoutMs: 130_000, signal }
     );
     if (res.exitCode === 0 && res.envelope?.success !== false) {
-      return { ok: true };
+      // Check if the Pipeline command returned a JSON payload with { ok, queued, message }
+      const rawData = res.envelope?.data as
+        | { result?: string | { ok?: boolean; queued?: boolean; message?: string }; ok?: boolean; queued?: boolean; message?: string }
+        | undefined;
+      let parsedPayload: { ok?: boolean; queued?: boolean; message?: string } | null = null;
+      const candidate = rawData?.result ?? rawData;
+      if (typeof candidate === 'string') {
+        try {
+          parsedPayload = JSON.parse(candidate) as { ok?: boolean; queued?: boolean; message?: string };
+        } catch {
+          // non-JSON result string
+        }
+      } else if (candidate && typeof candidate === 'object') {
+        parsedPayload = candidate;
+      }
+      if (parsedPayload && parsedPayload.ok === false) {
+        return {
+          ok: false,
+          error: parsedPayload.message || "Pipeline command 'uistudio_sync' reported failure.",
+        };
+      }
+      return { ok: true, queued: Boolean(parsedPayload?.queued) };
     }
     return {
       ok: false,

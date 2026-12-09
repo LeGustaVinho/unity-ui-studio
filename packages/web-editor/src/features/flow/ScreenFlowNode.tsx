@@ -316,6 +316,8 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
               layout={layout}
               sprites={project.assets.sprites}
               fonts={project.assets.fonts}
+              tmpStyles={project.assets.tmpStyles}
+              showSpecialFxPlaceholders={false}
               referencePixelsPerUnit={metrics.referencePixelsPerUnit}
             />
           </div>

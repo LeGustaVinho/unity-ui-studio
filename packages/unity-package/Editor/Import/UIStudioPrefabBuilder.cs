@@ -1179,6 +1179,13 @@ namespace UnityUIStudio.Editor.Import
                     }
 
                     ApplyComponent(kv.Value, compObj, map, assets, preserveMissingAssets: !isNew, warnings: warnings);
+                    if (isNew &&
+                        newSupportedInstances.TryGetValue((kv.Key, compType), out var appliedInst) &&
+                        appliedInst != null &&
+                        (appliedInst.hideFlags & HideFlags.DontSaveInEditor) != 0)
+                    {
+                        appliedInst.hideFlags = HideFlags.None;
+                    }
                 }
             }
 
@@ -1303,6 +1310,37 @@ namespace UnityUIStudio.Editor.Import
                 {
                     // Guard against [RequireComponent] constraints (e.g. GraphicRaycaster requiring Canvas)
                 }
+            }
+
+            // Optional third-party supported components (e.g. Coffee.UISoftMask) resolved via reflection
+            (string studioType, string qualifiedName)[] optionalTypes =
+            {
+                ("SoftMask", "Coffee.UISoftMask.SoftMask, Coffee.SoftMaskForUGUI"),
+                ("SoftMaskable", "Coffee.UISoftMask.SoftMaskable, Coffee.SoftMaskForUGUI"),
+                ("MaskingShape", "Coffee.UISoftMask.MaskingShape, Coffee.SoftMaskForUGUI"),
+            };
+            foreach (var (optStudioType, qualifiedName) in optionalTypes)
+            {
+                if (desiredStudioTypes.Contains(optStudioType)) continue;
+                var resolvedType = UIStudioAssetResolver.ResolveType(qualifiedName, null);
+                if (resolvedType == null) continue;
+                var existing = go.GetComponent(resolvedType);
+                if (existing == null || existing.GetType() != resolvedType) continue;
+                if (isVariantMode && !PrefabUtility.IsAddedComponentOverride(existing))
+                {
+                    if (existing is Behaviour beh && beh.enabled)
+                    {
+                        beh.enabled = false;
+                        PrefabUtility.RecordPrefabInstancePropertyModifications(existing);
+                    }
+                    continue;
+                }
+                if (PrefabUtility.IsPartOfPrefabInstance(existing) && !PrefabUtility.IsAddedComponentOverride(existing))
+                {
+                    if (existing is Behaviour beh && beh.enabled) beh.enabled = false;
+                    continue;
+                }
+                try { UnityEngine.Object.DestroyImmediate(existing); } catch { }
             }
         }
 
@@ -1495,6 +1533,12 @@ namespace UnityUIStudio.Editor.Import
                         }
 
                         ApplyComponent(kv.Value, compObj, map, assets);
+                        if (supportedInstances.TryGetValue((kv.Key, compType), out var appliedInst) &&
+                            appliedInst != null &&
+                            (appliedInst.hideFlags & HideFlags.DontSaveInEditor) != 0)
+                        {
+                            appliedInst.hideFlags = HideFlags.None;
+                        }
                     }
                 }
 
@@ -1593,6 +1637,9 @@ namespace UnityUIStudio.Editor.Import
                 "ScrollRect" => GetOrAddComponent<ScrollRect>(go),
                 "RectMask2D" => GetOrAddComponent<RectMask2D>(go),
                 "Mask" => GetOrAddComponent<Mask>(go),
+                "SoftMask" => ResolveOptionalOrFallback(go, "Coffee.UISoftMask.SoftMask, Coffee.SoftMaskForUGUI", typeof(Mask)),
+                "SoftMaskable" => ResolveOptionalOrFallback(go, "Coffee.UISoftMask.SoftMaskable, Coffee.SoftMaskForUGUI", null),
+                "MaskingShape" => ResolveOptionalOrFallback(go, "Coffee.UISoftMask.MaskingShape, Coffee.SoftMaskForUGUI", null),
                 "CanvasGroup" => GetOrAddComponent<CanvasGroup>(go),
                 "CanvasRenderer" => GetOrAddComponent<CanvasRenderer>(go),
                 "Canvas" => GetOrAddComponent<Canvas>(go),
@@ -1698,6 +1745,22 @@ namespace UnityUIStudio.Editor.Import
         /// Unity-safe GetOrAddComponent avoiding C# null-coalescing '??' which bypasses UnityEngine.Object's
         /// overloaded == null check (causing MissingComponentException on built-in engine components like CanvasGroup).
         /// </summary>
+        private static Component ResolveOptionalOrFallback(GameObject go, string qualifiedTypeName, Type fallbackType)
+        {
+            var t = UIStudioAssetResolver.ResolveType(qualifiedTypeName, null);
+            if (t != null && typeof(Component).IsAssignableFrom(t))
+            {
+                var existing = go.GetComponent(t);
+                return existing != null ? existing : go.AddComponent(t);
+            }
+            if (fallbackType != null && typeof(Component).IsAssignableFrom(fallbackType))
+            {
+                var existing = go.GetComponent(fallbackType);
+                return existing != null ? existing : go.AddComponent(fallbackType);
+            }
+            return null;
+        }
+
         private static T GetOrAddComponent<T>(GameObject go) where T : Component
         {
             var existing = go.GetComponent<T>();
@@ -2221,6 +2284,105 @@ namespace UnityUIStudio.Editor.Import
                     var m = GetOrAddComponent<Mask>(go);
                     m.enabled = enabled;
                     m.showMaskGraphic = compObj.Value<bool?>("showMaskGraphic") ?? true;
+                    break;
+                }
+                case "SoftMask":
+                {
+                    var smType = UIStudioAssetResolver.ResolveType("Coffee.UISoftMask.SoftMask, Coffee.SoftMaskForUGUI", null);
+                    if (smType != null && typeof(Mask).IsAssignableFrom(smType))
+                    {
+                        var sm = (go.GetComponent(smType) ?? go.AddComponent(smType)) as Mask;
+                        if (sm != null)
+                        {
+                            sm.enabled = enabled;
+                            sm.showMaskGraphic = compObj.Value<bool?>("showMaskGraphic") ?? true;
+                            var so = new SerializedObject(sm);
+                            var pMode = so.FindProperty("m_MaskingMode");
+                            if (pMode != null)
+                            {
+                                var mStr = compObj.Value<string>("maskingMode") ?? "SoftMasking";
+                                pMode.enumValueIndex = mStr == "AntiAliasing" ? 1 : (mStr == "Normal" ? 2 : 0);
+                            }
+                            var pDs = so.FindProperty("m_DownSamplingRate");
+                            if (pDs != null)
+                            {
+                                var dsStr = compObj.Value<string>("downSamplingRate") ?? "x1";
+                                pDs.intValue = dsStr == "None" ? 0 : dsStr == "x2" ? 2 : dsStr == "x4" ? 4 : dsStr == "x8" ? 8 : 1;
+                            }
+                            var sr = compObj["softnessRange"];
+                            if (sr != null)
+                            {
+                                var pMin = so.FindProperty("m_SoftnessRange.m_Min");
+                                var pMax = so.FindProperty("m_SoftnessRange.m_Max");
+                                if (pMin != null) pMin.floatValue = Mathf.Clamp01(sr.Value<float?>("min") ?? 0f);
+                                if (pMax != null) pMax.floatValue = Mathf.Clamp01(sr.Value<float?>("max") ?? 1f);
+                            }
+                            var pAa = so.FindProperty("m_AntiAliasingThreshold");
+                            if (pAa != null) pAa.floatValue = Mathf.Clamp01(compObj.Value<float?>("antiAliasingThreshold") ?? 0f);
+                            var pAlphaHit = so.FindProperty("m_AlphaHitTest");
+                            if (pAlphaHit != null) pAlphaHit.boolValue = compObj.Value<bool?>("alphaHitTest") ?? false;
+                            so.ApplyModifiedPropertiesWithoutUndo();
+                        }
+                    }
+                    else
+                    {
+                        var fallback = GetOrAddComponent<Mask>(go);
+                        fallback.enabled = enabled;
+                        fallback.showMaskGraphic = compObj.Value<bool?>("showMaskGraphic") ?? true;
+                        warnings?.Add($"SoftMask on '{go.name}' fell back to UnityEngine.UI.Mask because Coffee.UISoftMask is not installed in this Unity project.");
+                    }
+                    break;
+                }
+                case "SoftMaskable":
+                {
+                    var smkType = UIStudioAssetResolver.ResolveType("Coffee.UISoftMask.SoftMaskable, Coffee.SoftMaskForUGUI", null);
+                    if (smkType != null && typeof(Component).IsAssignableFrom(smkType))
+                    {
+                        var smk = go.GetComponent(smkType) ?? go.AddComponent(smkType);
+                        if (smk is Behaviour beh) beh.enabled = enabled;
+                        var so = new SerializedObject(smk);
+                        var pSelf = so.FindProperty("m_IgnoreSelf");
+                        if (pSelf != null) pSelf.boolValue = compObj.Value<bool?>("ignoreSelf") ?? false;
+                        var pChild = so.FindProperty("m_IgnoreChildren");
+                        if (pChild != null) pChild.boolValue = compObj.Value<bool?>("ignoreChildren") ?? false;
+                        var pPow = so.FindProperty("m_Power");
+                        if (pPow != null) pPow.floatValue = Mathf.Clamp(compObj.Value<float?>("power") ?? 1f, 0.5f, 5f);
+                        so.ApplyModifiedPropertiesWithoutUndo();
+                    }
+                    break;
+                }
+                case "MaskingShape":
+                {
+                    var msType = UIStudioAssetResolver.ResolveType("Coffee.UISoftMask.MaskingShape, Coffee.SoftMaskForUGUI", null);
+                    if (msType != null && typeof(Component).IsAssignableFrom(msType))
+                    {
+                        var ms = go.GetComponent(msType) ?? go.AddComponent(msType);
+                        if (ms is Behaviour beh) beh.enabled = enabled;
+                        var so = new SerializedObject(ms);
+                        var pMethod = so.FindProperty("m_MaskingMethod");
+                        if (pMethod != null) pMethod.enumValueIndex = (compObj.Value<string>("maskingMethod") == "Subtract") ? 1 : 0;
+                        var pShow = so.FindProperty("m_ShowMaskGraphic");
+                        if (pShow != null) pShow.boolValue = compObj.Value<bool?>("showMaskGraphic") ?? false;
+                        var sr = compObj["softnessRange"];
+                        if (sr != null)
+                        {
+                            var pMin = so.FindProperty("m_SoftnessRange.m_Min");
+                            var pMax = so.FindProperty("m_SoftnessRange.m_Max");
+                            if (pMin != null) pMin.floatValue = Mathf.Clamp01(sr.Value<float?>("min") ?? 0f);
+                            if (pMax != null) pMax.floatValue = Mathf.Clamp01(sr.Value<float?>("max") ?? 1f);
+                        }
+                        var pAa = so.FindProperty("m_AntiAliasingThreshold");
+                        if (pAa != null) pAa.floatValue = Mathf.Clamp01(compObj.Value<float?>("antiAliasingThreshold") ?? 0f);
+                        var pAlphaHit = so.FindProperty("m_AlphaHitTest");
+                        if (pAlphaHit != null) pAlphaHit.boolValue = compObj.Value<bool?>("alphaHitTest") ?? false;
+                        var pRc = so.FindProperty("m_RaycastMethod");
+                        if (pRc != null)
+                        {
+                            var rcStr = compObj.Value<string>("raycastMethod") ?? "Auto";
+                            pRc.enumValueIndex = rcStr == "Additive" ? 1 : rcStr == "Subtract" ? 2 : rcStr == "Ignore" ? 3 : 0;
+                        }
+                        so.ApplyModifiedPropertiesWithoutUndo();
+                    }
                     break;
                 }
                 case "CanvasRenderer":

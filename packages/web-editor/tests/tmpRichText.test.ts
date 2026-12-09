@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  expandTmpStyles,
   parseTmpColor,
   parseTmpRichText,
   stripTmpRichText,
@@ -125,5 +126,60 @@ describe('Unity TextMeshPro Rich Text parser', () => {
         '<b>WIN</b> <#FFD700><size=130%>+500</size></color><br><i>Bonus</i> <noparse><b>raw</b></noparse> 5 < 10'
       )
     ).toBe('WIN +500\nBonus <b>raw</b> 5 < 10');
+  });
+
+  it('expands TMP_StyleSheet <style=...> tags including quotes, case-insensitivity, nesting, cycle protection, and <noparse>', () => {
+    const styles = {
+      goldBold: {
+        name: 'goldBold',
+        openingDefinition: '<b><color=#ffc867>',
+        closingDefinition: '</color></b>',
+      },
+      bigGold: {
+        name: 'bigGold',
+        openingDefinition: '<size=120%><style="goldBold">',
+        closingDefinition: '</style></size>',
+      },
+      recursiveA: {
+        name: 'recursiveA',
+        openingDefinition: '<style=recursiveA>X',
+        closingDefinition: '</style>',
+      },
+    };
+
+    expect(expandTmpStyles('Accuracy: <style=goldBold>Mod</style>', styles)).toBe(
+      'Accuracy: <b><color=#ffc867>Mod</color></b>'
+    );
+
+    // Case-insensitive + quoted
+    const blocks = parseTmpRichText(
+      'Accuracy: <style="GOLDBOLD">Mod</style> <noparse><style=goldBold>raw</style></noparse>',
+      32,
+      styles
+    );
+    const textTokens = blocks[0].tokens.filter((t) => t.kind === 'text');
+    expect(textTokens[0]).toMatchObject({ text: 'Accuracy: ' });
+    expect(textTokens[1]).toMatchObject({
+      text: 'Mod',
+      style: { bold: true, color: 'rgb(255, 200, 103)' },
+    });
+    expect(textTokens[2].text).toBe(' <style=goldBold>raw</style>');
+
+    // Nested style expansion
+    const nested = parseTmpRichText('<style=bigGold>Hi</style>', 20, styles);
+    const nestedTokens = nested[0].tokens.filter((t) => t.kind === 'text');
+    expect(nestedTokens[0]).toMatchObject({
+      text: 'Hi',
+      style: { bold: true, color: 'rgb(255, 200, 103)', fontSize: 24 },
+    });
+
+    // Cycle protection terminates cleanly
+    const cyc = expandTmpStyles('<style=recursiveA>OK</style>', styles);
+    expect(cyc).toContain('OK');
+
+    // stripTmpRichText strips expanded style tags
+    expect(stripTmpRichText('Accuracy: <style=goldBold>Mod</style>', styles)).toBe(
+      'Accuracy: Mod'
+    );
   });
 });

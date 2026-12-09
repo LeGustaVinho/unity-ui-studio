@@ -1824,6 +1824,213 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
         </div>
       )}
 
+      {/* SOFTMASK (Coffee.UISoftMask) */}
+      {component.type === 'SoftMask' && (
+        <div className="space-y-2">
+          <label className="flex items-center justify-between">
+            <span className="text-[11px] text-zinc-400">
+              {t('components.softMask.maskingMode')}
+            </span>
+            <select
+              value={component.maskingMode}
+              onChange={(e) => upd('maskingMode', e.target.value)}
+              className="bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-[11px] text-zinc-100"
+            >
+              <option value="SoftMasking">SoftMasking</option>
+              <option value="AntiAliasing">AntiAliasing</option>
+              <option value="Normal">Normal</option>
+            </select>
+          </label>
+          {component.maskingMode !== 'AntiAliasing' && (
+            <label className="flex items-center justify-between">
+              <span className="text-[11px] text-zinc-400">
+                {t('components.mask.showMaskGraphic')}
+              </span>
+              <input
+                type="checkbox"
+                checked={component.showMaskGraphic}
+                onChange={(e) => upd('showMaskGraphic', e.target.checked)}
+                className="accent-blue-500"
+              />
+            </label>
+          )}
+          {component.maskingMode === 'SoftMasking' && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] text-zinc-400">
+                <span>{t('components.softMask.softnessRange')}</span>
+                <span className="font-mono">
+                  {component.softnessRange.min.toFixed(2)} – {component.softnessRange.max.toFixed(2)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={component.softnessRange.min}
+                  onChange={(e) =>
+                    upd('softnessRange', {
+                      min: Math.min(Number(e.target.value), component.softnessRange.max),
+                      max: component.softnessRange.max,
+                    })
+                  }
+                  className="accent-blue-500"
+                />
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={component.softnessRange.max}
+                  onChange={(e) =>
+                    upd('softnessRange', {
+                      min: component.softnessRange.min,
+                      max: Math.max(Number(e.target.value), component.softnessRange.min),
+                    })
+                  }
+                  className="accent-blue-500"
+                />
+              </div>
+            </div>
+          )}
+          {component.maskingMode === 'AntiAliasing' && (
+            <label className="block space-y-1">
+              <div className="flex justify-between text-[11px] text-zinc-400">
+                <span>{t('components.softMask.aaThreshold')}</span>
+                <span className="font-mono">
+                  {component.antiAliasingThreshold.toFixed(2)}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={component.antiAliasingThreshold}
+                onChange={(e) => upd('antiAliasingThreshold', Number(e.target.value))}
+                className="w-full accent-blue-500"
+              />
+            </label>
+          )}
+          <label className="flex items-center justify-between">
+            <span className="text-[11px] text-zinc-400">
+              {t('components.softMask.downSampling')}
+            </span>
+            <select
+              value={component.downSamplingRate}
+              onChange={(e) => upd('downSamplingRate', e.target.value)}
+              className="bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-[11px] text-zinc-100"
+            >
+              <option value="None">None</option>
+              <option value="x1">x1</option>
+              <option value="x2">x2</option>
+              <option value="x4">x4</option>
+              <option value="x8">x8</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between">
+            <span className="text-[11px] text-zinc-400">
+              {t('components.softMask.alphaHitTest')}
+            </span>
+            <input
+              type="checkbox"
+              checked={component.alphaHitTest}
+              onChange={(e) => upd('alphaHitTest', e.target.checked)}
+              className="accent-blue-500"
+            />
+          </label>
+        </div>
+      )}
+
+      {/* SOFTMASKABLE */}
+      {component.type === 'SoftMaskable' && (
+        <div className="space-y-1.5">
+          <label className="flex items-center justify-between">
+            <span className="text-[11px] text-zinc-400">
+              {t('components.softMaskable.ignoreSelf')}
+            </span>
+            <input
+              type="checkbox"
+              checked={component.ignoreSelf}
+              onChange={(e) => upd('ignoreSelf', e.target.checked)}
+              className="accent-blue-500"
+            />
+          </label>
+          <label className="flex items-center justify-between">
+            <span className="text-[11px] text-zinc-400">
+              {t('components.softMaskable.ignoreChildren')}
+            </span>
+            <input
+              type="checkbox"
+              checked={component.ignoreChildren}
+              onChange={(e) => upd('ignoreChildren', e.target.checked)}
+              className="accent-blue-500"
+            />
+          </label>
+          <label className="block space-y-1">
+            <div className="flex justify-between text-[11px] text-zinc-400">
+              <span>{t('components.softMaskable.power')}</span>
+              <span className="font-mono">{component.power.toFixed(2)}</span>
+            </div>
+            <input
+              type="range"
+              min={0.5}
+              max={5}
+              step={0.05}
+              value={component.power}
+              onChange={(e) => upd('power', Number(e.target.value))}
+              className="w-full accent-blue-500"
+            />
+          </label>
+        </div>
+      )}
+
+      {/* MASKINGSHAPE */}
+      {component.type === 'MaskingShape' && (
+        <div className="space-y-2">
+          <label className="flex items-center justify-between">
+            <span className="text-[11px] text-zinc-400">
+              {t('components.maskingShape.method')}
+            </span>
+            <select
+              value={component.maskingMethod}
+              onChange={(e) => upd('maskingMethod', e.target.value)}
+              className="bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-[11px] text-zinc-100"
+            >
+              <option value="Additive">Additive</option>
+              <option value="Subtract">Subtract</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between">
+            <span className="text-[11px] text-zinc-400">
+              {t('components.mask.showMaskGraphic')}
+            </span>
+            <input
+              type="checkbox"
+              checked={component.showMaskGraphic}
+              onChange={(e) => upd('showMaskGraphic', e.target.checked)}
+              className="accent-blue-500"
+            />
+          </label>
+          <label className="flex items-center justify-between">
+            <span className="text-[11px] text-zinc-400">
+              {t('components.maskingShape.raycastMethod')}
+            </span>
+            <select
+              value={component.raycastMethod}
+              onChange={(e) => upd('raycastMethod', e.target.value)}
+              className="bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-[11px] text-zinc-100"
+            >
+              <option value="Auto">Auto</option>
+              <option value="Additive">Additive</option>
+              <option value="Subtract">Subtract</option>
+              <option value="Ignore">Ignore</option>
+            </select>
+          </label>
+        </div>
+      )}
+
       {/* CANVASRENDERER */}
       {component.type === 'CanvasRenderer' && (
         <label className="flex items-center justify-between">

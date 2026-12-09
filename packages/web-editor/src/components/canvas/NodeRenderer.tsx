@@ -5,7 +5,6 @@ import {
   CanvasGroupComponent,
   FontAsset,
   ImageComponent,
-  MaskComponent,
   RawImageComponent,
   RectMask2DComponent,
   RGBA,
@@ -15,6 +14,7 @@ import {
   TmpDropdownComponent,
   TmpInputFieldComponent,
   TmpTextComponent,
+  TmpTextStyleDefinition,
   ToggleComponent,
   UINode,
 } from '@unity-ui-studio/schema';
@@ -25,6 +25,13 @@ import {
 import { ImageRenderer } from './ImageRenderer';
 import { RawImageRenderer } from './RawImageRenderer';
 import { TmpTextRenderer } from './TmpTextRenderer';
+import {
+  MaskLayer,
+  resolveNodeMaskingConfig,
+  resolveNodeMaskingShape,
+  resolveNodeSoftMaskable,
+} from './MaskLayer';
+import { detectNodeSpecialFx } from '../../utils/specialFx';
 
 export interface NodeRelationIndex {
   toggleByGraphicId: Map<string, { toggleNodeId: string; comp: ToggleComponent }>;
@@ -154,9 +161,13 @@ interface NodeRendererProps {
   layout: Record<string, ComputedRect>;
   sprites: Record<string, SpriteAsset>;
   fonts: Record<string, FontAsset>;
+  tmpStyles?: Record<string, TmpTextStyleDefinition>;
   referencePixelsPerUnit: number;
   interactive?: boolean;
   playState?: PlayRuntimeState;
+  /** Editor-only visually hidden node IDs (never mutates Unity SetActive / node.active) */
+  editorHiddenNodeIds?: ReadonlySet<string>;
+  showSpecialFxPlaceholders?: boolean;
   onNodePointerDown?: (e: React.PointerEvent, nodeId: string) => void;
   onNodeDoubleClick?: (e: React.MouseEvent, nodeId: string) => void;
 }
@@ -176,15 +187,19 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   layout,
   sprites,
   fonts,
+  tmpStyles,
   referencePixelsPerUnit,
   interactive = false,
   playState,
+  editorHiddenNodeIds,
+  showSpecialFxPlaceholders = true,
   onNodePointerDown,
   onNodeDoubleClick,
 }) => {
   const node = nodes[nodeId];
   const rect = layout[nodeId];
   if (!node || !rect || !node.active) return null;
+  if (editorHiddenNodeIds?.has(nodeId)) return null;
 
   const rt = getEffectiveRectTransformForLayout(node);
 
@@ -199,7 +214,6 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   let dropdownComp: TmpDropdownComponent | undefined;
   let scrollComp: ScrollRectComponent | undefined;
   let rectMask: RectMask2DComponent | undefined;
-  let maskComp: MaskComponent | undefined;
   let canvasGroup: CanvasGroupComponent | undefined;
   let nestedCanvas: CanvasComponent | undefined;
 
@@ -238,9 +252,6 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
       case 'RectMask2D':
         if (!rectMask) rectMask = c;
         break;
-      case 'Mask':
-        if (!maskComp) maskComp = c;
-        break;
       case 'CanvasGroup':
         if (!canvasGroup) canvasGroup = c;
         break;
@@ -249,6 +260,10 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
         break;
     }
   }
+
+  const maskConfig = resolveNodeMaskingConfig(node);
+  const maskingShape = resolveNodeMaskingShape(node);
+  const specialFx = detectNodeSpecialFx(node);
 
   // O(1) reverse-lookup via WeakMap-cached NodeRelationIndex (eliminates O(N^2) loops!)
   const rel = getNodeRelationIndex(nodes);
@@ -400,7 +415,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
     if (opt) overrideText = opt.text;
   }
 
-  const isClipped = Boolean(rectMask || maskComp);
+  const isClipped = Boolean(rectMask || maskConfig);
   const pivotCssX = `${rt.pivot.x * 100}%`;
   const pivotCssY = `${(1 - rt.pivot.y) * 100}%`;
 
@@ -553,7 +568,8 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
       {/* Image Component */}
       {imgComp &&
         imgComp.type === 'Image' &&
-        !(maskComp && maskComp.type === 'Mask' && !maskComp.showMaskGraphic) && (
+        !(maskConfig && !maskConfig.showMaskGraphic) &&
+        !(maskingShape && !maskingShape.showMaskGraphic) && (
           <ImageRenderer
             component={imgComp}
             sprite={spriteObj}
@@ -561,6 +577,8 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
             height={dynamicHeight}
             referencePixelsPerUnit={referencePixelsPerUnit}
             overrideColor={effectiveImageColor}
+            specialFx={specialFx}
+            showSpecialFxPlaceholders={showSpecialFxPlaceholders}
           />
         )}
 
@@ -581,48 +599,16 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
           font={fontObj}
           allFonts={fonts}
           sprites={sprites}
+          tmpStyles={tmpStyles}
           width={dynamicWidth}
           height={dynamicHeight}
           overrideText={overrideText}
         />
       )}
 
-      {/* Children (exact Unity sibling render order; alpha-stencil masked when Mask has a Sprite) */}
-      {maskComp &&
-      maskComp.type === 'Mask' &&
-      imgComp &&
-      imgComp.type === 'Image' &&
-      spriteObj?.url ? (
-        <div
-          style={{
-            position: 'absolute',
-            inset: 0,
-            WebkitMaskImage: `url("${spriteObj.url}")`,
-            maskImage: `url("${spriteObj.url}")`,
-            WebkitMaskSize: '100% 100%',
-            maskSize: '100% 100%',
-            WebkitMaskRepeat: 'no-repeat',
-            maskRepeat: 'no-repeat',
-          }}
-        >
-          {node.childrenIds.map((cid) => (
-            <NodeRenderer
-              key={cid}
-              nodeId={cid}
-              nodes={nodes}
-              layout={layout}
-              sprites={sprites}
-              fonts={fonts}
-              referencePixelsPerUnit={referencePixelsPerUnit}
-              interactive={interactive}
-              playState={playState}
-              onNodePointerDown={onNodePointerDown}
-              onNodeDoubleClick={onNodeDoubleClick}
-            />
-          ))}
-        </div>
-      ) : (
-        node.childrenIds.map((cid) => (
+      {/* Children (exact Unity sibling render order; 9-slice SVG Mask / SoftMask when enabled) */}
+      {(() => {
+        const renderChild = (cid: string) => (
           <NodeRenderer
             key={cid}
             nodeId={cid}
@@ -630,14 +616,92 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
             layout={layout}
             sprites={sprites}
             fonts={fonts}
+            tmpStyles={tmpStyles}
             referencePixelsPerUnit={referencePixelsPerUnit}
             interactive={interactive}
             playState={playState}
+            editorHiddenNodeIds={editorHiddenNodeIds}
+            showSpecialFxPlaceholders={showSpecialFxPlaceholders}
             onNodePointerDown={onNodePointerDown}
             onNodeDoubleClick={onNodeDoubleClick}
           />
-        ))
-      )}
+        );
+
+        if (
+          maskConfig &&
+          imgComp &&
+          imgComp.type === 'Image' &&
+          spriteObj?.url
+        ) {
+          // Collect direct child MaskingShapes for SoftMask
+          const childMaskingShapes =
+            maskConfig.kind === 'SoftMask'
+              ? node.childrenIds
+                  .map((cid) => {
+                    const cn = nodes[cid];
+                    const cr = layout[cid];
+                    if (!cn || !cr || !cn.active || editorHiddenNodeIds?.has(cid))
+                      return null;
+                    const ms = resolveNodeMaskingShape(cn);
+                    if (!ms) return null;
+                    const cImg = cn.components.find(
+                      (c): c is ImageComponent => c.type === 'Image' && c.enabled
+                    );
+                    if (!cImg) return null;
+                    return {
+                      node: cn,
+                      shape: ms,
+                      img: cImg,
+                      sprite: cImg.spriteId ? sprites[cImg.spriteId] : undefined,
+                      rect: cr,
+                    };
+                  })
+                  .filter((x): x is NonNullable<typeof x> => Boolean(x))
+              : undefined;
+
+          // Split children into contiguous masked/unmasked groups to honor SoftMaskable.ignoreSelf
+          // while preserving exact sibling z-order
+          const runs: Array<{ masked: boolean; ids: string[] }> = [];
+          for (const cid of node.childrenIds) {
+            let childMasked = true;
+            if (maskConfig.kind === 'SoftMask') {
+              const smk = resolveNodeSoftMaskable(nodes[cid]);
+              if (smk?.ignoreSelf) {
+                childMasked = false;
+              }
+            }
+            const last = runs[runs.length - 1];
+            if (last && last.masked === childMasked) {
+              last.ids.push(cid);
+            } else {
+              runs.push({ masked: childMasked, ids: [cid] });
+            }
+          }
+
+          return runs.map((run, idx) =>
+            run.masked ? (
+              <MaskLayer
+                key={`maskrun_${idx}`}
+                config={maskConfig}
+                imgComp={imgComp}
+                sprite={spriteObj}
+                width={dynamicWidth}
+                height={dynamicHeight}
+                referencePixelsPerUnit={referencePixelsPerUnit}
+                maskingShapes={childMaskingShapes}
+              >
+                {run.ids.map(renderChild)}
+              </MaskLayer>
+            ) : (
+              <React.Fragment key={`unmasked_${idx}`}>
+                {run.ids.map(renderChild)}
+              </React.Fragment>
+            )
+          );
+        }
+
+        return node.childrenIds.map(renderChild);
+      })()}
 
       {/* Live editable overlay for TMP_InputField in Play Mode */}
       {interactive &&

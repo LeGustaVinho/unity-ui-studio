@@ -158,7 +158,15 @@ export const en = {
   'hierarchy.groupAsTemplateTooltip': 'Group Selected as Reusable Template',
   'hierarchy.groupNodeAsTemplateTooltip': 'Group as Reusable Template',
   'hierarchy.deleteSelectedTooltip': 'Delete Selected (Del)',
-  'hierarchy.toggleActiveTooltip': 'Toggle Active',
+  'hierarchy.toggleActiveTooltip': 'Toggle Unity SetActive (activeSelf)',
+  'hierarchy.hideInEditorTooltip':
+    'Hide in Studio viewport only (does not change Unity SetActive)',
+  'hierarchy.showInEditorTooltip':
+    'Show in Studio viewport (Unity SetActive unchanged)',
+  'hierarchy.editorHiddenBanner': '{count} hidden in viewport',
+  'hierarchy.showAllHidden': 'Show all',
+  'hierarchy.specialFxTooltip':
+    'Special Unity FX / Shader (not previewed in Studio): {details}',
   'hierarchy.toggleLockTooltip': 'Toggle Lock',
   'hierarchy.filterWithCount': 'Filter {count} GameObjects...',
   'hierarchy.filterPlaceholder': 'Filter GameObjects...',
@@ -297,7 +305,17 @@ export const en = {
   'inspector.compDesc.ScrollRect': 'Scrollable viewport',
   'inspector.compDesc.RectMask2D': 'Fast rectangular clip mask',
   'inspector.compDesc.Mask': 'Graphic stencil mask',
+  'inspector.compDesc.SoftMask': 'Soft alpha mask (Coffee SoftMaskForUGUI)',
+  'inspector.compDesc.SoftMaskable':
+    'Configure SoftMask behavior (ignore self/children, power)',
+  'inspector.compDesc.MaskingShape':
+    'Additional additive or subtractive shape inside a SoftMask',
   'inspector.compDesc.CanvasGroup': 'Group alpha & raycast control',
+  'inspector.editorHiddenNotice': 'Hidden in Studio viewport (SetActive unchanged)',
+  'inspector.showInViewport': 'Show',
+  'inspector.specialFxTitle': 'Special Unity FX / Shader',
+  'inspector.specialFxDesc':
+    'This element uses custom Unity shaders or graphic FX. Shader effects are not previewed in Studio and are preserved intact for Unity round-trip.',
   'inspector.compDesc.Canvas':
     'Nested sub-Canvas with Override Sorting & Sort Order',
   'inspector.compDesc.GraphicRaycaster':
@@ -533,6 +551,16 @@ export const en = {
   'components.mask.showMaskGraphic': 'Show Mask Graphic',
   'components.mask.desc':
     "Uses this node's Image graphic (and sprite alpha) as a stencil mask for child UI elements.",
+  'components.softMask.maskingMode': 'Masking Mode',
+  'components.softMask.softnessRange': 'Softness Range',
+  'components.softMask.aaThreshold': 'Anti-Aliasing Threshold',
+  'components.softMask.downSampling': 'Down Sampling Rate',
+  'components.softMask.alphaHitTest': 'Alpha Hit Test',
+  'components.softMaskable.ignoreSelf': 'Ignore Self',
+  'components.softMaskable.ignoreChildren': 'Ignore Children',
+  'components.softMaskable.power': 'Soft Masking Power',
+  'components.maskingShape.method': 'Masking Method',
+  'components.maskingShape.raycastMethod': 'Raycast Method',
   'components.canvasRenderer.cullTransparentMesh': 'Cull Transparent Mesh',
   'components.canvasGroup.alpha': 'Alpha',
   'components.canvasGroup.blocksRaycasts': 'Blocks Raycasts',

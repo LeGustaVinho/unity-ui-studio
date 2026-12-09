@@ -6,6 +6,8 @@
  * `<PlayerName>` or `5 < 10` are preserved literally, matching TMP's own parser.
  */
 
+import type { TmpTextStyleDefinition } from '@unity-ui-studio/schema';
+
 export type TmpTextTransform = 'none' | 'uppercase' | 'lowercase' | 'smallcaps';
 export type TmpBlockAlign = 'left' | 'center' | 'right' | 'justify';
 
@@ -396,15 +398,116 @@ function findTagClose(raw: string, startIdx: number): number {
 }
 
 /**
+ * Expands Unity TextMeshPro `<style=Name>...</style>` (or `<style="Name">...</style>`)
+ * tags using a TMP_StyleSheet dictionary, respecting `<noparse>` blocks and guarding
+ * against recursive style cycles.
+ */
+export function expandTmpStyles(
+  raw: string,
+  tmpStyles?: Record<string, TmpTextStyleDefinition>,
+  maxDepth = 8
+): string {
+  if (!raw || !tmpStyles || !raw.includes('<')) return raw;
+
+  // Build case-insensitive lookup map alongside exact match
+  const byLower = new Map<string, TmpTextStyleDefinition>();
+  for (const [k, def] of Object.entries(tmpStyles)) {
+    byLower.set(k.toLowerCase(), def);
+    if (def.name) byLower.set(def.name.toLowerCase(), def);
+  }
+  if (byLower.size === 0) return raw;
+
+  let current = raw;
+  for (let pass = 0; pass < maxDepth; pass++) {
+    let changed = false;
+    let out = '';
+    let i = 0;
+    let noparse = false;
+    const closeStack: string[] = [];
+
+    while (i < current.length) {
+      const lt = current.indexOf('<', i);
+      if (lt === -1) {
+        out += current.slice(i);
+        break;
+      }
+      if (lt > i) {
+        out += current.slice(i, lt);
+      }
+      const gt = findTagClose(current, lt);
+      if (gt === -1) {
+        out += current.slice(lt);
+        break;
+      }
+
+      const fullTag = current.slice(lt, gt + 1);
+      const inner = current.slice(lt + 1, gt).trim();
+      const lowerInner = inner.toLowerCase();
+
+      if (noparse) {
+        out += fullTag;
+        if (lowerInner === '/noparse') noparse = false;
+        i = gt + 1;
+        continue;
+      }
+
+      if (lowerInner === 'noparse') {
+        noparse = true;
+        out += fullTag;
+        i = gt + 1;
+        continue;
+      }
+
+      if (lowerInner === '/style') {
+        if (closeStack.length > 0) {
+          out += closeStack.pop()!;
+          changed = true;
+        } else {
+          out += fullTag;
+        }
+        i = gt + 1;
+        continue;
+      }
+
+      const openMatch = inner.match(/^style\s*=\s*(.+)$/i);
+      if (openMatch) {
+        const styleName = stripQuotes(openMatch[1]).trim();
+        const def =
+          tmpStyles[styleName] ?? byLower.get(styleName.toLowerCase());
+        if (def) {
+          out += def.openingDefinition ?? '';
+          closeStack.push(def.closingDefinition ?? '');
+          changed = true;
+          i = gt + 1;
+          continue;
+        }
+      }
+
+      out += fullTag;
+      i = gt + 1;
+    }
+
+    current = out;
+    if (!changed) break;
+  }
+
+  return current;
+}
+
+/**
  * Parses a Unity TextMeshPro rich text string into structured blocks and inline tokens.
  */
 export function parseTmpRichText(
   raw: string,
-  baseFontSize: number
+  baseFontSize: number,
+  tmpStyles?: Record<string, TmpTextStyleDefinition>
 ): TmpRichTextBlock[] {
   if (!raw) {
     return [{ tokens: [] }];
   }
+
+  const expandedRaw = tmpStyles ? expandTmpStyles(raw, tmpStyles) : raw;
+  raw = expandedRaw;
 
   // Inline stacks
   let boldCount = 0;
@@ -1042,9 +1145,12 @@ export function parseTmpRichText(
  * honoring `<noparse>` and preserving unrecognized `<...>` text literally.
  * Used for accurate layout text measurement and AutoSize estimation.
  */
-export function stripTmpRichText(raw: string): string {
+export function stripTmpRichText(
+  raw: string,
+  tmpStyles?: Record<string, TmpTextStyleDefinition>
+): string {
   if (!raw || !raw.includes('<')) return raw;
-  const blocks = parseTmpRichText(raw, 36);
+  const blocks = parseTmpRichText(raw, 36, tmpStyles);
   const blockLines: string[] = [];
   for (const block of blocks) {
     let line = '';

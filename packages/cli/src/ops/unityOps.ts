@@ -84,6 +84,13 @@ export function mergeUnityCatalogSummaryOp(
     }
   }
 
+  if (summary.tmpStyles && Object.keys(summary.tmpStyles).length > 0) {
+    project.assets.tmpStyles = {
+      ...(project.assets.tmpStyles ?? {}),
+      ...summary.tmpStyles,
+    };
+  }
+
   let prefabsPruned = 0;
   const validPrefabIds = new Set(summary.prefabs.map((p) => p.id));
   for (const [pid, prefab] of Object.entries(project.prefabs)) {

@@ -32,13 +32,18 @@ export function measureBrowserText(input: TextMeasureInput): Vec2 {
   const rawInput = input.text ?? '';
   if (!rawInput) return { x: 0, y: lineHeight };
   const richTextEnabled = input.richText !== false;
-  const raw =
+  const stripped =
     richTextEnabled && rawInput.includes('<')
-      ? stripTmpRichText(rawInput)
+      ? stripTmpRichText(rawInput, input.tmpStyles)
       : rawInput;
+  const raw = input.upperCase
+    ? stripped.toUpperCase()
+    : input.lowerCase
+      ? stripped.toLowerCase()
+      : stripped;
   if (!raw) return { x: 0, y: lineHeight };
 
-  const cacheKey = `${input.fontFamily ?? ''}|${input.fontSize}|${input.bold ? 1 : 0}${input.italic ? 1 : 0}${input.wordWrapping ? 1 : 0}${richTextEnabled ? 1 : 0}|${input.characterSpacing}|${input.lineSpacing}|${input.maxWidth === null ? 'n' : Math.round(input.maxWidth)}|${raw}`;
+  const cacheKey = `${input.fontFamily ?? ''}|${input.fontSize}|${input.bold ? 1 : 0}${input.italic ? 1 : 0}${input.upperCase ? 1 : 0}${input.lowerCase ? 1 : 0}${input.wordWrapping ? 1 : 0}${richTextEnabled ? 1 : 0}|${input.characterSpacing}|${input.lineSpacing}|${input.maxWidth === null ? 'n' : Math.round(input.maxWidth)}|${raw}`;
   const cached = measureCache.get(cacheKey);
   if (cached) return cached;
 

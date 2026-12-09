@@ -12,13 +12,13 @@ namespace UnityUIStudio.Editor.Pipeline
     /// </summary>
     public static class UIStudioPipelineCommands
     {
-        [CliCommand("uistudio_sync", "Run incremental Unity UI Studio asset & prefab sync", MainThreadRequired = true)]
+        [CliCommand("uistudio_sync", "Queue non-blocking incremental Unity UI Studio asset & prefab sync", MainThreadRequired = true)]
         public static string Sync(
             [CliArg("request_file", "Path to incremental sync request JSON")] string requestFile = "",
             [CliArg("bridge_url", "Unity UI Studio Bridge base URL")] string bridgeUrl = "http://127.0.0.1:4173",
             [CliArg("job_id", "Active sync job ID")] string jobId = "")
         {
-            var res = UIStudioCliSync.ExecuteIncrementalSync(
+            var (accepted, alreadyRunning, message) = UIStudioAsyncSyncRunner.TryEnqueueJob(
                 requestFile,
                 bridgeUrl,
                 jobId,
@@ -26,9 +26,37 @@ namespace UnityUIStudio.Editor.Pipeline
 
             return JsonConvert.SerializeObject(new
             {
-                ok = res.Ok,
-                message = res.Message,
-                stats = res.Stats
+                ok = accepted,
+                queued = accepted,
+                alreadyRunning = alreadyRunning,
+                jobId = jobId,
+                message = message
+            });
+        }
+
+        [CliCommand("uistudio_sync_status", "Inspect active Unity UI Studio async sync progress", MainThreadRequired = true)]
+        public static string SyncStatus()
+        {
+            var status = UIStudioAsyncSyncRunner.GetStatus();
+            return JsonConvert.SerializeObject(new
+            {
+                isRunning = status.IsRunning,
+                jobId = status.JobId,
+                progress = status.Progress,
+                stageLabel = status.StageLabel,
+                elapsedSeconds = status.ElapsedSeconds
+            });
+        }
+
+        [CliCommand("uistudio_sync_cancel", "Cancel the active Unity UI Studio async sync job", MainThreadRequired = true)]
+        public static string SyncCancel()
+        {
+            bool wasRunning = UIStudioAsyncSyncRunner.IsRunning;
+            UIStudioAsyncSyncRunner.CancelCurrentJob(notifyBridge: false);
+            return JsonConvert.SerializeObject(new
+            {
+                ok = true,
+                cancelled = wasRunning
             });
         }
     }

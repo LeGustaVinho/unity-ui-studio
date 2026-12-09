@@ -25,8 +25,10 @@ import {
   Palette,
   Pencil,
   Plus,
+  Power,
   Scissors,
   Smartphone,
+  Sparkles,
   SquareStack,
   Star,
   Trash2,
@@ -44,9 +46,11 @@ import {
   SpriteRect,
 } from '@unity-ui-studio/schema';
 import {
+  getEditorVisibilityViewKey,
   getScreenVariantView,
   useStudioStore,
 } from '../../store/useStudioStore';
+import { detectNodeSpecialFx } from '../../utils/specialFx';
 import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { bridgeApi, UnityPrefabSummary } from '../../services/bridgeApi';
 import { PrefabThumbnail } from '../canvas/PrefabThumbnail';
@@ -245,6 +249,13 @@ export const LeftSidebar: React.FC = () => {
   );
   const selectNodes = useStudioStore((s) => s.selectNodes);
   const updateNodeMeta = useStudioStore((s) => s.updateNodeMeta);
+  const editorHiddenNodesByView = useStudioStore(
+    (s) => s.editorHiddenNodesByView
+  );
+  const toggleEditorNodeHidden = useStudioStore(
+    (s) => s.toggleEditorNodeHidden
+  );
+  const unhideAllEditorNodes = useStudioStore((s) => s.unhideAllEditorNodes);
   const reparentNode = useStudioStore((s) => s.reparentNode);
   const duplicateSelectedNode = useStudioStore((s) => s.duplicateSelectedNode);
   const deleteNodes = useStudioStore((s) => s.deleteNodes);
@@ -467,7 +478,28 @@ export const LeftSidebar: React.FC = () => {
     });
   };
 
-  const renderHierarchyNode = (nodeId: string, depth: number) => {
+  const editorHiddenMap = useMemo(() => {
+    const viewKey = getEditorVisibilityViewKey({
+      project,
+      editingPrefabId,
+      activeScreenId,
+      activeAlternativeId,
+    });
+    return editorHiddenNodesByView[viewKey] ?? {};
+  }, [
+    project,
+    editingPrefabId,
+    activeScreenId,
+    activeAlternativeId,
+    editorHiddenNodesByView,
+  ]);
+  const editorHiddenCount = Object.keys(editorHiddenMap).length;
+
+  const renderHierarchyNode = (
+    nodeId: string,
+    depth: number,
+    parentEditorHidden = false
+  ) => {
     if (!expanded) return null;
     const node = expanded.nodes[nodeId];
     if (!node) return null;
@@ -482,6 +514,9 @@ export const LeftSidebar: React.FC = () => {
         ? explicitCollapse
         : isLargeHierarchy && depth >= 2;
     const isRoot = nodeId === editableRootId;
+    const isEditorHiddenSelf = Boolean(editorHiddenMap[nodeId]);
+    const isEditorHiddenEffective = isEditorHiddenSelf || parentEditorHidden;
+    const fxInfo = detectNodeSpecialFx(node);
     const nodeOpenComments =
       !editingPrefabId && activeScreen
         ? countOpenCommentsForNode(activeScreen, activeAlternativeId, nodeId)
@@ -562,11 +597,23 @@ export const LeftSidebar: React.FC = () => {
 
           <span
             className={`flex-1 truncate ${
-              !node.active ? 'opacity-40 line-through' : ''
+              !node.active ? 'opacity-40 line-through' : isEditorHiddenEffective ? 'opacity-45 italic' : ''
             } ${isPrefabRoot ? 'text-purple-300 font-medium' : ''}`}
           >
             {node.name}
           </span>
+
+          {fxInfo.hasSpecialFx && (
+            <span
+              title={t('hierarchy.specialFxTooltip', {
+                details: [...fxInfo.materials, ...fxInfo.fxComponents].join(', '),
+              })}
+              className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-fuchsia-500/20 border border-fuchsia-500/35 text-fuchsia-300 text-[9px] font-semibold shrink-0"
+            >
+              <Sparkles className="w-2.5 h-2.5" />
+              FX
+            </span>
+          )}
 
           {nodeOpenComments > 0 && (
             <button
@@ -591,68 +638,99 @@ export const LeftSidebar: React.FC = () => {
             </button>
           )}
 
-          <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5">
-            {!editingPrefabId && activeScreen && (
+          <div className="flex items-center gap-0.5 shrink-0">
+            <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5">
+              {!editingPrefabId && activeScreen && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleQuickAddNodeNote(nodeId, node.name);
+                  }}
+                  title={t('hierarchy.addNoteTooltip')}
+                  className="p-0.5 hover:text-sky-300 cursor-pointer"
+                >
+                  <MessageSquarePlus className="w-3 h-3" />
+                </button>
+              )}
+              {!isRoot && !isPrefabInnerChild && !isPrefabRoot && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    groupNodeAsPrefab(nodeId);
+                  }}
+                  title={t('hierarchy.groupNodeAsTemplateTooltip')}
+                  className="p-0.5 hover:text-purple-300 cursor-pointer"
+                >
+                  <Package className="w-3 h-3" />
+                </button>
+              )}
               <button
                 type="button"
+                data-testid={`hierarchy-set-active-${nodeId}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  void handleQuickAddNodeNote(nodeId, node.name);
+                  updateNodeMeta(nodeId, { active: !node.active });
                 }}
-                title={t('hierarchy.addNoteTooltip')}
-                className="p-0.5 hover:text-sky-300 cursor-pointer"
+                title={t('hierarchy.toggleActiveTooltip')}
+                className={`p-0.5 cursor-pointer ${
+                  node.active
+                    ? 'text-emerald-400/80 hover:text-emerald-300'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
               >
-                <MessageSquarePlus className="w-3 h-3" />
+                <Power className="w-3 h-3" />
               </button>
-            )}
-            {!isRoot && !isPrefabInnerChild && !isPrefabRoot && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  groupNodeAsPrefab(nodeId);
-                }}
-                title={t('hierarchy.groupNodeAsTemplateTooltip')}
-                className="p-0.5 hover:text-purple-300 cursor-pointer"
-              >
-                <Package className="w-3 h-3" />
-              </button>
-            )}
+              {!isPrefabInnerChild && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    updateNodeMeta(nodeId, { locked: !node.locked });
+                  }}
+                  title={t('hierarchy.toggleLockTooltip')}
+                  className="p-0.5 hover:text-white cursor-pointer"
+                >
+                  {node.locked ? (
+                    <Lock className="w-3 h-3 text-amber-400" />
+                  ) : (
+                    <Unlock className="w-3 h-3 text-zinc-500" />
+                  )}
+                </button>
+              )}
+            </div>
+            {/* Editor-Only Viewport Visibility (NEVER changes Unity SetActive / node.active) */}
             <button
+              type="button"
+              data-testid={`hierarchy-editor-hide-${nodeId}`}
               onClick={(e) => {
                 e.stopPropagation();
-                updateNodeMeta(nodeId, { active: !node.active });
+                toggleEditorNodeHidden(nodeId);
               }}
-              title={t('hierarchy.toggleActiveTooltip')}
-              className="p-0.5 hover:text-white cursor-pointer"
+              title={
+                isEditorHiddenSelf
+                  ? t('hierarchy.showInEditorTooltip')
+                  : t('hierarchy.hideInEditorTooltip')
+              }
+              className={`p-0.5 cursor-pointer transition-opacity ${
+                isEditorHiddenSelf
+                  ? 'opacity-100 text-amber-400 hover:text-amber-300'
+                  : 'opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-white'
+              }`}
             >
-              {node.active ? (
-                <Eye className="w-3 h-3" />
+              {isEditorHiddenSelf ? (
+                <EyeOff className="w-3 h-3" />
               ) : (
-                <EyeOff className="w-3 h-3 text-zinc-500" />
+                <Eye className="w-3 h-3" />
               )}
             </button>
-            {!isPrefabInnerChild && (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  updateNodeMeta(nodeId, { locked: !node.locked });
-                }}
-                title={t('hierarchy.toggleLockTooltip')}
-                className="p-0.5 hover:text-white cursor-pointer"
-              >
-                {node.locked ? (
-                  <Lock className="w-3 h-3 text-amber-400" />
-                ) : (
-                  <Unlock className="w-3 h-3 text-zinc-500" />
-                )}
-              </button>
-            )}
           </div>
         </div>
 
         {hasChildren &&
           !isCollapsed &&
-          node.childrenIds.map((cid) => renderHierarchyNode(cid, depth + 1))}
+          node.childrenIds.map((cid) =>
+            renderHierarchyNode(cid, depth + 1, isEditorHiddenEffective)
+          )}
       </div>
     );
   };
@@ -1873,6 +1951,26 @@ export const LeftSidebar: React.FC = () => {
             />
           </div>
 
+          {editorHiddenCount > 0 && (
+            <div className="px-2.5 py-1.5 border-b border-amber-500/25 bg-amber-950/35 shrink-0 flex items-center justify-between gap-2 text-[11px] text-amber-200">
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <EyeOff className="w-3 h-3 text-amber-400 shrink-0" />
+                <span className="truncate">
+                  {t('hierarchy.editorHiddenBanner', {
+                    count: editorHiddenCount,
+                  })}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={unhideAllEditorNodes}
+                className="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-100 text-[10px] font-semibold shrink-0 cursor-pointer"
+              >
+                {t('hierarchy.showAllHidden')}
+              </button>
+            </div>
+          )}
+
           <div className="flex-1 min-h-0 overflow-y-auto py-1.5">
             {hierarchySearchMatches ? (
               hierarchySearchMatches.length > 0 ? (
@@ -1881,24 +1979,68 @@ export const LeftSidebar: React.FC = () => {
                     const n = expanded?.nodes[nid];
                     if (!n) return null;
                     const sel = selectedNodeIds.includes(nid);
+                    const isHidden = Boolean(editorHiddenMap[nid]);
+                    const fx = detectNodeSpecialFx(n);
                     return (
                       <div
                         key={nid}
                         onClick={() => selectNodes([nid])}
-                        className={`flex items-center justify-between px-2 py-1 rounded text-xs cursor-pointer ${
+                        className={`group flex items-center justify-between gap-1 px-2 py-1 rounded text-xs cursor-pointer ${
                           sel
                             ? 'bg-blue-600/30 text-blue-100'
                             : 'hover:bg-zinc-800/80 text-zinc-300'
                         }`}
                       >
                         <span
-                          className={`truncate ${!n.active ? 'opacity-40 line-through' : ''}`}
+                          className={`flex-1 truncate ${
+                            !n.active
+                              ? 'opacity-40 line-through'
+                              : isHidden
+                                ? 'opacity-45 italic'
+                                : ''
+                          }`}
                         >
                           {n.name}
                         </span>
-                        <span className="text-[9px] text-zinc-500 shrink-0 ml-2">
-                          {t('hierarchy.compShort', { count: n.components.length })}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {fx.hasSpecialFx && (
+                            <span
+                              title={t('hierarchy.specialFxTooltip', {
+                                details: [...fx.materials, ...fx.fxComponents].join(', '),
+                              })}
+                              className="inline-flex items-center gap-0.5 px-1 rounded bg-fuchsia-500/20 border border-fuchsia-500/35 text-fuchsia-300 text-[9px] font-semibold"
+                            >
+                              <Sparkles className="w-2.5 h-2.5" />
+                              FX
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleEditorNodeHidden(nid);
+                            }}
+                            title={
+                              isHidden
+                                ? t('hierarchy.showInEditorTooltip')
+                                : t('hierarchy.hideInEditorTooltip')
+                            }
+                            className={`p-0.5 cursor-pointer ${
+                              isHidden
+                                ? 'text-amber-400 hover:text-amber-300'
+                                : 'opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            {isHidden ? (
+                              <EyeOff className="w-3 h-3" />
+                            ) : (
+                              <Eye className="w-3 h-3" />
+                            )}
+                          </button>
+                          <span className="text-[9px] text-zinc-500">
+                            {t('hierarchy.compShort', { count: n.components.length })}
+                          </span>
+                        </div>
                       </div>
                     );
                   })}

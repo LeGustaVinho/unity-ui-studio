@@ -197,6 +197,12 @@ export const rawImageComponentSchema = z.object({
   maskable: z.boolean(),
 });
 
+export const tmpTextStyleDefinitionSchema = z.object({
+  name: z.string().min(1),
+  openingDefinition: z.string(),
+  closingDefinition: z.string(),
+});
+
 export const tmpTextComponentSchema = z.object({
   type: z.literal('TMP_Text'),
   enabled: z.boolean(),
@@ -244,6 +250,7 @@ export const tmpTextComponentSchema = z.object({
   outlineWidth: z.number().min(0).max(1),
   outlineColor: rgbaSchema,
   margin: layoutPaddingSchema.optional(),
+  styleSheetStyles: z.record(z.string(), tmpTextStyleDefinitionSchema).optional(),
   richText: z.boolean().optional(),
   raycastTarget: z.boolean(),
 });
@@ -399,6 +406,42 @@ export const maskComponentSchema = z.object({
   showMaskGraphic: z.boolean(),
 });
 
+export const softMaskComponentSchema = z.object({
+  type: z.literal('SoftMask'),
+  enabled: z.boolean(),
+  showMaskGraphic: z.boolean(),
+  maskingMode: z.enum(['SoftMasking', 'AntiAliasing', 'Normal']),
+  softnessRange: z.object({
+    min: z.number().min(0).max(1),
+    max: z.number().min(0).max(1),
+  }),
+  downSamplingRate: z.enum(['None', 'x1', 'x2', 'x4', 'x8']),
+  antiAliasingThreshold: z.number().min(0).max(1),
+  alphaHitTest: z.boolean(),
+});
+
+export const softMaskableComponentSchema = z.object({
+  type: z.literal('SoftMaskable'),
+  enabled: z.boolean(),
+  ignoreSelf: z.boolean(),
+  ignoreChildren: z.boolean(),
+  power: z.number().min(0.1).max(10),
+});
+
+export const maskingShapeComponentSchema = z.object({
+  type: z.literal('MaskingShape'),
+  enabled: z.boolean(),
+  maskingMethod: z.enum(['Additive', 'Subtract']),
+  showMaskGraphic: z.boolean(),
+  softnessRange: z.object({
+    min: z.number().min(0).max(1),
+    max: z.number().min(0).max(1),
+  }),
+  antiAliasingThreshold: z.number().min(0).max(1),
+  alphaHitTest: z.boolean(),
+  raycastMethod: z.enum(['Auto', 'Additive', 'Subtract', 'Ignore']),
+});
+
 export const canvasGroupComponentSchema = z.object({
   type: z.literal('CanvasGroup'),
   enabled: z.boolean(),
@@ -529,6 +572,9 @@ export const uiComponentSchema = z.discriminatedUnion('type', [
   scrollRectComponentSchema,
   rectMask2DSchema,
   maskComponentSchema,
+  softMaskComponentSchema,
+  softMaskableComponentSchema,
+  maskingShapeComponentSchema,
   canvasGroupComponentSchema,
   canvasRendererComponentSchema,
   canvasComponentSchema,
@@ -591,6 +637,7 @@ export const unityPreservedNodeDataSchema = z.object({
         scriptGuid: z.string().optional(),
         serializedJson: z.string(),
         objectRefs: z.array(unityObjectRefBindingSchema).optional(),
+        isGraphicEffect: z.boolean().optional(),
       })
     )
     .optional(),
@@ -763,6 +810,7 @@ export const uiStudioProjectSchema = z.object({
     sprites: z.record(z.string(), spriteAssetSchema),
     fonts: z.record(z.string(), fontAssetSchema),
     spriteAtlases: z.record(z.string(), spriteAtlasAssetSchema).optional(),
+    tmpStyles: z.record(z.string(), tmpTextStyleDefinitionSchema).optional(),
     favorites: z.array(z.string()).optional(),
   }),
   prefabs: z.record(z.string(), prefabAssetSchema),
@@ -812,6 +860,7 @@ export const unitySyncCatalogSchema = z.object({
   sprites: z.array(spriteAssetSchema),
   fonts: z.array(fontAssetSchema),
   spriteAtlases: z.array(spriteAtlasAssetSchema).optional(),
+  tmpStyles: z.record(z.string(), tmpTextStyleDefinitionSchema).optional(),
   prefabs: z.array(prefabAssetSchema),
   warnings: z.array(z.string()),
   lastSyncStats: unitySyncStatsSchema.optional(),
@@ -827,11 +876,41 @@ export const unitySyncDeltaSchema = z.object({
   upsertedSprites: z.array(spriteAssetSchema),
   upsertedFonts: z.array(fontAssetSchema),
   upsertedSpriteAtlases: z.array(spriteAtlasAssetSchema).optional(),
+  upsertedTmpStyles: z.record(z.string(), tmpTextStyleDefinitionSchema).optional(),
   upsertedPrefabs: z.array(prefabAssetSchema),
   removedGuids: z.array(z.string()),
   assetRecords: z.array(syncedAssetRecordSchema),
   stats: unitySyncStatsSchema,
   warnings: z.array(z.string()),
+});
+
+export const unitySyncDeltaBeginSchema = z.object({
+  jobId: z.string().optional(),
+  projectPath: z.string(),
+  syncedAt: z.string(),
+  exporterVersion: z.string().min(1),
+  scanFolders: z.array(z.string()),
+  fullReplace: z.boolean(),
+  upsertedTmpStyles: z.record(z.string(), tmpTextStyleDefinitionSchema).optional(),
+  removedGuids: z.array(z.string()).default([]),
+  stats: unitySyncStatsSchema,
+  warnings: z.array(z.string()).default([]),
+});
+
+export const unitySyncDeltaChunkSchema = z.object({
+  sessionId: z.string().min(1),
+  upsertedSprites: z.array(spriteAssetSchema).optional(),
+  upsertedFonts: z.array(fontAssetSchema).optional(),
+  upsertedSpriteAtlases: z.array(spriteAtlasAssetSchema).optional(),
+  upsertedPrefabs: z.array(prefabAssetSchema).optional(),
+  assetRecords: z.array(syncedAssetRecordSchema).optional(),
+  warnings: z.array(z.string()).optional(),
+});
+
+export const unitySyncDeltaCommitSchema = z.object({
+  sessionId: z.string().min(1),
+  stats: unitySyncStatsSchema.optional(),
+  warnings: z.array(z.string()).optional(),
 });
 
 export function isAdvancedLayoutComponent(componentType: string): boolean {

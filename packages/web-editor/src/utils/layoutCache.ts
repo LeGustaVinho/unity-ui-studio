@@ -2,6 +2,7 @@ import {
   FontAsset,
   PrefabAsset,
   SpriteAsset,
+  TmpTextStyleDefinition,
   UINode,
 } from '@unity-ui-studio/schema';
 import {
@@ -27,6 +28,7 @@ interface LayoutCacheEntry {
   referencePixelsPerUnit: number;
   sprites: Record<string, SpriteAsset>;
   fonts: Record<string, FontAsset>;
+  tmpStyles?: Record<string, TmpTextStyleDefinition>;
   result: Record<string, ComputedRect>;
 }
 
@@ -74,7 +76,8 @@ export function getCachedResolvedLayout(
   canvasHeight: number,
   referencePixelsPerUnit: number,
   sprites: Record<string, SpriteAsset>,
-  fonts: Record<string, FontAsset>
+  fonts: Record<string, FontAsset>,
+  tmpStyles?: Record<string, TmpTextStyleDefinition>
 ): Record<string, ComputedRect> {
   for (let i = 0; i < layoutCache.length; i++) {
     const e = layoutCache[i];
@@ -85,7 +88,8 @@ export function getCachedResolvedLayout(
       e.canvasHeight === canvasHeight &&
       e.referencePixelsPerUnit === referencePixelsPerUnit &&
       e.sprites === sprites &&
-      e.fonts === fonts
+      e.fonts === fonts &&
+      e.tmpStyles === tmpStyles
     ) {
       return e.result;
     }
@@ -97,6 +101,7 @@ export function getCachedResolvedLayout(
     {
       sprites,
       fonts,
+      tmpStyles,
       referencePixelsPerUnit,
       measureText: measureBrowserText,
     }
@@ -109,6 +114,7 @@ export function getCachedResolvedLayout(
     referencePixelsPerUnit,
     sprites,
     fonts,
+    tmpStyles,
     result,
   });
   if (layoutCache.length > MAX_ENTRIES) layoutCache.pop();
