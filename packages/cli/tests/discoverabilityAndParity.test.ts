@@ -263,5 +263,5 @@ describe('AI discoverability & full app parity', () => {
     ]);
     expect(dryRes.ok).toBe(true);
     expect((dryRes.data.audit as { ok: boolean }).ok).toBe(true);
-  });
+  }, 30_000);
 });

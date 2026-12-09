@@ -183,11 +183,12 @@ export class StudioBackend {
       });
     }
 
-    // Probe running Bridge Server (fast 350ms timeout)
+    // Probe running Bridge Server (ECONNREFUSED returns immediately when offline;
+    // allow generous timeout for loaded CI runners when the bridge is listening)
     try {
       const res = await fetchWithTimeout(`${bridgeUrl}/api/health`, {
         method: 'GET',
-        timeoutMs: 350,
+        timeoutMs: opts.bridgeUrl ? 2500 : 1200,
       });
       if (res.ok) {
         const health = (await res.json()) as BridgeHealthInfo;
