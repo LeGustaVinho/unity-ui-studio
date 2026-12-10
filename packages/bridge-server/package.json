@@ -1,6 +1,6 @@
 {
   "name": "@unity-ui-studio/bridge-server",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "type": "module",
   "main": "./dist/server.js",
   "types": "./dist/server.d.ts",
