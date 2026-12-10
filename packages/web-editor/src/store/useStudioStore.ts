@@ -498,6 +498,10 @@ export interface StudioState {
     mode: UnityPrefabImportMode
   ) => void;
   unlinkScreenFromUnityPrefab: (screenId: string) => void;
+  revertScreenFromUnityPrefab: (
+    screenId: string,
+    alternativeId?: string | null
+  ) => Promise<boolean>;
   renameScreen: (screenId: string, name: string) => void;
   moveScreenToFeature: (screenId: string, targetFeatureId: string) => void;
   deleteScreen: (screenId: string) => void;
@@ -3338,6 +3342,90 @@ export const useStudioStore = create<StudioState>((set, get) => {
             existing.kind === 'popup' ? t('common.popup') : t('common.screen'),
         })
       );
+    },
+
+    revertScreenFromUnityPrefab: async (screenId, alternativeId = null) => {
+      const state = get();
+      const existing = state.project.screens[screenId];
+      const link = existing?.unityPrefabLink;
+      if (!existing || !link) return false;
+
+      // Resolve source prefab from project cache or Unity Sync catalog
+      let sourcePrefab: PrefabAsset | null =
+        (link.sourcePrefabId ? state.project.prefabs[link.sourcePrefabId] : undefined) ??
+        Object.values(state.project.prefabs).find(
+          (p) => p.unityPrefabGuid && p.unityPrefabGuid === link.unityPrefabGuid
+        ) ??
+        null;
+
+      if (!sourcePrefab) {
+        const catalogMatch = state.unityCatalogPrefabs.find(
+          (c) =>
+            (link.sourcePrefabId && c.id === link.sourcePrefabId) ||
+            (c.unityPrefabGuid && c.unityPrefabGuid === link.unityPrefabGuid)
+        );
+        const lookupId = catalogMatch?.id ?? link.sourcePrefabId ?? null;
+        if (lookupId) {
+          try {
+            sourcePrefab = await bridgeApi.getUnityCatalogPrefab(lookupId, 'full');
+          } catch {
+            sourcePrefab = null;
+          }
+        }
+      }
+
+      if (!sourcePrefab) {
+        get().showToast(
+          t('toast.revertUnityPrefabMissing', {
+            source: link.unityAssetPath ?? link.sourcePrefabName,
+          })
+        );
+        return false;
+      }
+
+      const clonedNodes = clone(sourcePrefab.nodes);
+      const nextNodeMap = buildOriginalNodeMapFromPrefab(sourcePrefab);
+      const targetAlt =
+        alternativeId && existing.alternatives?.[alternativeId]
+          ? existing.alternatives[alternativeId]
+          : null;
+
+      get().commitProject((draft) => {
+        const sc = draft.screens[screenId];
+        if (!sc) return;
+        if (alternativeId && sc.alternatives?.[alternativeId]) {
+          sc.alternatives[alternativeId].rootNodeId = sourcePrefab.rootNodeId;
+          sc.alternatives[alternativeId].nodes = clonedNodes;
+        } else {
+          sc.rootNodeId = sourcePrefab.rootNodeId;
+          sc.nodes = clonedNodes;
+          if (sc.unityPrefabLink) {
+            sc.unityPrefabLink.sourcePrefabId = sourcePrefab.id;
+            sc.unityPrefabLink.originalNodeMap = nextNodeMap;
+            sc.unityPrefabLink.importedAt = new Date().toISOString();
+          }
+        }
+      });
+
+      const current = get();
+      if (
+        !current.editingPrefabId &&
+        current.activeScreenId === screenId &&
+        (current.activeAlternativeId ?? null) === (targetAlt ? alternativeId : null)
+      ) {
+        set({ selectedNodeIds: [sourcePrefab.rootNodeId] });
+      }
+
+      const targetLabel = targetAlt
+        ? `${existing.name} (${targetAlt.name})`
+        : existing.name;
+      get().showToast(
+        t('toast.revertedUnityPrefab', {
+          name: targetLabel,
+          source: sourcePrefab.name,
+        })
+      );
+      return true;
     },
 
     importPrefabAsScreen: async (prefabId, options) => {

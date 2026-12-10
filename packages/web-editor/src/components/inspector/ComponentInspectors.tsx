@@ -2,8 +2,6 @@ import React from 'react';
 import {
   LayoutPadding,
   RGBA,
-  SpriteAsset,
-  SpriteAtlasAsset,
   TextAnchor,
   TransitionAction,
   UIComponent,
@@ -12,8 +10,12 @@ import {
 import { ComputedRect } from '@unity-ui-studio/layout-engine';
 import { useStudioStore } from '../../store/useStudioStore';
 import { hexToRgba, rgbaToHex } from '../../utils/color';
-import { ArrowRight, Layers, Plus, Scissors, Trash2, X } from 'lucide-react';
+import { ArrowRight, Plus, Trash2, X } from 'lucide-react';
 import { type TranslationKey, useI18n } from '../../i18n';
+import { SpritePickerField } from './pickers/SpritePickerField';
+import { FontPickerField } from './pickers/FontPickerField';
+import { NodePickerField } from './pickers/NodePickerField';
+import { ScreenPickerField } from './pickers/ScreenPickerField';
 
 const TEXT_ANCHOR_GRID: TextAnchor[] = [
   'UpperLeft',
@@ -117,263 +119,6 @@ const TmpRichTextField: React.FC<{
         onChange={(e) => onChange(e.target.value)}
         className="w-full bg-zinc-900 border border-zinc-700 rounded p-1.5 text-xs text-zinc-100 font-mono leading-snug focus:outline-none focus:border-blue-500"
       />
-    </div>
-  );
-};
-
-const ImageSpritePicker: React.FC<{
-  spriteId: string | null;
-  spriteAtlasId?: string | null;
-  allSprites: SpriteAsset[];
-  spritesById: Record<string, SpriteAsset>;
-  atlases: SpriteAtlasAsset[];
-  onSelectSprite: (spriteId: string | null, atlasId: string | null) => void;
-  onSelectAtlas: (atlasId: string | null) => void;
-  onEditNineSlice: (spriteId: string) => void;
-}> = ({
-  spriteId,
-  spriteAtlasId,
-  allSprites,
-  spritesById,
-  atlases,
-  onSelectSprite,
-  onSelectAtlas,
-  onEditNineSlice,
-}) => {
-  const { t } = useI18n();
-  const [atlasFilter, setAtlasFilter] = React.useState('');
-  const [showLimit, setShowLimit] = React.useState(32);
-
-  React.useEffect(() => {
-    setAtlasFilter('');
-    setShowLimit(32);
-  }, [spriteAtlasId]);
-
-  const activeAtlas = React.useMemo(
-    () => (spriteAtlasId ? atlases.find((a) => a.id === spriteAtlasId) ?? null : null),
-    [atlases, spriteAtlasId]
-  );
-
-  // If no explicit atlas is selected, detect if the current sprite is packed in an atlas
-  const containingAtlas = React.useMemo(() => {
-    if (activeAtlas || !spriteId) return null;
-    return atlases.find((a) => a.spriteIds.includes(spriteId)) ?? null;
-  }, [activeAtlas, atlases, spriteId]);
-
-  const activeAtlasSprites = React.useMemo(() => {
-    if (!activeAtlas) return [];
-    const out: SpriteAsset[] = [];
-    for (const sid of activeAtlas.spriteIds) {
-      const sp = spritesById[sid];
-      if (sp) out.push(sp);
-    }
-    return out;
-  }, [activeAtlas, spritesById]);
-
-  const duplicateNameCounts = React.useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const sp of activeAtlasSprites) {
-      counts.set(sp.name, (counts.get(sp.name) ?? 0) + 1);
-    }
-    return counts;
-  }, [activeAtlasSprites]);
-
-  const filteredAtlasSprites = React.useMemo(() => {
-    const q = atlasFilter.trim().toLowerCase();
-    if (!q) return activeAtlasSprites;
-    return activeAtlasSprites.filter((sp) =>
-      sp.name.toLowerCase().includes(q)
-    );
-  }, [activeAtlasSprites, atlasFilter]);
-
-  const dropdownSprites = React.useMemo(() => {
-    if (!activeAtlas) return allSprites;
-    if (spriteId && spritesById[spriteId] && !activeAtlas.spriteIds.includes(spriteId)) {
-      return [spritesById[spriteId], ...activeAtlasSprites];
-    }
-    return activeAtlasSprites;
-  }, [activeAtlas, allSprites, activeAtlasSprites, spriteId, spritesById]);
-
-  return (
-    <div className="space-y-2">
-      {atlases.length > 0 && (
-        <div className="space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] text-zinc-400 flex items-center gap-1">
-              <Layers className="w-3 h-3 text-cyan-400" />
-              Sprite Atlas
-            </span>
-            {containingAtlas && !activeAtlas && (
-              <button
-                type="button"
-                onClick={() => onSelectAtlas(containingAtlas.id)}
-                className="text-[10px] text-cyan-400 hover:text-cyan-300 truncate max-w-[140px] cursor-pointer"
-                title={t('components.image.filterByAtlasTooltip', {
-                  name: containingAtlas.name,
-                })}
-              >
-                {t('components.image.inAtlas', { name: containingAtlas.name })}
-              </button>
-            )}
-          </div>
-          <select
-            data-testid="image-sprite-atlas-select"
-            value={activeAtlas?.id ?? ''}
-            onChange={(e) => onSelectAtlas(e.target.value || null)}
-            className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
-          >
-            <option value="">{t('components.image.allSpritesOption')}</option>
-            {atlases.map((atlas) => {
-              const isPsd =
-                atlas.id.startsWith('unity_psd_') ||
-                /\.ps[db]$/i.test(atlas.unityAssetPath ?? atlas.path ?? '');
-              return (
-                <option key={atlas.id} value={atlas.id}>
-                  {isPsd ? '[PSD] ' : ''}
-                  {atlas.name} (
-                  {isPsd
-                    ? t('assets.atlases.layersCount', {
-                        count: atlas.spriteIds.length,
-                      })
-                    : t('assets.atlases.spritesCount', {
-                        count: atlas.spriteIds.length,
-                      })}
-                  )
-                </option>
-              );
-            })}
-          </select>
-        </div>
-      )}
-
-      {activeAtlas && (
-        <div
-          className="rounded-lg border border-cyan-500/30 bg-zinc-950/60 p-1.5 space-y-1.5"
-          data-testid="atlas-sprite-picker-grid"
-        >
-          <input
-            type="text"
-            value={atlasFilter}
-            onChange={(e) => setAtlasFilter(e.target.value)}
-            placeholder={t('components.image.searchInAtlas', {
-              name: activeAtlas.name,
-            })}
-            className="w-full bg-zinc-900 border border-zinc-700/80 rounded px-2 py-1 text-[11px] text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-cyan-500"
-          />
-          {filteredAtlasSprites.length > 0 ? (
-            <>
-              <div className="grid grid-cols-4 gap-1 max-h-40 overflow-y-auto pr-0.5">
-                {filteredAtlasSprites.slice(0, showLimit).map((sp) => {
-                  const selected = sp.id === spriteId;
-                  return (
-                    <button
-                      key={sp.id}
-                      type="button"
-                      title={`${sp.name} (${sp.width}×${sp.height})`}
-                      onClick={() => onSelectSprite(sp.id, activeAtlas.id)}
-                      className={`group flex flex-col items-center rounded p-1 border cursor-pointer transition ${
-                        selected
-                          ? 'bg-cyan-500/20 border-cyan-400 ring-1 ring-cyan-400/50'
-                          : 'bg-zinc-900/90 border-zinc-800 hover:border-zinc-600'
-                      }`}
-                    >
-                      <div className="w-9 h-9 checkerboard-bg rounded flex items-center justify-center overflow-hidden p-0.5">
-                        {sp.url ? (
-                          sp.spriteRect ? (
-                            <svg
-                              viewBox={`0 0 ${sp.spriteRect.width} ${sp.spriteRect.height}`}
-                              preserveAspectRatio="xMidYMid meet"
-                              className="w-full h-full pointer-events-none"
-                            >
-                              <svg
-                                x={0}
-                                y={0}
-                                width={sp.spriteRect.width}
-                                height={sp.spriteRect.height}
-                                overflow="hidden"
-                              >
-                                <image
-                                  href={sp.url}
-                                  x={-sp.spriteRect.x}
-                                  y={-sp.spriteRect.y}
-                                  width={sp.spriteRect.textureWidth}
-                                  height={sp.spriteRect.textureHeight}
-                                  preserveAspectRatio="none"
-                                />
-                              </svg>
-                            </svg>
-                          ) : (
-                            <img
-                              src={sp.url}
-                              alt={sp.name}
-                              loading="lazy"
-                              className="w-full h-full object-contain pointer-events-none"
-                            />
-                          )
-                        ) : (
-                          <span className="text-[8px] text-zinc-500">?</span>
-                        )}
-                      </div>
-                      <span className="w-full text-[9px] text-zinc-300 truncate mt-0.5 text-center">
-                        {(duplicateNameCounts.get(sp.name) ?? 0) > 1
-                          ? `${sp.name} (${sp.width}×${sp.height})`
-                          : sp.name}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              {filteredAtlasSprites.length > showLimit && (
-                <button
-                  type="button"
-                  onClick={() => setShowLimit((n) => n + 32)}
-                  className="w-full py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] text-zinc-300 cursor-pointer"
-                >
-                  {t('common.showMore', {
-                    count: filteredAtlasSprites.length - showLimit,
-                  })}
-                </button>
-              )}
-            </>
-          ) : (
-            <div className="text-[10px] text-zinc-500 py-2 text-center">
-              {t('components.image.noAtlasSpritesMatch', { query: atlasFilter })}
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="space-y-1">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] text-zinc-400">
-            {t('components.image.sourceImage')}
-          </span>
-          {spriteId && (
-            <button
-              type="button"
-              onClick={() => onEditNineSlice(spriteId)}
-              className="flex items-center gap-1 text-[10px] text-emerald-400 hover:text-emerald-300 cursor-pointer"
-            >
-              <Scissors className="w-3 h-3" /> {t('components.image.editNineSlice')}
-            </button>
-          )}
-        </div>
-        <select
-          value={spriteId ?? ''}
-          onChange={(e) => {
-            const sid = e.target.value || null;
-            onSelectSprite(sid, activeAtlas?.id ?? null);
-          }}
-          className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
-        >
-          <option value="">{t('components.image.noneSolidColor')}</option>
-          {dropdownSprites.map((sp) => (
-            <option key={sp.id} value={sp.id}>
-              {sp.name} ({sp.width}×{sp.height})
-            </option>
-          ))}
-        </select>
-      </div>
     </div>
   );
 };
@@ -552,69 +297,6 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
   const upd = (fieldPath: string, value: unknown) =>
     updateNodeComponent(nodeId, component.type, fieldPath, value);
 
-  const sprites = React.useMemo(
-    () => Object.values(project.assets.sprites),
-    [project.assets.sprites]
-  );
-  const fonts = React.useMemo(
-    () => Object.values(project.assets.fonts),
-    [project.assets.fonts]
-  );
-
-  // Only build bounded node-picker list for components that reference sibling/child nodes
-  const needsNodePicker =
-    component.type === 'Toggle' ||
-    component.type === 'ScrollRect' ||
-    component.type === 'TMP_Dropdown';
-
-  const nodeList = React.useMemo(() => {
-    if (!needsNodePicker) return [];
-    const all = Object.values(allNodes);
-    if (all.length <= 250) return all;
-
-    // Prioritize self, children, parent, siblings, and any currently assigned target IDs
-    const prioritized: UINode[] = [];
-    const seen = new Set<string>();
-    const addById = (id?: string | null) => {
-      if (!id || seen.has(id)) return;
-      const n = allNodes[id];
-      if (!n) return;
-      seen.add(id);
-      prioritized.push(n);
-    };
-
-    addById(nodeId);
-    const self = allNodes[nodeId];
-    if (self) {
-      addById(self.parentId);
-      for (const cid of self.childrenIds) addById(cid);
-      const parent = self.parentId ? allNodes[self.parentId] : undefined;
-      if (parent) {
-        for (const sid of parent.childrenIds) addById(sid);
-      }
-    }
-    if (component.type === 'Toggle') {
-      addById(component.graphicNodeId);
-      addById(component.toggleGroupNodeId);
-    } else if (component.type === 'ScrollRect') {
-      addById(component.contentNodeId);
-      addById(component.viewportNodeId);
-    } else if (component.type === 'TMP_Dropdown') {
-      addById(component.templateNodeId);
-      addById(component.captionTextNodeId);
-      addById(component.itemTextNodeId);
-    }
-
-    for (let i = 0; i < all.length && prioritized.length < 250; i++) {
-      const n = all[i];
-      if (!seen.has(n.id)) {
-        seen.add(n.id);
-        prioritized.push(n);
-      }
-    }
-    return prioritized;
-  }, [needsNodePicker, allNodes, nodeId, component]);
-
   // Find transition bound to this Button on the current screen
   const existingTransition =
     !editingPrefabId && activeScreenId && component.type === 'Button'
@@ -658,16 +340,13 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {/* IMAGE COMPONENT */}
       {component.type === 'Image' && (
         <div className="space-y-2">
-          <ImageSpritePicker
+          <SpritePickerField
+            testId="image-source-sprite-picker"
+            label={t('components.image.sourceImage')}
             spriteId={component.spriteId}
             spriteAtlasId={component.spriteAtlasId}
-            allSprites={sprites}
-            spritesById={project.assets.sprites}
-            atlases={Object.values(project.assets.spriteAtlases ?? {}).sort(
-              (a, b) => a.name.localeCompare(b.name)
-            )}
-            onSelectAtlas={(atlasId) => upd('spriteAtlasId', atlasId)}
-            onSelectSprite={(sid, atlasId) => {
+            onChangeAtlas={(atlasId) => upd('spriteAtlasId', atlasId)}
+            onChange={(sid, atlasId) => {
               upd('spriteId', sid);
               if (atlasId !== undefined) {
                 upd('spriteAtlasId', atlasId);
@@ -828,23 +507,13 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             onChange={(val) => upd('text', val)}
           />
 
-          <div className="space-y-1">
-            <span className="text-[11px] text-zinc-400">
-              {t('components.tmp.fontAsset')}
-            </span>
-            <select
-              value={component.fontId ?? ''}
-              onChange={(e) => upd('fontId', e.target.value || null)}
-              className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
-            >
-              <option value="">{t('components.tmp.defaultFont')}</option>
-              {fonts.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          <FontPickerField
+            testId="tmp-font-picker"
+            label={t('components.tmp.fontAsset')}
+            fontId={component.fontId}
+            previewSample={component.text}
+            onChange={(fid) => upd('fontId', fid)}
+          />
 
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-1">
@@ -1054,6 +723,46 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             </div>
           )}
 
+          {component.transition === 'SpriteSwap' && (
+            <div
+              className="space-y-1.5 pl-2 border-l border-zinc-700"
+              data-testid="button-sprite-swap-fields"
+            >
+              <SpritePickerField
+                variant="compact"
+                showAtlasControls={true}
+                label={t('components.button.highlighted')}
+                title={`${t('components.button.transition.SpriteSwap')} · ${t('components.button.highlighted')}`}
+                spriteId={component.spriteState?.highlightedSpriteId ?? null}
+                onChange={(sid) => upd('spriteState.highlightedSpriteId', sid)}
+              />
+              <SpritePickerField
+                variant="compact"
+                showAtlasControls={true}
+                label={t('components.button.pressed')}
+                title={`${t('components.button.transition.SpriteSwap')} · ${t('components.button.pressed')}`}
+                spriteId={component.spriteState?.pressedSpriteId ?? null}
+                onChange={(sid) => upd('spriteState.pressedSpriteId', sid)}
+              />
+              <SpritePickerField
+                variant="compact"
+                showAtlasControls={true}
+                label={t('components.button.selected')}
+                title={`${t('components.button.transition.SpriteSwap')} · ${t('components.button.selected')}`}
+                spriteId={component.spriteState?.selectedSpriteId ?? null}
+                onChange={(sid) => upd('spriteState.selectedSpriteId', sid)}
+              />
+              <SpritePickerField
+                variant="compact"
+                showAtlasControls={true}
+                label={t('components.button.disabled')}
+                title={`${t('components.button.transition.SpriteSwap')} · ${t('components.button.disabled')}`}
+                spriteId={component.spriteState?.disabledSpriteId ?? null}
+                onChange={(sid) => upd('spriteState.disabledSpriteId', sid)}
+              />
+            </div>
+          )}
+
           {/* Screen/Popup Navigation Transition */}
           {!editingPrefabId && activeScreenId && (
             <div className="p-2 rounded-lg bg-blue-950/35 border border-blue-500/30 space-y-2">
@@ -1114,38 +823,25 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               {existingTransition &&
                 (existingTransition.action === 'openScreen' ||
                   existingTransition.action === 'openPopup') && (
-                  <select
-                    value={existingTransition.targetScreenId ?? ''}
-                    onChange={(e) =>
+                  <ScreenPickerField
+                    testId="button-transition-target-picker"
+                    value={existingTransition.targetScreenId ?? null}
+                    kindFilter={
+                      existingTransition.action === 'openPopup'
+                        ? 'popup'
+                        : 'screen'
+                    }
+                    placeholder={t('components.button.selectDestination')}
+                    onChange={(targetId) =>
                       upsertButtonTransition(
                         activeScreenId,
                         nodeId,
                         existingTransition.action,
-                        e.target.value || null,
+                        targetId,
                         existingTransition.label
                       )
                     }
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
-                  >
-                    <option value="">
-                      {t('components.button.selectDestination')}
-                    </option>
-                    {Object.values(project.screens)
-                      .filter((s) =>
-                        existingTransition.action === 'openPopup'
-                          ? s.kind === 'popup'
-                          : s.kind === 'screen'
-                      )
-                      .map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} (
-                          {s.kind === 'screen'
-                            ? t('common.screen')
-                            : t('common.popup')}
-                          )
-                        </option>
-                      ))}
-                  </select>
+                  />
                 )}
             </div>
           )}
@@ -1177,42 +873,24 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               className="accent-blue-500"
             />
           </label>
-          <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">
-              {t('components.toggle.checkmarkGraphic')}
-            </span>
-            <select
-              value={component.graphicNodeId ?? ''}
-              onChange={(e) => upd('graphicNodeId', e.target.value || null)}
-              className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
-            >
-              <option value="">{t('common.none')}</option>
-              {nodeList.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">
-              {t('components.toggle.toggleGroup')}
-            </span>
-            <select
-              value={component.toggleGroupNodeId ?? ''}
-              onChange={(e) => upd('toggleGroupNodeId', e.target.value || null)}
-              className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
-            >
-              <option value="">{t('common.none')}</option>
-              {nodeList
-                .filter((n) => n.components.some((c) => c.type === 'ToggleGroup'))
-                .map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.name}
-                  </option>
-                ))}
-            </select>
-          </label>
+          <NodePickerField
+            testId="toggle-graphic-node-picker"
+            label={t('components.toggle.checkmarkGraphic')}
+            value={component.graphicNodeId}
+            currentNodeId={nodeId}
+            allNodes={allNodes}
+            preferredComponents={['Image', 'RawImage']}
+            onChange={(nid) => upd('graphicNodeId', nid)}
+          />
+          <NodePickerField
+            testId="toggle-group-node-picker"
+            label={t('components.toggle.toggleGroup')}
+            value={component.toggleGroupNodeId ?? null}
+            currentNodeId={nodeId}
+            allNodes={allNodes}
+            requiredComponent="ToggleGroup"
+            onChange={(nid) => upd('toggleGroupNodeId', nid)}
+          />
         </div>
       )}
 
@@ -1239,23 +917,13 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       {/* RAW IMAGE */}
       {component.type === 'RawImage' && (
         <div className="space-y-2">
-          <div className="space-y-1">
-            <span className="text-[11px] text-zinc-400">
-              {t('components.rawImage.texture')}
-            </span>
-            <select
-              value={component.textureId ?? ''}
-              onChange={(e) => upd('textureId', e.target.value || null)}
-              className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
-            >
-              <option value="">{t('components.image.noneSolidColor')}</option>
-              {sprites.map((sp) => (
-                <option key={sp.id} value={sp.id}>
-                  {sp.name} ({sp.width}×{sp.height})
-                </option>
-              ))}
-            </select>
-          </div>
+          <SpritePickerField
+            testId="rawimage-texture-picker"
+            label={t('components.rawImage.texture')}
+            title={t('picker.texture.title')}
+            spriteId={component.textureId}
+            onChange={(tid) => upd('textureId', tid)}
+          />
 
           <ColorRow
             label={t('common.color')}
@@ -1385,6 +1053,19 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                   <span className="text-[10px] font-mono text-zinc-500 w-4 text-right shrink-0">
                     {idx}
                   </span>
+                  <SpritePickerField
+                    variant="icon"
+                    title={t('components.dropdown.optionIconTooltip', {
+                      label: opt.text || `#${idx}`,
+                    })}
+                    spriteId={opt.imageId ?? null}
+                    onChange={(sid) => {
+                      const next = component.options.map((o, i) =>
+                        i === idx ? { ...o, imageId: sid } : o
+                      );
+                      upd('options', next);
+                    }}
+                  />
                   <input
                     type="text"
                     value={opt.text}
@@ -1432,57 +1113,30 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           </label>
 
           <div className="space-y-1.5 pt-1 border-t border-zinc-800/80">
-            <label className="block space-y-0.5">
-              <span className="text-[10px] text-zinc-400">
-                {t('components.dropdown.captionTextNode')}
-              </span>
-              <select
-                value={component.captionTextNodeId ?? ''}
-                onChange={(e) => upd('captionTextNodeId', e.target.value || null)}
-                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
-              >
-                <option value="">{t('common.none')}</option>
-                {nodeList.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block space-y-0.5">
-              <span className="text-[10px] text-zinc-400">
-                {t('components.dropdown.templateNode')}
-              </span>
-              <select
-                value={component.templateNodeId ?? ''}
-                onChange={(e) => upd('templateNodeId', e.target.value || null)}
-                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
-              >
-                <option value="">{t('common.none')}</option>
-                {nodeList.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block space-y-0.5">
-              <span className="text-[10px] text-zinc-400">
-                {t('components.dropdown.itemTextNode')}
-              </span>
-              <select
-                value={component.itemTextNodeId ?? ''}
-                onChange={(e) => upd('itemTextNodeId', e.target.value || null)}
-                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
-              >
-                <option value="">{t('common.none')}</option>
-                {nodeList.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <NodePickerField
+              label={t('components.dropdown.captionTextNode')}
+              value={component.captionTextNodeId}
+              currentNodeId={nodeId}
+              allNodes={allNodes}
+              preferredComponents={['TMP_Text']}
+              onChange={(nid) => upd('captionTextNodeId', nid)}
+            />
+            <NodePickerField
+              label={t('components.dropdown.templateNode')}
+              value={component.templateNodeId}
+              currentNodeId={nodeId}
+              allNodes={allNodes}
+              preferredComponents={['ScrollRect']}
+              onChange={(nid) => upd('templateNodeId', nid)}
+            />
+            <NodePickerField
+              label={t('components.dropdown.itemTextNode')}
+              value={component.itemTextNodeId}
+              currentNodeId={nodeId}
+              allNodes={allNodes}
+              preferredComponents={['TMP_Text']}
+              onChange={(nid) => upd('itemTextNodeId', nid)}
+            />
           </div>
         </div>
       )}
@@ -1760,40 +1414,23 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               </option>
             </select>
           </div>
-          <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">
-              {t('components.scroll.contentNode')}
-            </span>
-            <select
-              value={component.contentNodeId ?? ''}
-              onChange={(e) => upd('contentNodeId', e.target.value || null)}
-              className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
-            >
-              <option value="">{t('common.none')}</option>
-              {nodeList.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block space-y-1">
-            <span className="text-[11px] text-zinc-400">
-              {t('components.scroll.viewportNode')}
-            </span>
-            <select
-              value={component.viewportNodeId ?? ''}
-              onChange={(e) => upd('viewportNodeId', e.target.value || null)}
-              className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
-            >
-              <option value="">{t('common.none')}</option>
-              {nodeList.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <NodePickerField
+            testId="scrollrect-content-node-picker"
+            label={t('components.scroll.contentNode')}
+            value={component.contentNodeId}
+            currentNodeId={nodeId}
+            allNodes={allNodes}
+            onChange={(nid) => upd('contentNodeId', nid)}
+          />
+          <NodePickerField
+            testId="scrollrect-viewport-node-picker"
+            label={t('components.scroll.viewportNode')}
+            value={component.viewportNodeId}
+            currentNodeId={nodeId}
+            allNodes={allNodes}
+            preferredComponents={['RectMask2D', 'Mask']}
+            onChange={(nid) => upd('viewportNodeId', nid)}
+          />
         </div>
       )}
 

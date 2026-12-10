@@ -34,6 +34,7 @@ import {
   type DraftCommentPin,
 } from './CommentCanvasOverlay';
 import { CommentThreadPopover } from './CommentThreadPopover';
+import { ScreenPickerField } from '../inspector/pickers/ScreenPickerField';
 import {
   Activity,
   AlertTriangle,
@@ -1173,10 +1174,6 @@ export const ViewportStage: React.FC = () => {
     !activeScreen?.unityPrefabLink &&
     primarySelectedId === editableRootId;
 
-  const availableBackdropScreens = Object.values(project.screens).filter(
-    (s) => s.kind === 'screen'
-  );
-
   const screenAltOrder =
     activeScreen?.alternativeOrder ??
     Object.keys(activeScreen?.alternatives ?? {});
@@ -1681,22 +1678,20 @@ export const ViewportStage: React.FC = () => {
             <span className="text-amber-200/80">
               {t('viewport.previewOverScreen')}
             </span>
-            <select
-              value={activePopupOptions?.previewBackdropScreenId ?? ''}
-              onChange={(e) =>
+            <ScreenPickerField
+              testId="popup-backdrop-screen-picker"
+              compact
+              preferredSide="bottom"
+              kindFilter="screen"
+              value={activePopupOptions?.previewBackdropScreenId ?? null}
+              placeholder={t('viewport.checkerboardNone')}
+              noneLabel={t('viewport.checkerboardNone')}
+              onChange={(sid) =>
                 updatePopupOptions(activeScreen.id, {
-                  previewBackdropScreenId: e.target.value || null,
+                  previewBackdropScreenId: sid,
                 })
               }
-              className="bg-zinc-900 border border-amber-500/40 rounded px-2 py-0.5 text-xs text-zinc-100"
-            >
-              <option value="">{t('viewport.checkerboardNone')}</option>
-              {availableBackdropScreens.map((sc) => (
-                <option key={sc.id} value={sc.id}>
-                  {sc.name}
-                </option>
-              ))}
-            </select>
+            />
           </div>
         </div>
       )}

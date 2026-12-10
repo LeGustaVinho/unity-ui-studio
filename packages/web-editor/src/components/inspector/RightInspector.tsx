@@ -150,10 +150,14 @@ export const RightInspector: React.FC = () => {
   const unlinkScreenFromUnityPrefab = useStudioStore(
     (s) => s.unlinkScreenFromUnityPrefab
   );
+  const revertScreenFromUnityPrefab = useStudioStore(
+    (s) => s.revertScreenFromUnityPrefab
+  );
 
   const [addCompOpen, setAddCompOpen] = useState(false);
   const [compSearch, setCompSearch] = useState('');
   const [canvasPanelOpen, setCanvasPanelOpen] = useState(true);
+  const [revertingUnityPrefab, setRevertingUnityPrefab] = useState(false);
 
   const activeScreen = activeScreenId ? project.screens[activeScreenId] : null;
   const activeScreenView = getScreenVariantView(
@@ -482,6 +486,51 @@ export const RightInspector: React.FC = () => {
                   <AlertTriangle className="w-3 h-3" /> {t('inspector.switchToDirect')}
                 </button>
               )}
+              <button
+                type="button"
+                data-testid="revert-unity-prefab-btn"
+                disabled={revertingUnityPrefab}
+                onClick={() => {
+                  void (async () => {
+                    const activeAlt =
+                      activeAlternativeId &&
+                      activeScreen.alternatives?.[activeAlternativeId]
+                        ? activeScreen.alternatives[activeAlternativeId]
+                        : null;
+                    const targetLabel = activeAlt
+                      ? `${activeScreen.name} (${activeAlt.name})`
+                      : activeScreen.name;
+                    const ok = await openConfirmDialog({
+                      title: t('dialog.revertUnityPrefabTitle'),
+                      message: t('inspector.revertUnityPrefabConfirm', {
+                        screenName: targetLabel,
+                        asset:
+                          activeScreen.unityPrefabLink?.unityAssetPath ??
+                          activeScreen.unityPrefabLink?.sourcePrefabName ??
+                          '',
+                      }),
+                      confirmLabel: t('inspector.revertAllChanges'),
+                      tone: 'warning',
+                    });
+                    if (!ok) return;
+                    setRevertingUnityPrefab(true);
+                    try {
+                      await revertScreenFromUnityPrefab(
+                        activeScreen.id,
+                        activeAlternativeId
+                      );
+                    } finally {
+                      setRevertingUnityPrefab(false);
+                    }
+                  })();
+                }}
+                className="flex items-center gap-1 px-2 py-1 rounded bg-amber-600/30 hover:bg-amber-600/45 disabled:opacity-50 text-amber-100 text-[10px] font-medium cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />{' '}
+                {revertingUnityPrefab
+                  ? t('common.working')
+                  : t('inspector.revertAllChanges')}
+              </button>
               <button
                 type="button"
                 onClick={() => {

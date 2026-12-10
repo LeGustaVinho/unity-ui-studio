@@ -169,4 +169,100 @@ describe('Unity Prefab screen/popup import (Direct & Variant)', () => {
     sc = useStudioStore.getState().project.screens[screenId!];
     expect(sc.unityPrefabLink).toBeUndefined();
   });
+
+  it('reverts all changes on Direct and Variant linked screens back to the original Unity prefab with full Undo support', async () => {
+    const store = useStudioStore.getState();
+    const featId = store.project.featureOrder[0];
+    const prefabId = 'unity_prefab_aabbccdd11223344556677889900aabb';
+
+    const screenId = await store.importPrefabAsScreen(prefabId, {
+      featureId: featId,
+      kind: 'screen',
+      mode: 'direct',
+      name: 'ShopOfferDirect',
+    });
+    expect(screenId).toBeTruthy();
+
+    // Mutate nodes: rename, duplicate, delete original header, tweak RectTransform
+    useStudioStore.getState().updateNodeMeta('up_btn', { name: 'EditedButton' });
+    useStudioStore.getState().selectNodes(['up_btn']);
+    useStudioStore.getState().duplicateSelectedNode();
+    useStudioStore.getState().deleteNodes(['up_header']);
+
+    let sc = useStudioStore.getState().project.screens[screenId!];
+    expect(sc.nodes['up_header']).toBeUndefined();
+    expect(sc.nodes['up_btn'].name).toBe('EditedButton');
+    expect(Object.keys(sc.nodes).length).toBe(3); // root + edited btn + dup btn
+
+    // Revert all changes
+    const reverted = await useStudioStore
+      .getState()
+      .revertScreenFromUnityPrefab(screenId!);
+    expect(reverted).toBe(true);
+
+    sc = useStudioStore.getState().project.screens[screenId!];
+    expect(Object.keys(sc.nodes).sort()).toEqual(['up_btn', 'up_header', 'up_root']);
+    expect(sc.nodes['up_btn'].name).toBe('ActionButton');
+    expect(sc.nodes['up_header'].name).toBe('Title');
+    // Link metadata & mode remain intact
+    expect(sc.unityPrefabLink?.mode).toBe('direct');
+    expect(sc.unityPrefabLink?.unityPrefabGuid).toBe(
+      'aabbccdd11223344556677889900aabb'
+    );
+    expect(sc.name).toBe('ShopOfferDirect');
+
+    // Undo restores the edited state
+    useStudioStore.getState().undo();
+    sc = useStudioStore.getState().project.screens[screenId!];
+    expect(sc.nodes['up_header']).toBeUndefined();
+    expect(sc.nodes['up_btn'].name).toBe('EditedButton');
+  });
+
+  it('reverts only the active alternative when reverting from an alternative view, and handles missing source prefab gracefully', async () => {
+    const store = useStudioStore.getState();
+    const featId = store.project.featureOrder[0];
+    const prefabId = 'unity_prefab_aabbccdd11223344556677889900aabb';
+
+    const screenId = await store.importPrefabAsScreen(prefabId, {
+      featureId: featId,
+      kind: 'popup',
+      mode: 'variant',
+      name: 'ShopOfferVariant',
+    });
+    expect(screenId).toBeTruthy();
+
+    // Edit default view and create an alternative
+    useStudioStore.getState().updateNodeMeta('up_header', { name: 'DefaultEditedTitle' });
+    const altId = useStudioStore
+      .getState()
+      .addScreenAlternative(screenId!, 'Alt State', 'state', 'current');
+    expect(altId).toBeTruthy();
+
+    // Edit inside the alternative
+    useStudioStore.getState().updateNodeMeta('up_btn', { name: 'AltEditedBtn' });
+
+    // Revert only the alternative
+    const ok = await useStudioStore
+      .getState()
+      .revertScreenFromUnityPrefab(screenId!, altId);
+    expect(ok).toBe(true);
+
+    const sc = useStudioStore.getState().project.screens[screenId!];
+    // Alternative is reset back to original Unity prefab
+    expect(sc.alternatives?.[altId!]?.nodes['up_btn'].name).toBe('ActionButton');
+    expect(sc.alternatives?.[altId!]?.nodes['up_header'].name).toBe('Title');
+    // Default view preserved its own edit
+    expect(sc.nodes['up_header'].name).toBe('DefaultEditedTitle');
+    expect(sc.unityPrefabLink?.mode).toBe('variant');
+
+    // Missing source prefab returns false without crashing
+    useStudioStore.setState((s) => ({
+      project: { ...s.project, prefabs: {} },
+      unityCatalogPrefabs: [],
+    }));
+    const missingResult = await useStudioStore
+      .getState()
+      .revertScreenFromUnityPrefab(screenId!);
+    expect(missingResult).toBe(false);
+  });
 });

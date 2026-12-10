@@ -5,6 +5,8 @@ import {
   Box,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
   Download,
   Eye,
@@ -14,7 +16,6 @@ import {
   FolderPlus,
   FolderTree,
   GitBranch,
-  Image as ImageIcon,
   Layers,
   LayoutGrid,
   Link2,
@@ -43,7 +44,6 @@ import {
   PrefabAsset,
   SpriteAsset,
   SpriteAtlasAsset,
-  SpriteRect,
 } from '@unity-ui-studio/schema';
 import {
   getEditorVisibilityViewKey,
@@ -54,6 +54,7 @@ import { detectNodeSpecialFx } from '../../utils/specialFx';
 import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { bridgeApi, UnityPrefabSummary } from '../../services/bridgeApi';
 import { PrefabThumbnail } from '../canvas/PrefabThumbnail';
+import { SpriteThumbnail } from '../common/SpriteThumbnail';
 import { getCachedExpandedTree } from '../../utils/layoutCache';
 import {
   AssetFolderNode,
@@ -159,70 +160,6 @@ const LazyUnityPrefabThumbnail: React.FC<{
   );
 };
 
-const SpritePreviewImage: React.FC<{
-  url?: string;
-  alt: string;
-  spriteRect?: SpriteRect;
-}> = ({ url, alt, spriteRect }) => {
-  const { t } = useI18n();
-  const [failed, setFailed] = useState(false);
-
-  React.useEffect(() => {
-    setFailed(false);
-  }, [url]);
-
-  if (!url || failed) {
-    return (
-      <div className="flex flex-col items-center justify-center gap-1 text-zinc-500">
-        <ImageIcon className="w-5 h-5" />
-        {failed && (
-          <span className="text-[9px] text-amber-400">
-            {t('assets.sprites.resync')}
-          </span>
-        )}
-      </div>
-    );
-  }
-
-  if (spriteRect) {
-    return (
-      <svg
-        viewBox={`0 0 ${spriteRect.width} ${spriteRect.height}`}
-        preserveAspectRatio="xMidYMid meet"
-        className="w-full h-full pointer-events-none select-none"
-      >
-        <svg
-          x={0}
-          y={0}
-          width={spriteRect.width}
-          height={spriteRect.height}
-          overflow="hidden"
-        >
-          <image
-            href={url}
-            x={-spriteRect.x}
-            y={-spriteRect.y}
-            width={spriteRect.textureWidth}
-            height={spriteRect.textureHeight}
-            preserveAspectRatio="none"
-          />
-        </svg>
-      </svg>
-    );
-  }
-
-  return (
-    <img
-      src={url}
-      alt={alt}
-      loading="lazy"
-      decoding="async"
-      onError={() => setFailed(true)}
-      className="w-full h-full object-contain pointer-events-none select-none"
-    />
-  );
-};
-
 export const LeftSidebar: React.FC = () => {
   const { locale, t } = useI18n();
   const project = useStudioStore((s) => s.project);
@@ -290,6 +227,68 @@ export const LeftSidebar: React.FC = () => {
   const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
   const [hierarchySearch, setHierarchySearch] = useState('');
   const [collapsedFeatures, setCollapsedFeatures] = useState<Record<string, boolean>>({});
+  const [collapsedScreenAlts, setCollapsedScreenAlts] = useState<
+    Record<string, boolean>
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem('uistudio_collapsed_screen_alts');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const updateCollapsedScreenAlts = (
+    updater: (prev: Record<string, boolean>) => Record<string, boolean>
+  ) => {
+    setCollapsedScreenAlts((prev) => {
+      const next = updater(prev);
+      try {
+        window.localStorage.setItem(
+          'uistudio_collapsed_screen_alts',
+          JSON.stringify(next)
+        );
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const isScreenAltsCollapsed = (screenId: string) =>
+    collapsedScreenAlts[screenId] ?? true;
+
+  const toggleScreenAltsCollapsed = (screenId: string) => {
+    updateCollapsedScreenAlts((prev) => ({
+      ...prev,
+      [screenId]: !(prev[screenId] ?? true),
+    }));
+  };
+
+  const screensWithAlternatives = useMemo(
+    () =>
+      Object.values(project.screens)
+        .filter((sc) => Object.keys(sc.alternatives ?? {}).length > 0)
+        .map((sc) => sc.id),
+    [project.screens]
+  );
+
+  const allScreenAltsCollapsed =
+    screensWithAlternatives.length > 0 &&
+    screensWithAlternatives.every((sid) => collapsedScreenAlts[sid] ?? true);
+
+  const toggleAllScreenAltsCollapsed = () => {
+    const nextCollapsed = !allScreenAltsCollapsed;
+    updateCollapsedScreenAlts((prev) => {
+      const next = { ...prev };
+      for (const sid of screensWithAlternatives) {
+        next[sid] = nextCollapsed;
+      }
+      return next;
+    });
+  };
   const [assetSubTab, setAssetSubTab] = useState<
     'favorites' | 'prefabs' | 'sprites' | 'atlases' | 'fonts'
   >('prefabs');
@@ -450,6 +449,7 @@ export const LeftSidebar: React.FC = () => {
         name
       );
     addScreenAlternative(screenId, name, isState ? 'state' : 'visual', 'current');
+    updateCollapsedScreenAlts((prev) => ({ ...prev, [screenId]: false }));
   };
 
   const totalProjectOpenComments = useMemo(
@@ -1155,10 +1155,13 @@ export const LeftSidebar: React.FC = () => {
         className="group relative rounded-lg bg-zinc-900 border border-zinc-800 hover:border-blue-500/60 overflow-hidden cursor-grab flex flex-col"
       >
         <div className="h-20 w-full checkerboard-bg flex items-center justify-center p-2 overflow-hidden">
-          <SpritePreviewImage
+          <SpriteThumbnail
             url={sp.url}
             alt={sp.name}
             spriteRect={sp.spriteRect}
+            fallbackLabel={t('assets.sprites.resync')}
+            showFallbackText
+            iconClassName="w-5 h-5"
           />
         </div>
         {is9Slice && (
@@ -1294,43 +1297,19 @@ export const LeftSidebar: React.FC = () => {
             {!isExpanded && previewSprites.length > 0 && (
               <div className="flex items-center -space-x-1">
                 {previewSprites.map((sp) => (
-                  <div
-                    key={sp.id}
-                    className="w-5 h-5 rounded border border-zinc-700 bg-zinc-950 overflow-hidden flex items-center justify-center"
-                  >
-                    {sp.url &&
-                      (sp.spriteRect ? (
-                        <svg
-                          viewBox={`0 0 ${sp.spriteRect.width} ${sp.spriteRect.height}`}
-                          preserveAspectRatio="xMidYMid meet"
-                          className="w-full h-full pointer-events-none"
-                        >
-                          <svg
-                            x={0}
-                            y={0}
-                            width={sp.spriteRect.width}
-                            height={sp.spriteRect.height}
-                            overflow="hidden"
-                          >
-                            <image
-                              href={sp.url}
-                              x={-sp.spriteRect.x}
-                              y={-sp.spriteRect.y}
-                              width={sp.spriteRect.textureWidth}
-                              height={sp.spriteRect.textureHeight}
-                              preserveAspectRatio="none"
-                            />
-                          </svg>
-                        </svg>
-                      ) : (
-                        <img
-                          src={sp.url}
+                    <div
+                      key={sp.id}
+                      className="w-5 h-5 rounded border border-zinc-700 bg-zinc-950 overflow-hidden flex items-center justify-center"
+                    >
+                      {sp.url && (
+                        <SpriteThumbnail
+                          url={sp.url}
                           alt={sp.name}
-                          loading="lazy"
-                          className="w-full h-full object-contain"
+                          spriteRect={sp.spriteRect}
+                          iconClassName="w-3 h-3"
                         />
-                      ))}
-                  </div>
+                      )}
+                    </div>
                 ))}
               </div>
             )}
@@ -1400,7 +1379,14 @@ export const LeftSidebar: React.FC = () => {
     return (
       <div
         key={f.id}
-        className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-1"
+        draggable
+        onDragStart={(e) =>
+          e.dataTransfer.setData(
+            'application/x-uistudio-asset',
+            JSON.stringify({ kind: 'font', id: f.id })
+          )
+        }
+        className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 hover:border-purple-500/60 space-y-1 cursor-grab"
       >
         <div className="flex items-center justify-between gap-1.5">
           <span className="text-xs font-medium text-zinc-100 flex items-center gap-1.5 truncate">
@@ -1534,20 +1520,41 @@ export const LeftSidebar: React.FC = () => {
       {/* TAB 1: FEATURES -> SCREENS & POPUPS (+ ALTERNATIVES / STATES) */}
       {leftTab === 'features' && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div className="flex items-center justify-between px-3 py-2 border-b border-zinc-800/80 shrink-0">
-            <span className="text-[11px] font-semibold uppercase text-zinc-400">
+          <div className="flex items-center justify-between px-3 py-2 border-b border-zinc-800/80 shrink-0 gap-1.5">
+            <span className="text-[11px] font-semibold uppercase text-zinc-400 truncate">
               {t('sidebar.featuresAndScreens')}
             </span>
-            <button
-              type="button"
-              data-testid="add-feature-btn"
-              onClick={() => void handleCreateFeature()}
-              title={t('sidebar.addFeatureTooltip')}
-              className="flex items-center gap-1 px-2 py-0.5 rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 text-[11px] font-medium cursor-pointer"
-            >
-              <FolderPlus className="w-3 h-3" />
-              {t('common.feature')}
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              {screensWithAlternatives.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="toggle-all-screen-alts-btn"
+                  onClick={toggleAllScreenAltsCollapsed}
+                  title={
+                    allScreenAltsCollapsed
+                      ? t('sidebar.expandAllAlternativesTooltip')
+                      : t('sidebar.collapseAllAlternativesTooltip')
+                  }
+                  className="p-1 rounded bg-zinc-800/80 hover:bg-zinc-700 text-zinc-400 hover:text-zinc-100 cursor-pointer transition"
+                >
+                  {allScreenAltsCollapsed ? (
+                    <ChevronsUpDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronsDownUp className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="add-feature-btn"
+                onClick={() => void handleCreateFeature()}
+                title={t('sidebar.addFeatureTooltip')}
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 text-[11px] font-medium cursor-pointer"
+              >
+                <FolderPlus className="w-3 h-3" />
+                {t('common.feature')}
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3">
@@ -1670,13 +1677,19 @@ export const LeftSidebar: React.FC = () => {
                       const altList = altOrder
                         .map((aid) => sc.alternatives?.[aid])
                         .filter((a): a is NonNullable<typeof a> => Boolean(a));
+                      const isAltsCollapsed = isScreenAltsCollapsed(sc.id);
+                      const hasActiveAltInside =
+                        !editingPrefabId &&
+                        activeScreenId === sc.id &&
+                        Boolean(activeAlternativeId) &&
+                        altList.some((a) => a.id === activeAlternativeId);
                       const screenOpenComments = countOpenComments(sc);
 
                       return (
                         <div key={sc.id} className="space-y-0.5">
                           <div
                             onClick={() => selectScreen(sc.id, null)}
-                            className={`group flex items-center justify-between px-2 py-1.5 rounded text-xs cursor-pointer ${
+                            className={`group flex items-center justify-between gap-1 px-1.5 py-1.5 rounded text-xs cursor-pointer ${
                               isActiveDefault
                                 ? 'bg-blue-600/25 text-white border border-blue-500/40'
                                 : activeScreenId === sc.id && !editingPrefabId
@@ -1684,13 +1697,48 @@ export const LeftSidebar: React.FC = () => {
                                   : 'hover:bg-zinc-800 text-zinc-300'
                             }`}
                           >
-                            <div className="flex items-center gap-1.5 min-w-0">
+                            <div className="flex items-center gap-1 min-w-0">
+                              {altList.length > 0 && (
+                                <button
+                                  type="button"
+                                  data-testid={`toggle-screen-alts-${sc.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleScreenAltsCollapsed(sc.id);
+                                  }}
+                                  title={
+                                    isAltsCollapsed
+                                      ? t('sidebar.expandAlternativesTooltip', {
+                                          count: altList.length,
+                                        })
+                                      : t('sidebar.collapseAlternativesTooltip', {
+                                          count: altList.length,
+                                        })
+                                  }
+                                  className={`inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-semibold cursor-pointer shrink-0 transition ${
+                                    hasActiveAltInside && isAltsCollapsed
+                                      ? 'bg-purple-500/30 border border-purple-400/60 text-purple-200'
+                                      : isAltsCollapsed
+                                        ? 'bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300'
+                                        : 'bg-zinc-800/60 hover:bg-zinc-700 text-zinc-400 hover:text-zinc-100'
+                                  }`}
+                                >
+                                  {isAltsCollapsed ? (
+                                    <ChevronRight className="w-2.5 h-2.5" />
+                                  ) : (
+                                    <ChevronDown className="w-2.5 h-2.5" />
+                                  )}
+                                  <span>{altList.length}</span>
+                                </button>
+                              )}
                               {sc.kind === 'screen' ? (
                                 <Smartphone className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                               ) : (
                                 <SquareStack className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                               )}
-                              <span className="truncate">{sc.name}</span>
+                              <span className="truncate" title={sc.name}>
+                                {sc.name}
+                              </span>
                               {sc.unityPrefabLink?.mode === 'direct' && (
                                 <span
                                   title={t('sidebar.directPrefabTooltip', {
@@ -1789,8 +1837,11 @@ export const LeftSidebar: React.FC = () => {
                           </div>
 
                           {/* Nested Alternatives / States list */}
-                          {altList.length > 0 && (
-                            <div className="ml-4 pl-2 border-l border-zinc-800 space-y-0.5 py-0.5">
+                          {altList.length > 0 && !isAltsCollapsed && (
+                            <div
+                              data-testid={`screen-alts-list-${sc.id}`}
+                              className="ml-4 pl-2 border-l border-zinc-800 space-y-0.5 py-0.5"
+                            >
                               {altList.map((alt) => {
                                 const isAltActive =
                                   !editingPrefabId &&
