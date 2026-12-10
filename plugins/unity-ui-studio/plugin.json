@@ -1,7 +1,7 @@
 {
   "name": "unity-ui-studio",
   "displayName": "Unity UI Studio",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Design, inspect, audit, render, convert (HTML/CSS <-> uGUI), and sync/export Unity 6 uGUI interfaces via the Unity UI Studio CLI.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
