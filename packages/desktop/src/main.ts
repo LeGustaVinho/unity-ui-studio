@@ -209,12 +209,17 @@ function createMainWindow(url: string, onFirstLoad?: () => void): BrowserWindow 
     },
   });
 
+  // Lock Electron visual pinch-zoom so trackpad pinch controls the design canvas, not app UI chrome
+  void mainWindow.webContents.setVisualZoomLevelLimits(1, 1);
+
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
     mainWindow?.focus();
   });
 
   mainWindow.webContents.once('did-finish-load', () => {
+    void mainWindow?.webContents.setVisualZoomLevelLimits(1, 1);
+    mainWindow?.webContents.setZoomFactor(1);
     onFirstLoad?.();
     if (updateManager) {
       broadcastUpdateStatus(updateManager.getSnapshot());

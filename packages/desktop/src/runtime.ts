@@ -273,9 +273,59 @@ export async function startDesktopRuntime(
           { role: 'forceReload', label: t('menu.forceReload') },
           { role: 'toggleDevTools', label: t('menu.toggleDevTools') },
           { type: 'separator' },
-          { role: 'resetZoom', label: t('menu.resetZoom') },
-          { role: 'zoomIn', label: t('menu.zoomIn') },
-          { role: 'zoomOut', label: t('menu.zoomOut') },
+          {
+            label: t('menu.zoomIn'),
+            accelerator: 'CmdOrCtrl+=',
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              void win.webContents.executeJavaScript(
+                'window.__uistudioViewport?.zoomIn()'
+              );
+            },
+          },
+          {
+            label: t('menu.zoomOut'),
+            accelerator: 'CmdOrCtrl+-',
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              void win.webContents.executeJavaScript(
+                'window.__uistudioViewport?.zoomOut()'
+              );
+            },
+          },
+          {
+            label: t('menu.resetZoom'),
+            accelerator: 'CmdOrCtrl+0',
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              void win.webContents.executeJavaScript(
+                'window.__uistudioViewport?.zoomTo100()'
+              );
+            },
+          },
+          {
+            label: t('menu.zoomToFit'),
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              void win.webContents.executeJavaScript(
+                'window.__uistudioViewport?.fitToViewport()'
+              );
+            },
+          },
+          {
+            label: t('menu.zoomToSelection'),
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              void win.webContents.executeJavaScript(
+                'window.__uistudioViewport?.zoomToSelection()'
+              );
+            },
+          },
           { type: 'separator' },
           { role: 'togglefullscreen', label: t('menu.toggleFullscreen') },
           { type: 'separator' },

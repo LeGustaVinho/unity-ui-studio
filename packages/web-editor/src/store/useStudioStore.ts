@@ -65,6 +65,11 @@ import {
   UnitySyncCatalogSummary,
   UnitySyncJobSnapshot,
 } from '../services/bridgeApi';
+import {
+  clampViewportZoom,
+  NavigationInputMode,
+  normalizeNavigationInputMode,
+} from '../utils/viewportNavigation';
 
 /**
  * Applies a Unity catalog summary incrementally to a project draft:
@@ -377,6 +382,7 @@ export interface StudioState {
   commentAuthor: string;
   zoom: number;
   pan: Vec2;
+  navigationInputMode: NavigationInputMode;
   flowFilterFeatureId: string | null;
   /** Editor-only visually hidden nodes per view key (never mutates Unity SetActive / node.active or project JSON) */
   editorHiddenNodesByView: Record<string, Record<string, true>>;
@@ -438,6 +444,8 @@ export interface StudioState {
   setActiveTool: (tool: CanvasTool) => void;
   setZoom: (zoom: number) => void;
   setPan: (pan: Vec2) => void;
+  setViewport: (zoom: number, pan: Vec2) => void;
+  setNavigationInputMode: (mode: NavigationInputMode) => void;
   setShowAnchors: (show: boolean) => void;
   setShowGrid: (show: boolean) => void;
   setShowComments: (show: boolean) => void;
@@ -846,6 +854,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
     commentAuthor: readStoredString('uistudio_comment_author', ''),
     zoom: 0.36,
     pan: { x: 0, y: 0 },
+    navigationInputMode: normalizeNavigationInputMode(
+      readStoredString('uistudio_nav_input_mode', 'auto')
+    ),
     flowFilterFeatureId: null,
     editorHiddenNodesByView: {},
 
@@ -1599,8 +1610,18 @@ export const useStudioStore = create<StudioState>((set, get) => {
         }
         return { activeTool };
       }),
-    setZoom: (zoom) => set({ zoom: Math.min(4, Math.max(0.1, zoom)) }),
+    setZoom: (zoom) => set({ zoom: clampViewportZoom(zoom) }),
     setPan: (pan) => set({ pan }),
+    setViewport: (zoom, pan) => set({ zoom: clampViewportZoom(zoom), pan }),
+    setNavigationInputMode: (mode) => {
+      const normalized = normalizeNavigationInputMode(mode);
+      try {
+        window.localStorage.setItem('uistudio_nav_input_mode', normalized);
+      } catch {
+        // ignore storage errors
+      }
+      set({ navigationInputMode: normalized });
+    },
     setShowAnchors: (showAnchors) => set({ showAnchors }),
     setShowGrid: (showGrid) => set({ showGrid }),
     setShowComments: (showComments) => {

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo } from 'react';
 import {
   Background,
   Connection,
@@ -8,13 +8,57 @@ import {
   MiniMap,
   Node,
   NodeChange,
+  PanOnScrollMode,
   ReactFlow,
+  useReactFlow,
 } from '@xyflow/react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { ScreenFlowNode, ScreenFlowNodeData } from './ScreenFlowNode';
 import { LayoutGrid, Play, Plus, Smartphone, SquareStack } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import {
+  isMacPlatform,
+  type NavigationInputMode,
+  shouldUseTrackpadPanForFlow,
+} from '../../utils/viewportNavigation';
+
+const FlowViewportBridge: React.FC = () => {
+  const reactFlow = useReactFlow();
+
+  useEffect(() => {
+    const bridge = {
+      zoomIn: () => {
+        void reactFlow.zoomIn({ duration: 120 });
+      },
+      zoomOut: () => {
+        void reactFlow.zoomOut({ duration: 120 });
+      },
+      zoomTo100: () => {
+        void reactFlow.zoomTo(1, { duration: 120 });
+      },
+      fitToViewport: () => {
+        void reactFlow.fitView({ padding: 0.16, duration: 160 });
+      },
+      zoomToSelection: () => {
+        const selected = reactFlow.getNodes().filter((n) => n.selected);
+        if (selected.length > 0) {
+          void reactFlow.fitView({ nodes: selected, padding: 0.25, duration: 160 });
+        } else {
+          void reactFlow.fitView({ padding: 0.16, duration: 160 });
+        }
+      },
+    };
+    window.__uistudioViewport = bridge;
+    return () => {
+      if (window.__uistudioViewport === bridge) {
+        delete window.__uistudioViewport;
+      }
+    };
+  }, [reactFlow]);
+
+  return null;
+};
 
 const nodeTypes = {
   screenFlowNode: ScreenFlowNode,
@@ -23,7 +67,11 @@ const nodeTypes = {
 export const FlowMapView: React.FC = () => {
   const { t, locale } = useI18n();
   const project = useStudioStore((s) => s.project);
+  const navigationInputMode = useStudioStore((s) => s.navigationInputMode);
+  const setNavigationInputMode = useStudioStore((s) => s.setNavigationInputMode);
   const flowFilterFeatureId = useStudioStore((s) => s.flowFilterFeatureId);
+  const isMac = useMemo(() => isMacPlatform(), []);
+  const useTrackpadPan = shouldUseTrackpadPanForFlow(navigationInputMode, isMac);
   const setFlowFilterFeatureId = useStudioStore(
     (s) => s.setFlowFilterFeatureId
   );
@@ -212,6 +260,31 @@ export const FlowMapView: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
+          <div
+            title={t('viewport.inputMode.title')}
+            className="hidden sm:flex items-center bg-zinc-900 border border-zinc-800 rounded-md p-0.5 text-[11px]"
+          >
+            {(
+              [
+                { id: 'auto', label: t('viewport.inputMode.auto') },
+                { id: 'trackpad', label: t('viewport.inputMode.trackpad') },
+                { id: 'mouse', label: t('viewport.inputMode.mouse') },
+              ] as { id: NavigationInputMode; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setNavigationInputMode(opt.id)}
+                className={`px-2 py-0.5 rounded transition cursor-pointer ${
+                  navigationInputMode === opt.id
+                    ? 'bg-blue-600 text-white font-medium'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
           {targetFeatureId && (
             <>
               <button
@@ -274,7 +347,7 @@ export const FlowMapView: React.FC = () => {
       </div>
 
       {/* React Flow Canvas */}
-      <div className="flex-1">
+      <div className="flex-1" style={{ touchAction: 'none' }}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -299,8 +372,15 @@ export const FlowMapView: React.FC = () => {
           fitView
           minZoom={0.2}
           maxZoom={1.5}
+          panOnScroll={useTrackpadPan}
+          panOnScrollMode={PanOnScrollMode.Free}
+          panOnScrollSpeed={1}
+          zoomOnScroll={!useTrackpadPan}
+          zoomOnPinch
+          zoomActivationKeyCode={['Meta', 'Control']}
           proOptions={{ hideAttribution: true }}
         >
+          <FlowViewportBridge />
           <Background color="#2a2d38" gap={22} size={1.2} />
           <Controls />
           <MiniMap

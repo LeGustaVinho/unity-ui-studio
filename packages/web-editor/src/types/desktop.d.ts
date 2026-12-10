@@ -73,12 +73,21 @@ export interface UIStudioDesktopBridge {
   ) => () => void;
 }
 
+export interface UIStudioViewportBridge {
+  zoomIn: () => void;
+  zoomOut: () => void;
+  zoomTo100: () => void;
+  fitToViewport: () => void;
+  zoomToSelection: () => void;
+}
+
 declare global {
   interface Window {
     uistudioDesktop?: UIStudioDesktopBridge;
     __uistudioI18n?: {
       setLocale: (locale: SupportedLocale) => void;
     };
+    __uistudioViewport?: UIStudioViewportBridge;
   }
 }
 

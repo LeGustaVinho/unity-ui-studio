@@ -170,6 +170,7 @@ export const CommentThreadPopover: React.FC<CommentThreadPopoverProps> = ({
     return (
       <div
         data-testid="comment-draft-popover"
+        data-studio-wheel-ignore="true"
         onPointerDown={stopAll}
         onWheel={stopAll}
         onClick={stopAll}
@@ -349,6 +350,7 @@ export const CommentThreadPopover: React.FC<CommentThreadPopoverProps> = ({
   return (
     <div
       data-testid="comment-thread-popover"
+      data-studio-wheel-ignore="true"
       onPointerDown={stopAll}
       onWheel={stopAll}
       onClick={stopAll}

@@ -662,8 +662,21 @@ export const en = {
   'viewport.canvasMeta':
     'Canvas {width}×{height}u · Scale {scale}x ({presetW}×{presetH}px)',
   'viewport.rotateTooltip': 'Rotate (Shift for 15° snap)',
-  'viewport.fitTooltip': 'Fit Canvas to Viewport',
+  'viewport.fitTooltip': 'Fit Canvas to Viewport (Shift+1)',
   'viewport.fit': 'Fit',
+  'viewport.zoomMenuTooltip': 'Zoom & Navigation Options',
+  'viewport.zoomIn': 'Zoom In',
+  'viewport.zoomOut': 'Zoom Out',
+  'viewport.zoomToFit': 'Zoom to Fit',
+  'viewport.zoomToSelection': 'Zoom to Selection',
+  'viewport.inputMode.title': 'Navigation Input',
+  'viewport.inputMode.auto': 'Auto',
+  'viewport.inputMode.trackpad': 'Trackpad',
+  'viewport.inputMode.mouse': 'Mouse',
+  'viewport.inputMode.hintTrackpad': '2-finger pan · Pinch or Cmd/Ctrl+Scroll to zoom',
+  'viewport.inputMode.hintMouse': 'Scroll wheel zooms · Shift+Scroll or Space+Drag pans',
+  'viewport.inputMode.hintAutoMac': 'MacBook Trackpad active: 2-finger pan · Pinch or ⌘+Scroll zooms',
+  'viewport.inputMode.hintAutoDesktop': 'Auto: Touchpad pans + pinches · Mouse wheel zooms',
 
   // FlowMapView & ScreenFlowNode
   'flow.title': 'Macro Screen Flow',

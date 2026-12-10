@@ -476,6 +476,8 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   const handleWheel = (e: React.WheelEvent) => {
     if (!interactive || !playState || !scrollComp || scrollComp.type !== 'ScrollRect')
       return;
+    // Ignore trackpad pinch-to-zoom / modifier zoom gestures over ScrollRect
+    if (e.ctrlKey || e.metaKey) return;
     e.stopPropagation();
     const sens = scrollComp.scrollSensitivity || 1;
     const dx = scrollComp.horizontal ? -e.deltaX * sens : 0;

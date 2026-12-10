@@ -678,8 +678,21 @@ export const es: Record<TranslationKey, string> = {
   'viewport.canvasMeta':
     'Canvas {width}×{height}u · Escala {scale}x ({presetW}×{presetH}px)',
   'viewport.rotateTooltip': 'Rotar (Shift para ajuste de 15°)',
-  'viewport.fitTooltip': 'Ajustar Canvas a la Ventana',
+  'viewport.fitTooltip': 'Ajustar Canvas a la Ventana (Shift+1)',
   'viewport.fit': 'Ajustar',
+  'viewport.zoomMenuTooltip': 'Opciones de Zoom y Navegación',
+  'viewport.zoomIn': 'Acercar',
+  'viewport.zoomOut': 'Alejar',
+  'viewport.zoomToFit': 'Ajustar a la Pantalla',
+  'viewport.zoomToSelection': 'Zoom a la Selección',
+  'viewport.inputMode.title': 'Navegación',
+  'viewport.inputMode.auto': 'Auto',
+  'viewport.inputMode.trackpad': 'Trackpad',
+  'viewport.inputMode.mouse': 'Ratón',
+  'viewport.inputMode.hintTrackpad': '2 dedos: pan · Pellizco o Cmd/Ctrl+Scroll: zoom',
+  'viewport.inputMode.hintMouse': 'Rueda del ratón: zoom · Shift+Rueda o Espacio+Arrastrar: pan',
+  'viewport.inputMode.hintAutoMac': 'Trackpad MacBook activo: 2 dedos hace pan · Pellizco o ⌘+Scroll hace zoom',
+  'viewport.inputMode.hintAutoDesktop': 'Auto: Touchpad hace pan y pellizco · Rueda del ratón hace zoom',
 
   // FlowMapView & ScreenFlowNode
   'flow.title': 'Flujo Macro de Pantallas',

@@ -669,8 +669,21 @@ export const pt: Record<TranslationKey, string> = {
   'viewport.canvasMeta':
     'Canvas {width}×{height}u · Escala {scale}x ({presetW}×{presetH}px)',
   'viewport.rotateTooltip': 'Girar (Shift para snap de 15°)',
-  'viewport.fitTooltip': 'Ajustar Canvas à Janela',
+  'viewport.fitTooltip': 'Ajustar Canvas à Janela (Shift+1)',
   'viewport.fit': 'Ajustar',
+  'viewport.zoomMenuTooltip': 'Opções de Zoom e Navegação',
+  'viewport.zoomIn': 'Aumentar Zoom',
+  'viewport.zoomOut': 'Diminuir Zoom',
+  'viewport.zoomToFit': 'Ajustar à Tela',
+  'viewport.zoomToSelection': 'Zoom na Seleção',
+  'viewport.inputMode.title': 'Navegação',
+  'viewport.inputMode.auto': 'Auto',
+  'viewport.inputMode.trackpad': 'Trackpad',
+  'viewport.inputMode.mouse': 'Mouse',
+  'viewport.inputMode.hintTrackpad': '2 dedos: pan · Pinça ou Cmd/Ctrl+Scroll: zoom',
+  'viewport.inputMode.hintMouse': 'Roda do mouse: zoom · Shift+Roda ou Espaço+Arrastar: pan',
+  'viewport.inputMode.hintAutoMac': 'Trackpad MacBook ativo: 2 dedos faz pan · Pinça ou ⌘+Scroll dá zoom',
+  'viewport.inputMode.hintAutoDesktop': 'Auto: Touchpad faz pan e pinça · Roda do mouse dá zoom',
 
   // FlowMapView & ScreenFlowNode
   'flow.title': 'Fluxo Macro de Telas',

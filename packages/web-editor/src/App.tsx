@@ -49,6 +49,30 @@ export const App: React.FC = () => {
     return useUpdateStore.getState().initDesktopListener();
   }, []);
 
+  // Prevent accidental browser/Electron page-zoom when pinching outside the canvas stage
+  useEffect(() => {
+    const preventGlobalPinchZoom = (e: WheelEvent) => {
+      if (e.ctrlKey) {
+        e.preventDefault();
+      }
+    };
+    const preventSafariPageGesture = (e: Event) => {
+      e.preventDefault();
+    };
+    window.addEventListener('wheel', preventGlobalPinchZoom, { passive: false });
+    window.addEventListener('gesturestart', preventSafariPageGesture, {
+      passive: false,
+    });
+    window.addEventListener('gesturechange', preventSafariPageGesture, {
+      passive: false,
+    });
+    return () => {
+      window.removeEventListener('wheel', preventGlobalPinchZoom);
+      window.removeEventListener('gesturestart', preventSafariPageGesture);
+      window.removeEventListener('gesturechange', preventSafariPageGesture);
+    };
+  }, []);
+
   // Figma-familiar global keyboard shortcuts + Electron Edit menu bridge
   useEffect(() => {
     const win = window as unknown as {
@@ -89,7 +113,82 @@ export const App: React.FC = () => {
         state.showToast(t('toast.projectSaved'));
         return;
       }
-      if (inInput || state.mode !== 'design') return;
+
+      // Figma Desktop canvas zoom shortcuts (Cmd/Ctrl + '+', '-', '0')
+      if (
+        mod &&
+        (e.key === '=' ||
+          e.key === '+' ||
+          e.code === 'Equal' ||
+          e.code === 'NumpadAdd')
+      ) {
+        e.preventDefault();
+        if (!inInput) window.__uistudioViewport?.zoomIn();
+        return;
+      }
+      if (
+        mod &&
+        (e.key === '-' ||
+          e.key === '_' ||
+          e.code === 'Minus' ||
+          e.code === 'NumpadSubtract')
+      ) {
+        e.preventDefault();
+        if (!inInput) window.__uistudioViewport?.zoomOut();
+        return;
+      }
+      if (
+        mod &&
+        (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')
+      ) {
+        e.preventDefault();
+        if (!inInput) window.__uistudioViewport?.zoomTo100();
+        return;
+      }
+
+      if (inInput) return;
+
+      // Viewport zoom shortcuts available in both Design and Flow modes (Figma standard)
+      if (
+        !mod &&
+        !e.altKey &&
+        (state.mode === 'design' || state.mode === 'flow')
+      ) {
+        if (e.shiftKey && (e.code === 'Digit1' || e.key === '!')) {
+          e.preventDefault();
+          window.__uistudioViewport?.fitToViewport();
+          return;
+        }
+        if (e.shiftKey && (e.code === 'Digit2' || e.key === '@')) {
+          e.preventDefault();
+          window.__uistudioViewport?.zoomToSelection();
+          return;
+        }
+        if (e.shiftKey && (e.code === 'Digit0' || e.key === ')')) {
+          e.preventDefault();
+          window.__uistudioViewport?.zoomTo100();
+          return;
+        }
+        if (
+          e.key === '+' ||
+          (!e.shiftKey && e.key === '=') ||
+          e.code === 'NumpadAdd'
+        ) {
+          e.preventDefault();
+          window.__uistudioViewport?.zoomIn();
+          return;
+        }
+        if (
+          !e.shiftKey &&
+          (e.key === '-' || e.code === 'NumpadSubtract')
+        ) {
+          e.preventDefault();
+          window.__uistudioViewport?.zoomOut();
+          return;
+        }
+      }
+
+      if (state.mode !== 'design') return;
 
       if (e.key === 'Escape') {
         if (state.activeCommentId) {

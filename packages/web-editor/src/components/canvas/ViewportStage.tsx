@@ -9,7 +9,11 @@ import {
   getScreenVariantView,
   useStudioStore,
 } from '../../store/useStudioStore';
-import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
+import {
+  openConfirmDialog,
+  openPromptDialog,
+  useDialogStore,
+} from '../../store/useDialogStore';
 import { NodeRenderer } from './NodeRenderer';
 import { rgbaToCss } from '../../utils/color';
 import {
@@ -35,20 +39,42 @@ import {
   AlertTriangle,
   ArrowLeft,
   Box,
+  ChevronDown,
   Copy,
+  Crosshair,
   Eye,
   GitBranch,
+  Hand,
   Layers,
   Maximize2,
   MessageSquare,
+  MousePointer2,
   Palette,
   Pencil,
   Plus,
+  SlidersHorizontal,
   Star,
   Trash2,
 } from 'lucide-react';
 import { AlternativeKind, CommentCategory, ScreenComment } from '@unity-ui-studio/schema';
 import { useI18n } from '../../i18n';
+import {
+  classifyWheelGesture,
+  computeAnchoredZoom,
+  computeFitViewport,
+  computeStepZoom,
+  computeZoomFactorFromWheel,
+  computeZoomToSelection,
+  createWheelGestureTracker,
+  isMacPlatform,
+  type NavigationInputMode,
+} from '../../utils/viewportNavigation';
+
+interface SafariGestureEvent extends UIEvent {
+  scale: number;
+  clientX?: number;
+  clientY?: number;
+}
 
 interface SnapGuide {
   orientation: 'v' | 'h';
@@ -81,6 +107,7 @@ export const ViewportStage: React.FC = () => {
   const activeTool = useStudioStore((s) => s.activeTool);
   const zoom = useStudioStore((s) => s.zoom);
   const pan = useStudioStore((s) => s.pan);
+  const navigationInputMode = useStudioStore((s) => s.navigationInputMode);
   const showAnchors = useStudioStore((s) => s.showAnchors);
   const showGrid = useStudioStore((s) => s.showGrid);
   const showComments = useStudioStore((s) => s.showComments);
@@ -92,8 +119,9 @@ export const ViewportStage: React.FC = () => {
     (s) => s.editorHiddenNodesByView
   );
 
-  const setZoom = useStudioStore((s) => s.setZoom);
   const setPan = useStudioStore((s) => s.setPan);
+  const setViewport = useStudioStore((s) => s.setViewport);
+  const setNavigationInputMode = useStudioStore((s) => s.setNavigationInputMode);
   const selectNodes = useStudioStore((s) => s.selectNodes);
   const setActiveCommentId = useStudioStore((s) => s.setActiveCommentId);
   const setHoveredCommentId = useStudioStore((s) => s.setHoveredCommentId);
@@ -138,10 +166,14 @@ export const ViewportStage: React.FC = () => {
 
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasFrameRef = useRef<HTMLDivElement>(null);
+  const zoomHudRef = useRef<HTMLDivElement>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const fontLoadVersion = useFontLoadVersion();
+  const isMac = useMemo(() => isMacPlatform(), []);
 
   const [isPanning, setIsPanning] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
   const [dragOverCanvas, setDragOverCanvas] = useState(false);
   const [newAltOpen, setNewAltOpen] = useState(false);
@@ -200,27 +232,231 @@ export const ViewportStage: React.FC = () => {
     return () => obs.disconnect();
   }, []);
 
-  // Track Spacebar for Figma-style hand panning
+  // Close zoom popover when clicking outside or pressing Escape (before App.tsx exits active tool)
+  React.useEffect(() => {
+    if (!zoomMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (zoomHudRef.current && !zoomHudRef.current.contains(e.target as Node)) {
+        setZoomMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setZoomMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [zoomMenuOpen]);
+
+  // Track Spacebar for Figma-style hand panning (prevent focused button click & reset on window blur)
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      if (useDialogStore.getState().activeDialog) return;
+      const st = useStudioStore.getState();
       if (
-        e.code === 'Space' &&
-        !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement)
+        st.workspaceModalOpen ||
+        st.unitySyncModalOpen ||
+        st.exportModalOpen ||
+        st.importUnityPrefabModal.open ||
+        st.nineSliceSpriteId !== null
       ) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (!e.repeat) {
         setSpacePressed(true);
       }
     };
     const up = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpacePressed(false);
     };
+    const onBlur = () => setSpacePressed(false);
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', onBlur);
     };
   }, []);
+
+  // Native non-passive wheel & Safari gesture listeners for smooth MacBook trackpad pan + cursor-anchored pinch-to-zoom
+  React.useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    const tracker = createWheelGestureTracker();
+    let pendingPanX = 0;
+    let pendingPanY = 0;
+    let pendingZoomFactor = 1;
+    let pendingAnchor: { x: number; y: number } | null = null;
+    let rafId: number | null = null;
+
+    const flushPending = () => {
+      rafId = null;
+      const dx = pendingPanX;
+      const dy = pendingPanY;
+      const zFactor = pendingZoomFactor;
+      const anchor = pendingAnchor;
+      pendingPanX = 0;
+      pendingPanY = 0;
+      pendingZoomFactor = 1;
+      pendingAnchor = null;
+
+      const store = useStudioStore.getState();
+      const panned = {
+        x: store.pan.x - dx,
+        y: store.pan.y - dy,
+      };
+
+      if (zFactor !== 1) {
+        const rect = el.getBoundingClientRect();
+        const anchorX = anchor?.x ?? rect.left + rect.width / 2;
+        const anchorY = anchor?.y ?? rect.top + rect.height / 2;
+        const next = computeAnchoredZoom({
+          currentZoom: store.zoom,
+          currentPan: panned,
+          nextZoom: store.zoom * zFactor,
+          anchorClientX: anchorX,
+          anchorClientY: anchorY,
+          stageRect: rect,
+        });
+        store.setViewport(next.zoom, next.pan);
+      } else if (dx !== 0 || dy !== 0) {
+        store.setPan(panned);
+      }
+    };
+
+    const scheduleFlush = () => {
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushPending);
+      }
+    };
+
+    const isInsideIgnoredOverlay = (target: EventTarget | null) =>
+      target instanceof Element &&
+      Boolean(target.closest('[data-studio-wheel-ignore="true"]'));
+
+    const onWheel = (e: WheelEvent) => {
+      if (isInsideIgnoredOverlay(e.target)) {
+        // Never allow browser/Electron pinch-zoom even when cursor is over a floating popover
+        if (e.ctrlKey) e.preventDefault();
+        return;
+      }
+
+      e.preventDefault();
+      lastPointerRef.current = { x: e.clientX, y: e.clientY };
+
+      const mode = useStudioStore.getState().navigationInputMode;
+      const wheelDeltaY = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
+      const action = classifyWheelGesture(
+        {
+          deltaX: e.deltaX,
+          deltaY: e.deltaY,
+          deltaMode: e.deltaMode,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          shiftKey: e.shiftKey,
+          wheelDeltaY,
+          timestamp: e.timeStamp || performance.now(),
+        },
+        { mode, isMac },
+        tracker
+      );
+
+      if (action.kind === 'pan') {
+        pendingPanX += action.deltaX;
+        pendingPanY += action.deltaY;
+      } else {
+        pendingZoomFactor *= computeZoomFactorFromWheel(action);
+        pendingAnchor = { x: e.clientX, y: e.clientY };
+      }
+      scheduleFlush();
+    };
+
+    // Safari / WebKit trackpad pinch-to-zoom support
+    let safariGestureBaseZoom: number | null = null;
+    let safariGestureBasePan: { x: number; y: number } | null = null;
+
+    const onGestureStart = (rawEvent: Event) => {
+      const e = rawEvent as SafariGestureEvent;
+      e.preventDefault();
+      if (isInsideIgnoredOverlay(e.target)) {
+        safariGestureBaseZoom = null;
+        safariGestureBasePan = null;
+        return;
+      }
+      const store = useStudioStore.getState();
+      safariGestureBaseZoom = store.zoom;
+      safariGestureBasePan = { ...store.pan };
+    };
+
+    const onGestureChange = (rawEvent: Event) => {
+      const e = rawEvent as SafariGestureEvent;
+      e.preventDefault();
+      if (safariGestureBaseZoom === null || safariGestureBasePan === null) return;
+      if (!Number.isFinite(e.scale) || e.scale <= 0) return;
+
+      const rect = el.getBoundingClientRect();
+      const anchorX =
+        typeof e.clientX === 'number' && e.clientX !== 0
+          ? e.clientX
+          : lastPointerRef.current?.x ?? rect.left + rect.width / 2;
+      const anchorY =
+        typeof e.clientY === 'number' && e.clientY !== 0
+          ? e.clientY
+          : lastPointerRef.current?.y ?? rect.top + rect.height / 2;
+
+      const next = computeAnchoredZoom({
+        currentZoom: safariGestureBaseZoom,
+        currentPan: safariGestureBasePan,
+        nextZoom: safariGestureBaseZoom * e.scale,
+        anchorClientX: anchorX,
+        anchorClientY: anchorY,
+        stageRect: rect,
+      });
+      useStudioStore.getState().setViewport(next.zoom, next.pan);
+    };
+
+    const onGestureEnd = (rawEvent: Event) => {
+      rawEvent.preventDefault();
+      safariGestureBaseZoom = null;
+      safariGestureBasePan = null;
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('gesturestart', onGestureStart, { passive: false });
+    el.addEventListener('gesturechange', onGestureChange, { passive: false });
+    el.addEventListener('gestureend', onGestureEnd, { passive: false });
+
+    return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('gesturestart', onGestureStart);
+      el.removeEventListener('gesturechange', onGestureChange);
+      el.removeEventListener('gestureend', onGestureEnd);
+    };
+  }, [isMac]);
 
   const activePreset =
     project.devicePresets.find((p) => p.id === project.activeDevicePresetId) ??
@@ -394,22 +630,12 @@ export const ViewportStage: React.FC = () => {
     });
   };
 
-  const handleStageWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    if (e.ctrlKey || e.metaKey || !e.shiftKey) {
-      const factor = e.deltaY < 0 ? 1.1 : 0.91;
-      setZoom(zoom * factor);
-    } else {
-      setPan({ x: pan.x - e.deltaX, y: pan.y - e.deltaY });
-    }
-  };
-
   const startPan = (e: React.PointerEvent) => {
     e.preventDefault();
     setIsPanning(true);
     const startX = e.clientX;
     const startY = e.clientY;
-    const initPan = { ...pan };
+    const initPan = { ...useStudioStore.getState().pan };
     const onMove = (ev: PointerEvent) => {
       setPan({
         x: initPan.x + (ev.clientX - startX),
@@ -420,9 +646,11 @@ export const ViewportStage: React.FC = () => {
       setIsPanning(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const handleStagePointerDown = (e: React.PointerEvent) => {
@@ -456,6 +684,7 @@ export const ViewportStage: React.FC = () => {
   };
 
   const handleStagePointerMove = (e: React.PointerEvent) => {
+    lastPointerRef.current = { x: e.clientX, y: e.clientY };
     if (
       activeTool !== 'comment' ||
       editingPrefab ||
@@ -801,15 +1030,136 @@ export const ViewportStage: React.FC = () => {
     }
   };
 
-  const fitToViewport = () => {
+  const zoomToTargetAtCenter = useCallback(
+    (nextZoom: number) => {
+      const el = stageRef.current;
+      const store = useStudioStore.getState();
+      if (!el) {
+        store.setZoom(nextZoom);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const next = computeAnchoredZoom({
+        currentZoom: store.zoom,
+        currentPan: store.pan,
+        nextZoom,
+        anchorClientX: rect.left + rect.width / 2,
+        anchorClientY: rect.top + rect.height / 2,
+        stageRect: rect,
+      });
+      store.setViewport(next.zoom, next.pan);
+    },
+    []
+  );
+
+  const zoomIn = useCallback(() => {
+    const cur = useStudioStore.getState().zoom;
+    zoomToTargetAtCenter(computeStepZoom(cur, 'in'));
+  }, [zoomToTargetAtCenter]);
+
+  const zoomOut = useCallback(() => {
+    const cur = useStudioStore.getState().zoom;
+    zoomToTargetAtCenter(computeStepZoom(cur, 'out'));
+  }, [zoomToTargetAtCenter]);
+
+  const zoomTo100 = useCallback(() => {
+    zoomToTargetAtCenter(1);
+  }, [zoomToTargetAtCenter]);
+
+  const fitToViewport = useCallback(() => {
     const el = stageRef.current;
     if (!el) return;
-    const pad = 110;
-    const scaleX = (el.clientWidth - pad) / metrics.canvasWidth;
-    const scaleY = (el.clientHeight - pad) / metrics.canvasHeight;
-    setZoom(Math.min(scaleX, scaleY, 1));
-    setPan({ x: 0, y: 0 });
+    const next = computeFitViewport({
+      stageWidth: el.clientWidth,
+      stageHeight: el.clientHeight,
+      canvasWidth: metrics.canvasWidth,
+      canvasHeight: metrics.canvasHeight,
+    });
+    setViewport(next.zoom, next.pan);
+  }, [metrics.canvasWidth, metrics.canvasHeight, setViewport]);
+
+  const zoomToSelection = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let count = 0;
+
+    for (const nid of selectedNodeIds) {
+      const r = layout[nid];
+      if (!r) continue;
+      const b = r.canvasBounds;
+      const cssLeft = b.minX;
+      const cssRight = b.maxX;
+      const cssTop = metrics.canvasHeight - b.maxY;
+      const cssBottom = metrics.canvasHeight - b.minY;
+      if (cssLeft < minX) minX = cssLeft;
+      if (cssRight > maxX) maxX = cssRight;
+      if (cssTop < minY) minY = cssTop;
+      if (cssBottom > maxY) maxY = cssBottom;
+      count++;
+    }
+
+    if (count === 0) {
+      fitToViewport();
+      return;
+    }
+
+    const next = computeZoomToSelection({
+      stageWidth: el.clientWidth,
+      stageHeight: el.clientHeight,
+      canvasWidth: metrics.canvasWidth,
+      canvasHeight: metrics.canvasHeight,
+      selectionBoundsCss: {
+        minX,
+        minY,
+        width: Math.max(1, maxX - minX),
+        height: Math.max(1, maxY - minY),
+      },
+    });
+    setViewport(next.zoom, next.pan);
+  }, [
+    selectedNodeIds,
+    layout,
+    metrics.canvasWidth,
+    metrics.canvasHeight,
+    fitToViewport,
+    setViewport,
+  ]);
+
+  // Expose Figma-style viewport bridge for App.tsx shortcuts & Electron View menu
+  const viewportBridgeRef = useRef({
+    zoomIn,
+    zoomOut,
+    zoomTo100,
+    fitToViewport,
+    zoomToSelection,
+  });
+  viewportBridgeRef.current = {
+    zoomIn,
+    zoomOut,
+    zoomTo100,
+    fitToViewport,
+    zoomToSelection,
   };
+
+  React.useEffect(() => {
+    const bridge = {
+      zoomIn: () => viewportBridgeRef.current.zoomIn(),
+      zoomOut: () => viewportBridgeRef.current.zoomOut(),
+      zoomTo100: () => viewportBridgeRef.current.zoomTo100(),
+      fitToViewport: () => viewportBridgeRef.current.fitToViewport(),
+      zoomToSelection: () => viewportBridgeRef.current.zoomToSelection(),
+    };
+    window.__uistudioViewport = bridge;
+    return () => {
+      if (window.__uistudioViewport === bridge) {
+        delete window.__uistudioViewport;
+      }
+    };
+  }, []);
 
   const primarySelectedId = selectedNodeIds[0] ?? null;
   const primarySelectedRect = primarySelectedId
@@ -1354,7 +1704,6 @@ export const ViewportStage: React.FC = () => {
       {/* Infinite Pan/Zoom Stage */}
       <div
         ref={stageRef}
-        onWheel={handleStageWheel}
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
         onDragOver={(e) => {
@@ -1365,8 +1714,10 @@ export const ViewportStage: React.FC = () => {
         onDrop={handleDropOnCanvas}
         className={`relative flex-1 overflow-hidden ${showGrid ? 'studio-canvas-bg' : 'bg-[#121316]'}`}
         style={{
-          cursor:
-            isPanning || activeTool === 'hand' || spacePressed
+          touchAction: 'none',
+          cursor: isPanning
+            ? 'grabbing'
+            : activeTool === 'hand' || spacePressed
               ? 'grab'
               : activeTool === 'comment'
                 ? 'crosshair'
@@ -1828,32 +2179,191 @@ export const ViewportStage: React.FC = () => {
             />
           )}
 
-        {/* Bottom-right Zoom & Fit Controls */}
-        <div className="absolute bottom-3 right-3 flex items-center gap-1 bg-zinc-900/90 backdrop-blur border border-zinc-700/80 rounded-lg px-2 py-1 text-xs text-zinc-300 shadow-lg">
-          <button
-            onClick={() => setZoom(zoom * 0.85)}
-            className="px-1.5 py-0.5 hover:bg-zinc-700/70 rounded cursor-pointer"
-          >
-            −
-          </button>
-          <span className="w-11 text-center font-mono">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            onClick={() => setZoom(zoom * 1.18)}
-            className="px-1.5 py-0.5 hover:bg-zinc-700/70 rounded cursor-pointer"
-          >
-            +
-          </button>
-          <div className="w-px h-3.5 bg-zinc-700 mx-1" />
-          <button
-            onClick={fitToViewport}
-            title={t('viewport.fitTooltip')}
-            className="p-1 hover:bg-zinc-700/70 rounded cursor-pointer flex items-center gap-1"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-            <span>{t('viewport.fit')}</span>
-          </button>
+        {/* Bottom-right Zoom & Navigation Mode HUD */}
+        <div
+          ref={zoomHudRef}
+          data-studio-wheel-ignore="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-3 right-3 z-30 flex flex-col items-end gap-1.5"
+        >
+          {zoomMenuOpen && (
+            <div
+              data-testid="viewport-zoom-menu"
+              data-studio-wheel-ignore="true"
+              className="w-60 rounded-xl bg-[#1e2028]/95 backdrop-blur border border-zinc-700/90 shadow-2xl p-2 text-xs text-zinc-200 space-y-1.5"
+            >
+              <div className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => zoomIn()}
+                  className="w-full flex items-center justify-between px-2 py-1.5 rounded-md hover:bg-zinc-800 text-left cursor-pointer"
+                >
+                  <span>{t('viewport.zoomIn')}</span>
+                  <span className="text-[10px] font-mono text-zinc-400">
+                    {isMac ? '⌘+' : 'Ctrl++'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => zoomOut()}
+                  className="w-full flex items-center justify-between px-2 py-1.5 rounded-md hover:bg-zinc-800 text-left cursor-pointer"
+                >
+                  <span>{t('viewport.zoomOut')}</span>
+                  <span className="text-[10px] font-mono text-zinc-400">
+                    {isMac ? '⌘−' : 'Ctrl+−'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fitToViewport();
+                    setZoomMenuOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between px-2 py-1.5 rounded-md hover:bg-zinc-800 text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Maximize2 className="w-3 h-3 text-zinc-400" />
+                    {t('viewport.zoomToFit')}
+                  </span>
+                  <span className="text-[10px] font-mono text-zinc-400">⇧1</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedNodeIds.length === 0}
+                  onClick={() => {
+                    zoomToSelection();
+                    setZoomMenuOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between px-2 py-1.5 rounded-md hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Crosshair className="w-3 h-3 text-zinc-400" />
+                    {t('viewport.zoomToSelection')}
+                  </span>
+                  <span className="text-[10px] font-mono text-zinc-400">⇧2</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 pt-1 border-t border-zinc-800">
+                {[0.5, 1, 2].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      zoomToTargetAtCenter(preset);
+                      setZoomMenuOpen(false);
+                    }}
+                    className={`py-1 rounded-md text-[11px] font-mono transition cursor-pointer ${
+                      Math.abs(zoom - preset) < 0.01
+                        ? 'bg-blue-600/30 text-blue-200 border border-blue-500/50'
+                        : 'bg-zinc-900/90 hover:bg-zinc-800 text-zinc-300 border border-zinc-800'
+                    }`}
+                  >
+                    {Math.round(preset * 100)}%
+                  </button>
+                ))}
+              </div>
+
+              <div className="pt-1.5 border-t border-zinc-800 space-y-1.5">
+                <div className="flex items-center gap-1.5 px-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                  <SlidersHorizontal className="w-3 h-3" />
+                  <span>{t('viewport.inputMode.title')}</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 bg-zinc-900/90 p-0.5 rounded-lg border border-zinc-800">
+                  {(
+                    [
+                      { id: 'auto', label: t('viewport.inputMode.auto') },
+                      { id: 'trackpad', label: t('viewport.inputMode.trackpad') },
+                      { id: 'mouse', label: t('viewport.inputMode.mouse') },
+                    ] as { id: NavigationInputMode; label: string }[]
+                  ).map((opt) => {
+                    const active = navigationInputMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`nav-mode-${opt.id}`}
+                        onClick={() => setNavigationInputMode(opt.id)}
+                        className={`py-1 px-1.5 rounded-md text-[11px] font-medium transition cursor-pointer ${
+                          active
+                            ? 'bg-blue-600 text-white shadow-sm'
+                            : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/80'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="px-1 text-[10px] leading-snug text-zinc-400">
+                  {navigationInputMode === 'trackpad'
+                    ? t('viewport.inputMode.hintTrackpad')
+                    : navigationInputMode === 'mouse'
+                      ? t('viewport.inputMode.hintMouse')
+                      : isMac
+                        ? t('viewport.inputMode.hintAutoMac')
+                        : t('viewport.inputMode.hintAutoDesktop')}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1 bg-zinc-900/90 backdrop-blur border border-zinc-700/80 rounded-lg px-2 py-1 text-xs text-zinc-300 shadow-lg">
+            <button
+              type="button"
+              onClick={zoomOut}
+              title={t('viewport.zoomOut')}
+              className="px-1.5 py-0.5 hover:bg-zinc-700/70 rounded cursor-pointer"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              data-testid="viewport-zoom-menu-btn"
+              onClick={() => setZoomMenuOpen((v) => !v)}
+              title={t('viewport.zoomMenuTooltip')}
+              className="flex items-center justify-center gap-0.5 min-w-[54px] px-1.5 py-0.5 hover:bg-zinc-700/70 rounded font-mono cursor-pointer"
+            >
+              <span>{Math.round(zoom * 100)}%</span>
+              <ChevronDown className="w-3 h-3 text-zinc-400" />
+            </button>
+            <button
+              type="button"
+              onClick={zoomIn}
+              title={t('viewport.zoomIn')}
+              className="px-1.5 py-0.5 hover:bg-zinc-700/70 rounded cursor-pointer"
+            >
+              +
+            </button>
+            <div className="w-px h-3.5 bg-zinc-700 mx-0.5" />
+            <button
+              type="button"
+              onClick={fitToViewport}
+              title={t('viewport.fitTooltip')}
+              className="p-1 hover:bg-zinc-700/70 rounded cursor-pointer flex items-center gap-1"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>{t('viewport.fit')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomMenuOpen((v) => !v)}
+              title={t('viewport.inputMode.title')}
+              className={`p-1 rounded cursor-pointer transition ${
+                navigationInputMode === 'trackpad'
+                  ? 'text-blue-300 bg-blue-500/15 hover:bg-blue-500/25'
+                  : navigationInputMode === 'mouse'
+                    ? 'text-amber-300 bg-amber-500/15 hover:bg-amber-500/25'
+                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-700/70'
+              }`}
+            >
+              {navigationInputMode === 'mouse' ? (
+                <MousePointer2 className="w-3.5 h-3.5" />
+              ) : (
+                <Hand className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
         </div>
       </div>
     </div>
