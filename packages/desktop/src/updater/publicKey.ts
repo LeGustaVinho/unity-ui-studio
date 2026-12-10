@@ -6,7 +6,9 @@
  * - The public key is written here and committed to the repository.
  * - The private key MUST be stored ONLY as the GitHub Actions secret `UPDATE_SIGNING_PRIVATE_KEY`.
  */
-export const EMBEDDED_UPDATE_PUBLIC_KEY_PEM = `REPLACE_WITH_ED25519_PUBLIC_KEY_VIA_NPM_RUN_UPDATER_KEYGEN`;
+export const EMBEDDED_UPDATE_PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAwV5cpVTVCJaMNF8o0GrfSA4VxQtzkB7ybfw/0FqL2og=
+-----END PUBLIC KEY-----`;
 
 export function isUpdatePublicKeyConfigured(pem: string): boolean {
   return (
