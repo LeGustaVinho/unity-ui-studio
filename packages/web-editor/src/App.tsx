@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useStudioStore } from './store/useStudioStore';
 import {
   setLocale,
@@ -14,11 +14,13 @@ import { FlowMapView } from './features/flow/FlowMapView';
 import { PrototypePlayer } from './features/play/PrototypePlayer';
 import { NineSliceEditorModal } from './components/modals/NineSliceEditorModal';
 import { UnitySyncModal } from './components/modals/UnitySyncModal';
+import { AgentPluginModal } from './components/modals/AgentPluginModal';
 import { ExportModal } from './components/modals/ExportModal';
 import { ImportUnityPrefabModal } from './components/modals/ImportUnityPrefabModal';
 import { WorkspaceRootModal } from './components/modals/WorkspaceRootModal';
 import { StudioDialogModal } from './components/modals/StudioDialogModal';
 import { UpdateModal } from './components/modals/UpdateModal';
+import { WhatsNewModal } from './components/modals/WhatsNewModal';
 import { useDialogStore } from './store/useDialogStore';
 import { useUpdateStore } from './store/useUpdateStore';
 
@@ -30,14 +32,21 @@ export const App: React.FC = () => {
   const setRightPanelWidth = useStudioStore((s) => s.setRightPanelWidth);
   const toastMessage = useStudioStore((s) => s.toastMessage);
   const bootstrap = useStudioStore((s) => s.bootstrap);
+  const [whatsNewTrigger, setWhatsNewTrigger] = useState(0);
 
   useEffect(() => {
     syncInitialDocumentLocale();
     window.__uistudioI18n = {
       setLocale: (next) => setLocale(next),
     };
+    window.__uistudioModals = {
+      openAgentPlugins: () =>
+        useStudioStore.getState().setAgentPluginModalOpen(true),
+      openWhatsNew: () => setWhatsNewTrigger((n) => n + 1),
+    };
     return () => {
       delete window.__uistudioI18n;
+      delete window.__uistudioModals;
     };
   }, []);
 
@@ -272,10 +281,12 @@ export const App: React.FC = () => {
       <WorkspaceRootModal />
       <NineSliceEditorModal />
       <UnitySyncModal />
+      <AgentPluginModal />
       <ImportUnityPrefabModal />
       <ExportModal />
       <StudioDialogModal />
       <UpdateModal />
+      <WhatsNewModal manualTriggerCount={whatsNewTrigger} />
 
       {/* Toast Notification */}
       {toastMessage && (

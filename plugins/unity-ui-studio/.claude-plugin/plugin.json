@@ -1,0 +1,21 @@
+{
+  "name": "unity-ui-studio",
+  "version": "1.4.0",
+  "description": "Control 100% of Unity UI Studio from Claude Code: build Unity 6 uGUI screens/popups via JSON DSL or HTML/CSS round-trip, edit all 26 uGUI/TMP/SoftMask components, run multi-device layout audits, render annotated PNG previews, and sync/export safely to Unity 6.",
+  "author": {
+    "name": "LeGustaVinho",
+    "url": "https://github.com/LeGustaVinho"
+  },
+  "homepage": "https://github.com/LeGustaVinho/unity-ui-studio",
+  "repository": "https://github.com/LeGustaVinho/unity-ui-studio",
+  "keywords": [
+    "unity",
+    "ugui",
+    "ui",
+    "gamedev",
+    "tmp",
+    "prefab",
+    "figma",
+    "unity-ui-studio"
+  ]
+}

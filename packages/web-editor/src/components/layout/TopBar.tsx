@@ -28,6 +28,7 @@ import {
   ScrollText,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Square,
   SquareStack,
   TextCursorInput,
@@ -135,6 +136,7 @@ export const TopBar: React.FC = () => {
   const setActiveDevicePreset = useStudioStore((s) => s.setActiveDevicePreset);
   const updateCanvasConfig = useStudioStore((s) => s.updateCanvasConfig);
   const setUnitySyncModalOpen = useStudioStore((s) => s.setUnitySyncModalOpen);
+  const setAgentPluginModalOpen = useStudioStore((s) => s.setAgentPluginModalOpen);
   const setExportModalOpen = useStudioStore((s) => s.setExportModalOpen);
   const setWorkspaceModalOpen = useStudioStore((s) => s.setWorkspaceModalOpen);
   const createNewProject = useStudioStore((s) => s.createNewProject);
@@ -526,6 +528,17 @@ export const TopBar: React.FC = () => {
             }`}
           />
           <span>{t('topBar.advanced')}</span>
+        </button>
+
+        {/* AI Agents Plugin Installer Button */}
+        <button
+          data-testid="ai-agents-btn"
+          onClick={() => setAgentPluginModalOpen(true)}
+          title={t('topBar.aiAgentsTooltip')}
+          className="flex items-center gap-1 px-2 py-1.5 rounded-lg border bg-zinc-800/80 hover:bg-zinc-700 border-zinc-700 text-xs font-medium text-zinc-200 hover:text-white transition cursor-pointer whitespace-nowrap"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-purple-300" />
+          <span>{t('topBar.aiAgents')}</span>
         </button>
 
         {/* Unified Sync Unity Button */}

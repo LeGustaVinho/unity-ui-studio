@@ -111,6 +111,11 @@ export function collectStandardReleaseFiles(repoRoot: string): PackSourceFile[] 
   }
   files.push(...collectDirectoryFiles(unityPkg, 'unity-package'));
 
+  const agentPluginDir = path.join(repoRoot, 'plugins', 'unity-ui-studio');
+  if (fs.existsSync(path.join(agentPluginDir, 'plugin.json'))) {
+    files.push(...collectDirectoryFiles(agentPluginDir, 'agent-plugin'));
+  }
+
   files.sort((a, b) => a.manifestPath.localeCompare(b.manifestPath));
   return files;
 }

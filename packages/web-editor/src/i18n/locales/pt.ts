@@ -1214,4 +1214,60 @@ export const pt: Record<TranslationKey, string> = {
   'updater.modal.saveAndRestart': 'Salvar e Reiniciar Agora',
   'updater.modal.restarting': 'Reiniciando...',
   'updater.modal.downloadInstaller': 'Baixar Instalador',
+
+  'topBar.aiAgents': 'Agentes IA',
+  'topBar.aiAgentsTooltip':
+    'Detecta automaticamente Codex, Claude Code e Antigravity e instala o plugin/skills da CLI do Unity UI Studio',
+  'agentPlugin.modal.title': 'Plugins e Skills para Agentes IA',
+  'agentPlugin.modal.subtitle':
+    'Detecta automaticamente Codex, Claude Code e Antigravity na sua máquina e instala a suíte CLI-first do Unity UI Studio (sem MCP).',
+  'agentPlugin.modal.rescan': 'Reescanear',
+  'agentPlugin.modal.detectedSummary':
+    '{detected} de {total} agentes IA detectados automaticamente',
+  'agentPlugin.modal.noneDetected':
+    'Nenhum agente IA suportado foi detectado ainda — você pode pré-instalar selecionando qualquer agente abaixo.',
+  'agentPlugin.modal.cliReady': 'CLI pronto ({source})',
+  'agentPlugin.modal.cliMissing':
+    'Binário da CLI ainda não detectado — compile o projeto ou use o app Desktop para os agentes chamarem o uistudio.',
+  'agentPlugin.modal.badgeDetected': 'Detectado',
+  'agentPlugin.modal.badgeNotDetected': 'Não detectado',
+  'agentPlugin.modal.badgeInstalled': 'Instalado v{version}',
+  'agentPlugin.modal.badgeInstalledUnknown': 'Instalado',
+  'agentPlugin.modal.badgeUpdateAvailable': 'Atualizar v{version}',
+  'agentPlugin.modal.badgeNotInstalled': 'Não instalado',
+  'agentPlugin.modal.kindPlugin': 'Plugin Nativo',
+  'agentPlugin.modal.kindSkills': 'Suíte de Skills ({count})',
+  'agentPlugin.modal.installPath': 'Destino',
+  'agentPlugin.modal.detectedVia': 'Detectado via',
+  'agentPlugin.modal.installOne': 'Instalar',
+  'agentPlugin.modal.updateOne': 'Atualizar',
+  'agentPlugin.modal.reinstallOne': 'Reinstalar',
+  'agentPlugin.modal.uninstallOne': 'Remover',
+  'agentPlugin.modal.installSelected': 'Instalar nos Selecionados ({count})',
+  'agentPlugin.modal.installing': 'Instalando...',
+  'agentPlugin.modal.marketplaceSection':
+    'Opcional: Comandos de Marketplace no GitHub (Claude Code e Codex)',
+  'agentPlugin.modal.copy': 'Copiar',
+  'agentPlugin.modal.copied': 'Copiado!',
+  'agentPlugin.modal.bridgeOffline':
+    'Bridge Server offline. Abra o aplicativo Desktop ou inicie o bridge para detectar e instalar plugins automaticamente.',
+  'agentPlugin.modal.pluginSourceMissing':
+    'Os arquivos empacotados do plugin não foram encontrados neste ambiente.',
+  'agentPlugin.modal.toastInstalled':
+    'Plugin do Unity UI Studio instalado em {count} agente(s).',
+  'agentPlugin.modal.toastUninstalled':
+    'Plugin do Unity UI Studio removido de {name}.',
+  'agentPlugin.modal.close': 'Fechar',
+
+  'whatsNew.modal.title': 'Atualizado para a v{version}',
+  'whatsNew.modal.titleManual': 'Novidades da v{version}',
+  'whatsNew.modal.subtitleUpgraded':
+    'O Unity UI Studio foi atualizado da v{previous} para a v{current}.',
+  'whatsNew.modal.subtitleCurrent':
+    'Você está usando o Unity UI Studio v{current}.',
+  'whatsNew.modal.changelogTitle': 'O que há de novo',
+  'whatsNew.modal.noNotes':
+    'Nenhuma nota de lançamento local encontrada para este build. Abra a página da release no GitHub para ver o changelog completo.',
+  'whatsNew.modal.viewOnGithub': 'Ver no GitHub',
+  'whatsNew.modal.gotIt': 'Entendi',
 };

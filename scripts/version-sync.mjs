@@ -15,7 +15,12 @@ const PACKAGE_JSON_PATHS = [
   'packages/web-editor/package.json',
   'packages/desktop/package.json',
   'packages/unity-package/package.json',
+  'plugins/unity-ui-studio/plugin.json',
+  'plugins/unity-ui-studio/.claude-plugin/plugin.json',
+  'plugins/unity-ui-studio/.codex-plugin/plugin.json',
 ];
+
+const CLAUDE_MARKETPLACE_PATH = '.claude-plugin/marketplace.json';
 
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
@@ -35,6 +40,13 @@ if (checkOnly) {
     const abs = path.join(repoRoot, rel);
     const parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
     versions.set(rel, parsed.version);
+  }
+  const claudeMktAbs = path.join(repoRoot, CLAUDE_MARKETPLACE_PATH);
+  if (fs.existsSync(claudeMktAbs)) {
+    const mkt = JSON.parse(fs.readFileSync(claudeMktAbs, 'utf8'));
+    if (Array.isArray(mkt.plugins) && mkt.plugins[0]?.version) {
+      versions.set(`${CLAUDE_MARKETPLACE_PATH}#plugins[0]`, mkt.plugins[0].version);
+    }
   }
   const unique = new Set(versions.values());
   if (unique.size !== 1) {
@@ -66,7 +78,7 @@ if (checkOnly) {
   }
 
   console.log(
-    `[version-check] All ${PACKAGE_JSON_PATHS.length} package.json files aligned at v${currentVersion}${expectedTag ? ` (matches tag ${expectedTag})` : ''}.`
+    `[version-check] All ${versions.size} manifest files aligned at v${currentVersion}${expectedTag ? ` (matches tag ${expectedTag})` : ''}.`
   );
   process.exit(0);
 }
@@ -89,4 +101,22 @@ for (const rel of PACKAGE_JSON_PATHS) {
     'utf8'
   );
   console.log(`Updated ${rel} -> ${nextVersion}`);
+}
+
+const claudeMktAbs = path.join(repoRoot, CLAUDE_MARKETPLACE_PATH);
+if (fs.existsSync(claudeMktAbs)) {
+  const raw = fs.readFileSync(claudeMktAbs, 'utf8');
+  const parsed = JSON.parse(raw);
+  if (Array.isArray(parsed.plugins)) {
+    for (const p of parsed.plugins) {
+      if (p && typeof p === 'object') p.version = nextVersion;
+    }
+  }
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  fs.writeFileSync(
+    claudeMktAbs,
+    JSON.stringify(parsed, null, 2).replace(/\n/g, eol) + eol,
+    'utf8'
+  );
+  console.log(`Updated ${CLAUDE_MARKETPLACE_PATH} -> ${nextVersion}`);
 }

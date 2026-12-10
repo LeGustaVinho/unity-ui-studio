@@ -459,4 +459,117 @@ export const bridgeApi = {
       }
     );
   },
+
+  async getAgentPluginStatus(params?: {
+    mode?: 'auto' | 'plugin' | 'skills';
+    scope?: 'user' | 'project';
+  }): Promise<AgentPluginStatusReport> {
+    const qs = new URLSearchParams();
+    if (params?.mode) qs.set('mode', params.mode);
+    if (params?.scope) qs.set('scope', params.scope);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return await fetchJson<AgentPluginStatusReport>(
+      `/api/agent-plugins/status${suffix}`
+    );
+  },
+
+  async installAgentPlugins(params?: {
+    targets?: AgentTargetId[] | 'auto' | 'all';
+    mode?: 'auto' | 'plugin' | 'skills';
+    scope?: 'user' | 'project';
+  }): Promise<AgentInstallBatchResponse> {
+    return await fetchJson<AgentInstallBatchResponse>(
+      '/api/agent-plugins/install',
+      {
+        method: 'POST',
+        body: JSON.stringify(params ?? { targets: 'auto' }),
+      }
+    );
+  },
+
+  async uninstallAgentPlugins(params: {
+    targets: AgentTargetId[] | 'all';
+    mode?: 'auto' | 'plugin' | 'skills';
+    scope?: 'user' | 'project';
+  }): Promise<AgentInstallBatchResponse> {
+    return await fetchJson<AgentInstallBatchResponse>(
+      '/api/agent-plugins/uninstall',
+      {
+        method: 'POST',
+        body: JSON.stringify(params),
+      }
+    );
+  },
+
+  async getWhatsNew(force = false): Promise<{ notice: WhatsNewNotice | null }> {
+    const suffix = force ? '?force=1' : '';
+    return await fetchJson<{ notice: WhatsNewNotice | null }>(
+      `/api/app/whats-new${suffix}`
+    );
+  },
+
+  async dismissWhatsNew(): Promise<{ ok: boolean }> {
+    return await fetchJson<{ ok: boolean }>('/api/app/whats-new/dismiss', {
+      method: 'POST',
+    });
+  },
 };
+
+export interface WhatsNewNotice {
+  previousVersion: string | null;
+  currentVersion: string;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+}
+
+export type AgentTargetId = 'antigravity' | 'claude' | 'codex';
+
+export interface AgentInstallStatus {
+  id: AgentTargetId;
+  displayName: string;
+  detected: boolean;
+  detectionReasons: string[];
+  installKind: 'plugin' | 'skills';
+  installed: boolean;
+  installedVersion: string | null;
+  updateAvailable: boolean;
+  installPath: string;
+  installedSkills: string[];
+  marketplaceCommand?: string;
+}
+
+export interface AgentPluginStatusReport {
+  pluginName: string;
+  pluginVersion: string | null;
+  pluginSourceAvailable: boolean;
+  pluginSourceDir: string | null;
+  availableSkills: string[];
+  cliAvailable: boolean;
+  cliCommand: string | null;
+  cliSource: 'env' | 'desktop-bundled' | 'path' | 'repo-dist' | null;
+  scope: 'user' | 'project';
+  mode: 'auto' | 'plugin' | 'skills';
+  detectedCount: number;
+  agents: AgentInstallStatus[];
+}
+
+export interface AgentInstallActionResult {
+  agent: AgentTargetId;
+  displayName: string;
+  action: 'installed' | 'updated' | 'uninstalled' | 'skipped' | 'not-installed';
+  installKind: 'plugin' | 'skills';
+  installPath: string;
+  skills: string[];
+  version: string | null;
+  dryRun: boolean;
+  marketplaceCommand?: string;
+  note?: string;
+}
+
+export interface AgentInstallBatchResponse {
+  ok: boolean;
+  pluginVersion: string | null;
+  cliHintWritten: string | null;
+  results: AgentInstallActionResult[];
+  status: AgentPluginStatusReport;
+}

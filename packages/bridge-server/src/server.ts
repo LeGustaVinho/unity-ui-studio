@@ -39,15 +39,27 @@ import {
   getSavedWorkspaceUnityLink,
   loadWorkspaceConfig,
   resolveInitialProjectsRoot,
+  saveLastSeenAppVersion,
   saveWorkspaceConfig,
   saveWorkspaceUnityLink,
 } from './workspaceConfig.js';
+import { compareSemver } from './unityPackageInstaller.js';
+import {
+  ALL_AGENT_TARGETS,
+  getAgentPluginStatus,
+  installAgentPlugins,
+  uninstallAgentPlugins,
+  type AgentInstallMode,
+  type AgentInstallScope,
+  type AgentTargetId,
+} from './agentPluginInstaller.js';
 
 export {
   getDefaultWorkspaceConfigPath,
   getSavedWorkspaceUnityLink,
   loadWorkspaceConfig,
   resolveInitialProjectsRoot,
+  saveLastSeenAppVersion,
   saveWorkspaceConfig,
   saveWorkspaceLocale,
   saveWorkspaceUnityLink,
@@ -68,6 +80,39 @@ export {
   getStableUnityPackageCacheDir,
   stageBundledUnityPackage,
 } from './unityPackageInstaller.js';
+export {
+  AGENT_PLUGIN_NAME,
+  ALL_AGENT_TARGETS,
+  getAgentPluginStatus,
+  installAgentPlugins,
+  resolveAgentPluginSourceDir,
+  resolveCliBinaryInfo,
+  syncInstalledAgentPluginsIfPresent,
+  uninstallAgentPlugins,
+  type AgentInstallActionResult,
+  type AgentInstallBatchResult,
+  type AgentInstallMode,
+  type AgentInstallScope,
+  type AgentInstallStatus,
+  type AgentPluginEnvOptions,
+  type AgentPluginStatusReport,
+  type AgentTargetId,
+} from './agentPluginInstaller.js';
+
+export interface AppReleaseRuntimeInfo {
+  currentVersion: string;
+  bundledVersion?: string;
+  isStagedUpdate?: boolean;
+  releaseNotes?: string | null;
+  releaseUrl?: string | null;
+}
+
+export interface WhatsNewNotice {
+  previousVersion: string | null;
+  currentVersion: string;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+}
 
 export interface BridgeServerOptions {
   port: number;
@@ -84,6 +129,14 @@ export interface BridgeServerOptions {
   webDistDir?: string;
   /** Path to bundled packages/unity-package directory (dev repo or Electron extraResources). */
   bundledUnityPackageDir?: string;
+  /** Path to bundled plugins/unity-ui-studio directory (dev repo or Electron extraResources). */
+  bundledAgentPluginDir?: string;
+  /** Optional explicit CLI launcher executable path (e.g. packaged Desktop uistudio.cmd / uistudio). */
+  cliLauncherPath?: string;
+  /** Optional home directory override for agent plugin detection/installation (primarily for tests). */
+  agentHomeDir?: string;
+  /** Optional runtime release metadata used for post-update "What's New" changelog notification. */
+  appReleaseInfo?: AppReleaseRuntimeInfo;
   /** Optional custom Unity CLI client (primarily for automated tests). */
   unityCliClient?: UnityCliClient;
   /** Optional override for local Unity package staging cache dir (primarily for tests). */
@@ -1154,6 +1207,223 @@ export function createBridgeServer(options: BridgeServerOptions) {
       );
       broadcast('unity:export-ready', result);
       res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  // Post-Update "What's New" Changelog Endpoints
+  let cachedRemoteNotes: { version: string; notes: string | null } | null = null;
+  async function resolveReleaseNotesForCurrent(): Promise<string | null> {
+    const info = options.appReleaseInfo;
+    if (!info) return null;
+    if (info.releaseNotes && info.releaseNotes.trim()) {
+      return info.releaseNotes.trim();
+    }
+    if (cachedRemoteNotes && cachedRemoteNotes.version === info.currentVersion) {
+      return cachedRemoteNotes.notes;
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      try {
+        const ghRes = await fetch(
+          `https://api.github.com/repos/LeGustaVinho/unity-ui-studio/releases/tags/v${encodeURIComponent(info.currentVersion)}`,
+          {
+            headers: {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': `Unity-UI-Studio/${info.currentVersion}`,
+            },
+            signal: controller.signal,
+          }
+        );
+        if (ghRes.ok) {
+          const payload = (await ghRes.json()) as { body?: string };
+          const body =
+            typeof payload?.body === 'string' && payload.body.trim().length > 0
+              ? payload.body.trim()
+              : null;
+          cachedRemoteNotes = { version: info.currentVersion, notes: body };
+          return body;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Offline or rate-limited: fall back gracefully without blocking UI
+    }
+    cachedRemoteNotes = { version: info.currentVersion, notes: null };
+    return null;
+  }
+
+  app.get('/api/app/whats-new', async (req, res) => {
+    try {
+      const info = options.appReleaseInfo;
+      if (!info?.currentVersion) {
+        res.json({ notice: null });
+        return;
+      }
+
+      const force = req.query?.force === '1' || req.query?.force === 'true';
+      const cfg = loadWorkspaceConfig(configFilePath);
+      const lastSeen = cfg.lastSeenAppVersion ?? null;
+      const isStagedUpdate = Boolean(
+        info.isStagedUpdate ??
+          (info.bundledVersion &&
+            compareSemver(info.currentVersion, info.bundledVersion) > 0)
+      );
+
+      let shouldShow = force;
+      let previousVersion: string | null = lastSeen;
+
+      if (!force) {
+        if (lastSeen) {
+          if (compareSemver(info.currentVersion, lastSeen) > 0) {
+            shouldShow = true;
+            previousVersion = lastSeen;
+          }
+        } else if (isStagedUpdate) {
+          // Upgraded via incremental auto-updater from an older version (< lastSeenAppVersion tracking)
+          shouldShow = true;
+          previousVersion = info.bundledVersion ?? null;
+        } else {
+          // Fresh install: baseline lastSeenAppVersion silently so the next upgrade triggers What's New
+          await saveLastSeenAppVersion(info.currentVersion, configFilePath);
+        }
+      }
+
+      if (!shouldShow) {
+        res.json({ notice: null });
+        return;
+      }
+
+      const releaseNotes = await resolveReleaseNotesForCurrent();
+      const notice: WhatsNewNotice = {
+        previousVersion:
+          previousVersion && previousVersion !== info.currentVersion
+            ? previousVersion
+            : null,
+        currentVersion: info.currentVersion,
+        releaseNotes,
+        releaseUrl:
+          info.releaseUrl ??
+          `https://github.com/LeGustaVinho/unity-ui-studio/releases/tag/v${info.currentVersion}`,
+      };
+      res.json({ notice });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/app/whats-new/dismiss', async (_req, res) => {
+    try {
+      const version = options.appReleaseInfo?.currentVersion;
+      if (version) {
+        await saveLastSeenAppVersion(version, configFilePath);
+      }
+      res.json({ ok: true, lastSeenAppVersion: version ?? null });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  // AI Agent Plugin Auto-Detection & Installation Endpoints (Codex, Claude Code, Antigravity)
+  app.get('/api/agent-plugins/status', (req, res) => {
+    try {
+      const modeParam = String(req.query?.mode ?? 'auto');
+      const mode: AgentInstallMode =
+        modeParam === 'plugin' || modeParam === 'skills' ? modeParam : 'auto';
+      const scopeParam = String(req.query?.scope ?? 'user');
+      const scope: AgentInstallScope =
+        scopeParam === 'project' ? 'project' : 'user';
+      const report = getAgentPluginStatus({
+        homeDir: options.agentHomeDir,
+        pluginSourceDir: options.bundledAgentPluginDir,
+        cliLauncherPath: options.cliLauncherPath,
+        mode,
+        scope,
+      });
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/agent-plugins/install', async (req, res) => {
+    try {
+      const rawTargets = req.body?.targets;
+      let targets: AgentTargetId[] | 'auto' | 'all' = 'auto';
+      if (rawTargets === 'all' || rawTargets === 'auto') {
+        targets = rawTargets;
+      } else if (Array.isArray(rawTargets)) {
+        targets = rawTargets.filter((t): t is AgentTargetId =>
+          ALL_AGENT_TARGETS.includes(t as AgentTargetId)
+        );
+      }
+      const mode: AgentInstallMode =
+        req.body?.mode === 'plugin' || req.body?.mode === 'skills'
+          ? req.body.mode
+          : 'auto';
+      const scope: AgentInstallScope =
+        req.body?.scope === 'project' ? 'project' : 'user';
+
+      const result = await installAgentPlugins({
+        homeDir: options.agentHomeDir,
+        pluginSourceDir: options.bundledAgentPluginDir,
+        cliLauncherPath: options.cliLauncherPath,
+        targets,
+        mode,
+        scope,
+        dryRun: Boolean(req.body?.dryRun),
+      });
+      const status = getAgentPluginStatus({
+        homeDir: options.agentHomeDir,
+        pluginSourceDir: options.bundledAgentPluginDir,
+        cliLauncherPath: options.cliLauncherPath,
+        mode,
+        scope,
+      });
+      res.json({ ...result, status });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/agent-plugins/uninstall', async (req, res) => {
+    try {
+      const rawTargets = req.body?.targets;
+      let targets: AgentTargetId[] | 'all' = 'all';
+      if (rawTargets === 'all') {
+        targets = 'all';
+      } else if (Array.isArray(rawTargets)) {
+        targets = rawTargets.filter((t): t is AgentTargetId =>
+          ALL_AGENT_TARGETS.includes(t as AgentTargetId)
+        );
+      }
+      const mode: AgentInstallMode =
+        req.body?.mode === 'plugin' || req.body?.mode === 'skills'
+          ? req.body.mode
+          : 'auto';
+      const scope: AgentInstallScope =
+        req.body?.scope === 'project' ? 'project' : 'user';
+
+      const result = await uninstallAgentPlugins({
+        homeDir: options.agentHomeDir,
+        pluginSourceDir: options.bundledAgentPluginDir,
+        cliLauncherPath: options.cliLauncherPath,
+        targets,
+        mode,
+        scope,
+        dryRun: Boolean(req.body?.dryRun),
+      });
+      const status = getAgentPluginStatus({
+        homeDir: options.agentHomeDir,
+        pluginSourceDir: options.bundledAgentPluginDir,
+        cliLauncherPath: options.cliLauncherPath,
+        mode,
+        scope,
+      });
+      res.json({ ...result, status });
     } catch (err) {
       res.status(500).json({ error: String(err) });
     }

@@ -401,6 +401,7 @@ export interface StudioState {
   unityPrefabContentHashes: Record<string, string>;
   activeUnitySyncJob: UnitySyncJobSnapshot | null;
   unitySyncModalOpen: boolean;
+  agentPluginModalOpen: boolean;
   exportModalOpen: boolean;
   exportPreselectedFeatureIds: string[] | null;
   importUnityPrefabModal: {
@@ -465,6 +466,7 @@ export interface StudioState {
   openPrefabForEditing: (prefabId: string) => void;
   exitPrefabEditing: () => void;
   setUnitySyncModalOpen: (open: boolean) => void;
+  setAgentPluginModalOpen: (open: boolean) => void;
   setActiveUnitySyncJob: (job: UnitySyncJobSnapshot | null) => void;
   setUnityScanFolders: (projectPath: string, scanFolders: string[]) => void;
   setExportModalOpen: (open: boolean) => void;
@@ -873,6 +875,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     unityPrefabContentHashes: {},
     activeUnitySyncJob: null,
     unitySyncModalOpen: false,
+    agentPluginModalOpen: false,
     exportModalOpen: false,
     exportPreselectedFeatureIds: null,
     importUnityPrefabModal: {
@@ -1735,6 +1738,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     setUnitySyncModalOpen: (unitySyncModalOpen) => set({ unitySyncModalOpen }),
+    setAgentPluginModalOpen: (agentPluginModalOpen) => set({ agentPluginModalOpen }),
     setActiveUnitySyncJob: (activeUnitySyncJob) => set({ activeUnitySyncJob }),
     setUnityScanFolders: (projectPath, scanFolders) => {
       const trimmedPath = projectPath.trim();

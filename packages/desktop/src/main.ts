@@ -100,6 +100,9 @@ function getBundledPaths(): BundledPaths {
     bundledUnityPackageDir: app.isPackaged
       ? path.join(process.resourcesPath, 'unity-package')
       : path.join(studioRoot, 'packages', 'unity-package'),
+    bundledAgentPluginDir: app.isPackaged
+      ? path.join(process.resourcesPath, 'agent-plugin')
+      : path.join(studioRoot, 'plugins', 'unity-ui-studio'),
     cliScriptPath: app.isPackaged
       ? path.join(process.resourcesPath, 'cli', 'uistudio-bundled.cjs')
       : path.join(desktopRoot, 'dist', 'uistudio-bundled.cjs'),
@@ -127,6 +130,12 @@ function resolveBundledManifestFile(
     return path.join(
       bundled.bundledUnityPackageDir,
       ...manifestRelPath.slice('unity-package/'.length).split('/')
+    );
+  }
+  if (manifestRelPath.startsWith('agent-plugin/') && bundled.bundledAgentPluginDir) {
+    return path.join(
+      bundled.bundledAgentPluginDir,
+      ...manifestRelPath.slice('agent-plugin/'.length).split('/')
     );
   }
   return null;
@@ -322,6 +331,7 @@ async function bootDesktopShell() {
         runtimePath: bundled.runtimePath,
         webDistDir: bundled.webDistDir,
         bundledUnityPackageDir: bundled.bundledUnityPackageDir,
+        bundledAgentPluginDir: bundled.bundledAgentPluginDir,
         cliScriptPath: bundled.cliScriptPath,
         cliDocPath: bundled.cliDocPath,
         manifestPath: bundled.bundledManifestPath,
@@ -396,6 +406,12 @@ async function bootDesktopShell() {
       }, BOOT_HEALTH_TIMEOUT_MS);
     }
 
+    const cliLauncherPath = app.isPackaged
+      ? process.platform === 'darwin'
+        ? path.resolve(path.dirname(process.execPath), '..', 'uistudio')
+        : path.join(path.dirname(process.execPath), 'uistudio.cmd')
+      : path.join(studioRoot, 'packages', 'cli', 'dist', 'cli.js');
+
     const ctx: ShellRuntimeContext = {
       isPackaged: app.isPackaged,
       effectiveVersion: bootTarget.version,
@@ -403,6 +419,9 @@ async function bootDesktopShell() {
       bundledVersion: bundled.version,
       webDistDir: bootTarget.webDistDir,
       bundledUnityPackageDir: bootTarget.bundledUnityPackageDir,
+      bundledAgentPluginDir:
+        bootTarget.bundledAgentPluginDir ?? bundled.bundledAgentPluginDir,
+      cliLauncherPath,
       iconPngPath,
       cliDocPath: bootTarget.cliDocPath,
       studioRoot,

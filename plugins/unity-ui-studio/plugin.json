@@ -1,0 +1,18 @@
+{
+  "name": "unity-ui-studio",
+  "displayName": "Unity UI Studio",
+  "version": "1.4.0",
+  "description": "Design, inspect, audit, render, convert (HTML/CSS <-> uGUI), and sync/export Unity 6 uGUI interfaces via the Unity UI Studio CLI.",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Build a new Unity uGUI reward popup in Unity UI Studio, audit it across mobile and landscape devices, and render an annotated PNG preview.",
+    "Export my ShopMainScreen to HTML/CSS, polish the layout, and round-trip merge it back without losing Unity scripts or transitions.",
+    "Sync sprites and prefabs from my local Unity 6 project, inspect export impact for Direct Prefabs, and prepare a safe handoff bundle."
+  ],
+  "author": {
+    "name": "LeGustaVinho",
+    "url": "https://github.com/LeGustaVinho"
+  },
+  "homepage": "https://github.com/LeGustaVinho/unity-ui-studio",
+  "repository": "https://github.com/LeGustaVinho/unity-ui-studio"
+}

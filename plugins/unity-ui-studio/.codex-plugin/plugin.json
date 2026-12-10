@@ -1,0 +1,37 @@
+{
+  "name": "unity-ui-studio",
+  "version": "1.4.0",
+  "description": "Control Unity UI Studio via the uistudio CLI: inspect projects, author Unity 6 uGUI screens/popups/templates/flows via JSON DSL or HTML/CSS round-trip, audit multi-device layouts, render annotated PNG previews, and sync/export safely to Unity 6.",
+  "author": {
+    "name": "LeGustaVinho",
+    "url": "https://github.com/LeGustaVinho"
+  },
+  "homepage": "https://github.com/LeGustaVinho/unity-ui-studio",
+  "repository": "https://github.com/LeGustaVinho/unity-ui-studio",
+  "keywords": [
+    "unity",
+    "ugui",
+    "ui",
+    "gamedev",
+    "unity-ui-studio"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Unity UI Studio",
+    "shortDescription": "Design, audit, render, and sync Unity 6 uGUI interfaces",
+    "longDescription": "Gives Codex complete access to Unity UI Studio via the deterministic uistudio CLI — supporting live WebSocket sync with the Desktop/Web editor, offline editing, declarative JSON DSL, HTML/CSS round-trip, headless multi-device audits, pixel-perfect annotated PNG renders, and safe Unity 6 Direct/Variant Prefab handoff.",
+    "developerName": "LeGustaVinho",
+    "category": "Engineering",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Inspect my active Unity UI Studio project and audit all screens across mobile and landscape presets"
+    ],
+    "brandColor": "#2563EB",
+    "logo": "./assets/logo.png",
+    "composerIcon": "./assets/logo.png"
+  }
+}

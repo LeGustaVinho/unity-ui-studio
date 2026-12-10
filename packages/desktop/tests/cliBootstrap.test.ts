@@ -51,10 +51,15 @@ describe('CLI bootstrap auto-update delegation', () => {
     fs.mkdirSync(path.join(relDir, 'web-editor'), { recursive: true });
     fs.mkdirSync(path.join(relDir, 'unity-package'), { recursive: true });
     fs.mkdirSync(path.join(relDir, 'cli'), { recursive: true });
+    fs.mkdirSync(path.join(relDir, 'agent-plugin', 'skills'), { recursive: true });
     fs.writeFileSync(path.join(relDir, 'runtime', 'app-runtime.cjs'), '');
     fs.writeFileSync(path.join(relDir, 'web-editor', 'index.html'), '');
     fs.writeFileSync(path.join(relDir, 'unity-package', 'package.json'), '{}');
     fs.writeFileSync(path.join(relDir, 'cli', 'uistudio.cjs'), '// updated 1.4.1');
+    fs.writeFileSync(
+      path.join(relDir, 'agent-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'unity-ui-studio', version: '1.4.1' })
+    );
     fs.writeFileSync(
       path.join(relDir, 'manifest.json'),
       JSON.stringify({
@@ -85,6 +90,7 @@ describe('CLI bootstrap auto-update delegation', () => {
     expect(updated.version).toBe('1.4.1');
     expect(updated.scriptPath).toBe(path.join(relDir, 'cli', 'uistudio.cjs'));
     expect(updated.webDistDir).toBe(path.join(relDir, 'web-editor'));
+    expect(updated.agentPluginDir).toBe(path.join(relDir, 'agent-plugin'));
   });
 
   it('falls back to bundled CLI when staged release has incompatible shellAbiVersion', () => {

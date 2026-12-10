@@ -414,7 +414,8 @@ export function getAiGuideMarkdown(): string {
 
 ## Self-Discovery Commands (Start Here!)
 - \`uistudio schema commands [group] --json\` — full machine-readable catalog of EVERY command, argument, flag, and default!
-- \`uistudio schema components --json\` / \`uistudio schema component <type> --json\` — exact Zod field types, enum values, nested objects, and defaults for all 23 uGUI/TMP components.
+- \`uistudio schema components --json\` / \`uistudio schema component <type> --json\` — exact Zod field types, enum values, nested objects, and defaults for all ${ALL_COMPONENT_TYPES.length} uGUI/TMP/SoftMask components.
+- \`uistudio plugin status\` / \`uistudio plugin install\` — auto-detect and install the official plugin/skills for Codex, Claude Code, and Antigravity.
 - \`uistudio schema enums --json\` — CanvasScaler, TransitionAction, CommentCategory, widgets, anchors, and policies.
 - \`uistudio schema dsl --json\` / \`uistudio schema batch --json\` / \`uistudio schema web-contract --json\`.
 

@@ -40,6 +40,7 @@ export interface ResolvedBootTarget {
   runtimePath: string;
   webDistDir: string;
   bundledUnityPackageDir: string;
+  bundledAgentPluginDir?: string;
   cliScriptPath: string;
   cliDocPath: string;
   manifestPath: string | null;
@@ -53,6 +54,7 @@ export interface BundledPaths {
   runtimePath: string;
   webDistDir: string;
   bundledUnityPackageDir: string;
+  bundledAgentPluginDir?: string;
   cliScriptPath: string;
   cliDocPath: string;
   bundledManifestPath: string | null;
@@ -209,6 +211,11 @@ function buildStagedTarget(
     runtimePath: path.join(releaseDir, 'runtime', 'app-runtime.cjs'),
     webDistDir: path.join(releaseDir, 'web-editor'),
     bundledUnityPackageDir: path.join(releaseDir, 'unity-package'),
+    bundledAgentPluginDir: fs.existsSync(
+      path.join(releaseDir, 'agent-plugin', 'plugin.json')
+    )
+      ? path.join(releaseDir, 'agent-plugin')
+      : undefined,
     cliScriptPath: path.join(releaseDir, 'cli', 'uistudio.cjs'),
     cliDocPath: path.join(releaseDir, 'CLI.md'),
     manifestPath: path.join(releaseDir, 'manifest.json'),
@@ -229,6 +236,7 @@ function buildBundledTarget(
     runtimePath: bundled.runtimePath,
     webDistDir: bundled.webDistDir,
     bundledUnityPackageDir: bundled.bundledUnityPackageDir,
+    bundledAgentPluginDir: bundled.bundledAgentPluginDir,
     cliScriptPath: bundled.cliScriptPath,
     cliDocPath: bundled.cliDocPath,
     manifestPath:

@@ -1203,6 +1203,62 @@ export const en = {
   'updater.modal.saveAndRestart': 'Save & Restart Now',
   'updater.modal.restarting': 'Restarting...',
   'updater.modal.downloadInstaller': 'Download Installer',
+
+  'topBar.aiAgents': 'AI Agents',
+  'topBar.aiAgentsTooltip':
+    'Detect Codex, Claude Code, and Antigravity and install the Unity UI Studio CLI plugin/skills',
+  'agentPlugin.modal.title': 'AI Agent Plugins & Skills',
+  'agentPlugin.modal.subtitle':
+    'Automatically detects Codex, Claude Code, and Antigravity on your machine and installs the CLI-first Unity UI Studio skill suite (no MCP required).',
+  'agentPlugin.modal.rescan': 'Re-scan',
+  'agentPlugin.modal.detectedSummary':
+    '{detected} of {total} AI agents detected automatically',
+  'agentPlugin.modal.noneDetected':
+    'No supported AI agents detected yet — you can still pre-install for any agent below.',
+  'agentPlugin.modal.cliReady': 'CLI ready ({source})',
+  'agentPlugin.modal.cliMissing':
+    'CLI binary not detected yet — build or install Unity UI Studio Desktop so agents can invoke uistudio.',
+  'agentPlugin.modal.badgeDetected': 'Detected',
+  'agentPlugin.modal.badgeNotDetected': 'Not detected',
+  'agentPlugin.modal.badgeInstalled': 'Installed v{version}',
+  'agentPlugin.modal.badgeInstalledUnknown': 'Installed',
+  'agentPlugin.modal.badgeUpdateAvailable': 'Update v{version}',
+  'agentPlugin.modal.badgeNotInstalled': 'Not installed',
+  'agentPlugin.modal.kindPlugin': 'Native Plugin',
+  'agentPlugin.modal.kindSkills': 'Skills Suite ({count})',
+  'agentPlugin.modal.installPath': 'Destination',
+  'agentPlugin.modal.detectedVia': 'Detected via',
+  'agentPlugin.modal.installOne': 'Install',
+  'agentPlugin.modal.updateOne': 'Update',
+  'agentPlugin.modal.reinstallOne': 'Reinstall',
+  'agentPlugin.modal.uninstallOne': 'Remove',
+  'agentPlugin.modal.installSelected': 'Install for Selected ({count})',
+  'agentPlugin.modal.installing': 'Installing...',
+  'agentPlugin.modal.marketplaceSection':
+    'Optional: GitHub Marketplace Commands (Claude Code & Codex)',
+  'agentPlugin.modal.copy': 'Copy',
+  'agentPlugin.modal.copied': 'Copied!',
+  'agentPlugin.modal.bridgeOffline':
+    'Bridge Server is offline. Start the Unity UI Studio Desktop app or companion bridge to auto-detect and install agent plugins.',
+  'agentPlugin.modal.pluginSourceMissing':
+    'Bundled plugin files were not found in this environment.',
+  'agentPlugin.modal.toastInstalled':
+    'Installed Unity UI Studio plugin for {count} agent(s).',
+  'agentPlugin.modal.toastUninstalled':
+    'Removed Unity UI Studio plugin from {name}.',
+  'agentPlugin.modal.close': 'Close',
+
+  'whatsNew.modal.title': 'Updated to v{version}',
+  'whatsNew.modal.titleManual': "What's New in v{version}",
+  'whatsNew.modal.subtitleUpgraded':
+    'Unity UI Studio was updated from v{previous} to v{current}.',
+  'whatsNew.modal.subtitleCurrent':
+    'You are running Unity UI Studio v{current}.',
+  'whatsNew.modal.changelogTitle': 'Changelog',
+  'whatsNew.modal.noNotes':
+    'No local release notes are bundled for this build. Open the GitHub Release page to read the full changelog.',
+  'whatsNew.modal.viewOnGithub': 'View on GitHub',
+  'whatsNew.modal.gotIt': 'Got it',
 } as const;
 
 export type TranslationKey = keyof typeof en;

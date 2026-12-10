@@ -16,7 +16,7 @@
    - [Canvas Scaler & Device Presets](#canvas-scaler--device-presets)
    - [Features, Screens, Popups & Alternatives](#features-screens-popups--alternatives)
    - [Nodes, RectTransform, Anchors & Search](#nodes-recttransform-anchors--search)
-   - [Unity uGUI & TMP Components (All 23 Types)](#unity-ugui--tmp-components-all-23-types)
+   - [Unity uGUI, TMP & SoftMask Components (All 26 Types)](#unity-ugui-tmp--softmask-components-all-26-types)
    - [Reusable Templates / Prefabs & Overrides](#reusable-templates--prefabs--overrides)
    - [Assets (Sprites, 9-Slice, Fonts, Atlases & Favorites)](#assets-sprites-9-slice-fonts-atlases--favorites)
    - [Flow Transitions & Headless Simulation](#flow-transitions--headless-simulation)
@@ -182,10 +182,11 @@ Any AI agent can discover **100% of the CLI grammar, every component's live Zod 
 uistudio schema commands --json
 uistudio schema commands screen --json      # filter by command group
 
-# Live Zod introspection for all 23 Unity uGUI/TMP components (exact enums, min/max, nested objects, defaults)
+# Live Zod introspection for all 26 Unity uGUI/TMP/SoftMask components (exact enums, min/max, nested objects, defaults)
 uistudio schema components --json
 uistudio schema component Image --json
 uistudio schema component TMP_Text --json
+uistudio schema component SoftMask --json
 
 # All canonical enums (CanvasScaler, TransitionAction, CommentCategory, widgets, anchor presets, CSS policies)
 uistudio schema enums --json
@@ -197,9 +198,13 @@ uistudio schema widgets --json
 uistudio schema anchors --json
 uistudio schema web-contract --json
 
-# Compact LLM prompt cheat sheet & installable Agent SKILL.md
+# Compact LLM prompt cheat sheet & Multi-Agent Plugin Installer (Codex, Claude Code, Antigravity)
 uistudio guide
 uistudio skill print
+uistudio plugin status
+uistudio plugin install                          # auto-detects Codex, Claude Code & Antigravity
+uistudio plugin install --target all             # pre-install for all 3 agents
+uistudio plugin uninstall --target all
 ```
 
 ---
@@ -349,11 +354,11 @@ uistudio node duplicate <screenRef> <nodeRef> ["<newName>"]
 uistudio node delete <screenRef> <nodeRef1> [nodeRef2 ...]
 ```
 
-### Unity uGUI & TMP Components (All 23 Types)
+### Unity uGUI, TMP & SoftMask Components (All 26 Types)
 
-Supported components: `Image`, `RawImage`, `TMP_Text`, `Button`, `Toggle`, `ToggleGroup`, `Slider`, `TMP_InputField`, `TMP_Dropdown`, `Scrollbar`, `ScrollRect`, `RectMask2D`, `Mask`, `CanvasGroup`, `CanvasRenderer`, `Canvas`, `GraphicRaycaster`, `HorizontalLayoutGroup`, `VerticalLayoutGroup`, `GridLayoutGroup`, `LayoutElement`, `ContentSizeFitter`, `AspectRatioFitter`.
+Supported components: `Image`, `RawImage`, `TMP_Text`, `Button`, `Toggle`, `ToggleGroup`, `Slider`, `TMP_InputField`, `TMP_Dropdown`, `Scrollbar`, `ScrollRect`, `RectMask2D`, `Mask`, `SoftMask`, `SoftMaskable`, `MaskingShape`, `CanvasGroup`, `CanvasRenderer`, `Canvas`, `GraphicRaycaster`, `HorizontalLayoutGroup`, `VerticalLayoutGroup`, `GridLayoutGroup`, `LayoutElement`, `ContentSizeFitter`, `AspectRatioFitter`.
 
-Short aliases are also accepted (`text`/`tmp` → `TMP_Text`, `img` → `Image`, `btn` → `Button`, `hlg`/`vlg`/`glg`, `le`, `csf`, `arf`, `cg`, `input`, `dropdown`).
+Short aliases are also accepted (`text`/`tmp` → `TMP_Text`, `img` → `Image`, `btn` → `Button`, `sm`/`softmask` → `SoftMask`, `softmaskable` → `SoftMaskable`, `maskingshape` → `MaskingShape`, `hlg`/`vlg`/`glg`, `le`, `csf`, `arf`, `cg`, `input`, `dropdown`).
 
 ```bash
 uistudio comp list <screenRef> <nodeRef> [--alt <alt>] [--template]

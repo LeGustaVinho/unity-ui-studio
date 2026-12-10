@@ -21,6 +21,8 @@ export interface ShellRuntimeContext {
   bundledVersion: string;
   webDistDir: string;
   bundledUnityPackageDir: string;
+  bundledAgentPluginDir?: string;
+  cliLauncherPath?: string;
   iconPngPath: string;
   cliDocPath: string;
   studioRoot: string;

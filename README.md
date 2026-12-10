@@ -246,7 +246,21 @@ The **Features Root Folder** holds Studio's editable project data. Each project 
 
 ## CLI & AI Automation
 
-Unity UI Studio ships with a full-featured, AI-first command-line interface (`uistudio`) that supports every editor capability in both **Bridge Live Mode** (real-time WebSocket sync into an open Desktop/Web Editor) and **Standalone Disk Mode** (offline editing of `sharded-v1` projects).
+Unity UI Studio ships with a full-featured, AI-first command-line interface (`uistudio`) and an official multi-agent plugin/skill suite for **OpenAI Codex**, **Claude Code**, and **Google Antigravity** (100% CLI-first, zero MCP overhead) supporting both **Bridge Live Mode** (real-time WebSocket sync into an open Desktop/Web Editor) and **Standalone Disk Mode** (offline editing of `sharded-v1` projects).
+
+### Install the AI Agent Plugin (Codex, Claude Code & Antigravity)
+
+- **Inside Unity UI Studio (1-Click Auto-Detect):** Click **AI Agents** in the top bar (or **File → Install AI Agent Plugins...** on Desktop). Unity UI Studio automatically detects installed **Antigravity**, **Claude Code**, and **Codex** environments and installs the plugin/skills in one click.
+- **From the CLI:**
+  ```bash
+  uistudio plugin status     # auto-detect installed AI agents
+  uistudio plugin install    # install/update for all detected agents (--target all to force all 3)
+  ```
+- **From GitHub Marketplaces:**
+  - **Claude Code:** `/plugin marketplace add LeGustaVinho/unity-ui-studio` → `/plugin install unity-ui-studio@unity-ui-studio`
+  - **OpenAI Codex:** `codex plugin marketplace add LeGustaVinho/unity-ui-studio` → `codex plugin add unity-ui-studio@unity-ui-studio`
+
+### CLI Documentation & Invocation
 
 - Read the complete English CLI reference in **[`CLI.md`](CLI.md)** (also bundled at the root of both the Windows installer/portable and macOS desktop distributions, and accessible via **File → Open CLI Documentation (`CLI.md`)**).
 - From a packaged Windows install or portable folder, run `uistudio.cmd --json status` directly — no separate Node.js installation is required.

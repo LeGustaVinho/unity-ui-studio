@@ -17,6 +17,7 @@ import {
   loadWorkspaceConfig,
   saveWorkspaceLocale,
   stageBundledUnityPackage,
+  syncInstalledAgentPluginsIfPresent,
 } from '@unity-ui-studio/bridge-server';
 import {
   LOCALE_METADATA,
@@ -227,6 +228,18 @@ export async function startDesktopRuntime(
               }
             },
           },
+          {
+            label: t('menu.installAgentPlugins'),
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              if (!win.isVisible()) win.show();
+              win.focus();
+              void win.webContents.executeJavaScript(
+                'window.__uistudioModals?.openAgentPlugins()'
+              );
+            },
+          },
           ...(isMac ? [] : [{ type: 'separator' as const }, updateMenuItem]),
           { type: 'separator' },
           isMac
@@ -352,6 +365,20 @@ export async function startDesktopRuntime(
         submenu: [
           updateMenuItem,
           {
+            label: tDesktop(locale, 'menu.whatsNew', {
+              version: ctx.effectiveVersion,
+            }),
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              if (!win.isVisible()) win.show();
+              win.focus();
+              void win.webContents.executeJavaScript(
+                'window.__uistudioModals?.openWhatsNew()'
+              );
+            },
+          },
+          {
             label: tDesktop(locale, 'menu.versionLabel', {
               version: ctx.effectiveVersion,
             }),
@@ -440,6 +467,34 @@ export async function startDesktopRuntime(
   // Proactively refresh the UPM cache if the user already has one
   void syncStagedUnityPackageIfPresent(ctx.bundledUnityPackageDir);
 
+  // Derive agent plugin & CLI paths (with fallback for older immutable Desktop shells v1.3.1–v1.4.0)
+  const resolvedAgentPluginDir =
+    ctx.bundledAgentPluginDir ??
+    [
+      path.resolve(ctx.webDistDir, '..', 'agent-plugin'),
+      path.resolve(ctx.bundledUnityPackageDir, '..', 'agent-plugin'),
+      path.join(ctx.studioRoot, 'plugins', 'unity-ui-studio'),
+    ].find((candidate) =>
+      fs.existsSync(path.join(candidate, 'plugin.json'))
+    );
+  const resolvedCliLauncherPath =
+    ctx.cliLauncherPath ??
+    (ctx.isPackaged
+      ? process.platform === 'darwin'
+        ? path.resolve(path.dirname(process.execPath), '..', 'uistudio')
+        : path.join(path.dirname(process.execPath), 'uistudio.cmd')
+      : path.join(ctx.studioRoot, 'packages', 'cli', 'dist', 'cli.js'));
+
+  // Proactively refresh any AI agent plugin/skills the user has ALREADY installed
+  if (resolvedAgentPluginDir) {
+    void syncInstalledAgentPluginsIfPresent({
+      pluginSourceDir: resolvedAgentPluginDir,
+      cliLauncherPath: resolvedCliLauncherPath,
+    }).catch(() => {
+      // Non-fatal: user can also trigger manually from the AI Agents modal
+    });
+  }
+
   async function ensureBackendRunning(): Promise<string> {
     if (await isBridgeAlreadyHealthy(ctx.bridgePort)) {
       if (await isViteDevHealthy()) {
@@ -451,11 +506,39 @@ export async function startDesktopRuntime(
     const defaultUnityProjectPath = detectLocalUnityProject(
       ctx.isPackaged ? process.cwd() : ctx.studioRoot
     );
+
+    const stagedManifestPath = path.resolve(ctx.webDistDir, '..', 'manifest.json');
+    let releaseNotes: string | null = null;
+    try {
+      if (fs.existsSync(stagedManifestPath)) {
+        const parsed = JSON.parse(
+          fs.readFileSync(stagedManifestPath, 'utf8')
+        ) as { releaseNotes?: string };
+        if (
+          typeof parsed.releaseNotes === 'string' &&
+          parsed.releaseNotes.trim().length > 0
+        ) {
+          releaseNotes = parsed.releaseNotes.trim();
+        }
+      }
+    } catch {
+      // ignore unreadable manifest
+    }
+
     const { server, getProjectsRoot } = createBridgeServer({
       port: ctx.bridgePort,
       defaultUnityProjectPath,
       webDistDir: ctx.webDistDir,
       bundledUnityPackageDir: ctx.bundledUnityPackageDir,
+      bundledAgentPluginDir: resolvedAgentPluginDir,
+      cliLauncherPath: resolvedCliLauncherPath,
+      appReleaseInfo: {
+        currentVersion: ctx.effectiveVersion,
+        bundledVersion: ctx.bundledVersion,
+        isStagedUpdate: ctx.effectiveVersion !== ctx.bundledVersion,
+        releaseNotes,
+        releaseUrl: `https://github.com/LeGustaVinho/unity-ui-studio/releases/tag/v${ctx.effectiveVersion}`,
+      },
     });
     getActiveProjectsRoot = getProjectsRoot;
 

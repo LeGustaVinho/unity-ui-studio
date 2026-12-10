@@ -13,6 +13,7 @@ export interface SavedWorkspaceUnityLink {
 export interface WorkspaceConfigData {
   projectsRoot: string | null;
   locale?: SupportedLocale;
+  lastSeenAppVersion?: string;
   lastUnityProjectPath?: string | null;
   lastUnityScanFolders?: string[];
   unityLinksByRoot?: Record<string, SavedWorkspaceUnityLink>;
@@ -91,6 +92,11 @@ export function loadWorkspaceConfig(
     const savedLocale = isSupportedLocale(parsed?.locale)
       ? parsed.locale
       : undefined;
+    const savedLastSeenAppVersion =
+      typeof parsed?.lastSeenAppVersion === 'string' &&
+      parsed.lastSeenAppVersion.trim().length > 0
+        ? parsed.lastSeenAppVersion.trim()
+        : undefined;
     const savedLastUnityPath =
       typeof parsed?.lastUnityProjectPath === 'string' &&
       parsed.lastUnityProjectPath.trim().length > 0 &&
@@ -101,6 +107,9 @@ export function loadWorkspaceConfig(
     const savedLinksByRoot = sanitizeUnityLinksByRoot(parsed?.unityLinksByRoot);
     const extra: Partial<WorkspaceConfigData> = {
       ...(savedLocale ? { locale: savedLocale } : {}),
+      ...(savedLastSeenAppVersion
+        ? { lastSeenAppVersion: savedLastSeenAppVersion }
+        : {}),
       ...(savedLastUnityPath ? { lastUnityProjectPath: savedLastUnityPath } : {}),
       ...(savedLastScanFolders
         ? { lastUnityScanFolders: savedLastScanFolders }
@@ -155,6 +164,22 @@ export async function saveWorkspaceLocale(
     ...existing,
     projectsRoot: existing.projectsRoot,
     locale,
+    updatedAt: new Date().toISOString(),
+  };
+  await fs.mkdir(path.dirname(configFilePath), { recursive: true });
+  await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
+  return data;
+}
+
+export async function saveLastSeenAppVersion(
+  version: string,
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Promise<WorkspaceConfigData> {
+  const existing = loadWorkspaceConfig(configFilePath);
+  const data: WorkspaceConfigData = {
+    ...existing,
+    projectsRoot: existing.projectsRoot,
+    lastSeenAppVersion: version.trim(),
     updatedAt: new Date().toISOString(),
   };
   await fs.mkdir(path.dirname(configFilePath), { recursive: true });

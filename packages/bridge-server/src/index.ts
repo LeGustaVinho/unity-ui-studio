@@ -6,6 +6,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const studioRoot = path.resolve(__dirname, '..', '..', '..');
 const webDistDir = path.join(studioRoot, 'packages', 'web-editor', 'dist');
 const bundledUnityPackageDir = path.join(studioRoot, 'packages', 'unity-package');
+const bundledAgentPluginDir = path.join(studioRoot, 'plugins', 'unity-ui-studio');
+const cliLauncherPath = path.join(studioRoot, 'packages', 'cli', 'dist', 'cli.js');
 
 const defaultUnityProjectPath = detectLocalUnityProject(studioRoot);
 
@@ -16,6 +18,8 @@ const { server, getProjectsRoot } = createBridgeServer({
   defaultUnityProjectPath,
   webDistDir,
   bundledUnityPackageDir,
+  bundledAgentPluginDir,
+  cliLauncherPath,
 });
 
 server.listen(port, () => {

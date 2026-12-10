@@ -28,6 +28,8 @@ extraResources:
     to: assets
   - from: ../unity-package
     to: unity-package
+  - from: ../../plugins/unity-ui-studio
+    to: agent-plugin
   - from: dist/cli-bootstrap.cjs
     to: cli/uistudio.cjs
   - from: dist/uistudio-bundled.cjs

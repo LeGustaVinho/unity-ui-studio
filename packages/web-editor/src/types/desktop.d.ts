@@ -88,6 +88,10 @@ declare global {
       setLocale: (locale: SupportedLocale) => void;
     };
     __uistudioViewport?: UIStudioViewportBridge;
+    __uistudioModals?: {
+      openAgentPlugins: () => void;
+      openWhatsNew: () => void;
+    };
   }
 }
 

@@ -1,6 +1,17 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import type { Command } from 'commander';
+import {
+  ALL_AGENT_TARGETS,
+  getAgentPluginStatus,
+  installAgentPlugins,
+  resolveAgentPluginSourceDir,
+  uninstallAgentPlugins,
+  type AgentInstallMode,
+  type AgentInstallScope,
+  type AgentTargetId,
+} from '@unity-ui-studio/bridge-server';
 import {
   collectUnityPrefabExportImpact,
   filterProjectByFeatures,
@@ -14,6 +25,7 @@ import { formatTable } from '../core/output.js';
 import { resolveFeatureRef } from '../core/refs.js';
 import { auditProjectOp } from '../ops/auditOps.js';
 import { BatchStep, executeBatchOps } from '../ops/batchExecutor.js';
+import { ALL_COMPONENT_TYPES } from '../ops/componentOps.js';
 import { ALL_WIDGET_KINDS } from '../ops/nodeOps.js';
 import {
   getAiGuideMarkdown,
@@ -1036,7 +1048,7 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
 
   schema
     .command('components')
-    .description('List all 23 supported Unity uGUI/TMP components and their fields')
+    .description(`List all ${ALL_COMPONENT_TYPES.length} supported Unity uGUI/TMP/SoftMask components and their fields`)
     .action(
       withCliAction('schema.components', () => {
         const list = getComponentSchemaInfo() as { type: string; fields: string[] }[];
@@ -1114,17 +1126,209 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
       })
     );
 
+  const parseTargetArg = (
+    raw: string | undefined
+  ): AgentTargetId[] | 'auto' | 'all' => {
+    const val = (raw ?? 'auto').trim().toLowerCase();
+    if (val === 'auto' || val === 'all') return val;
+    const parts = val
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean) as AgentTargetId[];
+    const invalid = parts.filter((p) => !ALL_AGENT_TARGETS.includes(p));
+    if (invalid.length > 0 || parts.length === 0) {
+      throw preconditionError(
+        `Invalid target "${raw}". Expected auto, all, or comma-separated subset of: ${ALL_AGENT_TARGETS.join(', ')}`,
+        'INVALID_AGENT_TARGET'
+      );
+    }
+    return parts;
+  };
+
   const skill = program
     .command('skill')
-    .description('Output ready-to-install Agent SKILL.md instructions for this CLI');
+    .description('Print or install Unity UI Studio AI Agent skills (Codex, Claude Code, Antigravity)');
 
   skill
     .command('print')
     .description('Print SKILL.md to stdout')
     .action(
       withCliAction('skill.print', () => {
-        const md = getInstallableSkillMarkdown();
+        const sourceDir = resolveAgentPluginSourceDir();
+        const canonicalSkillPath = sourceDir
+          ? path.join(sourceDir, 'skills', 'unity-ui-studio', 'SKILL.md')
+          : null;
+        const md =
+          canonicalSkillPath && fsSync.existsSync(canonicalSkillPath)
+            ? fsSync.readFileSync(canonicalSkillPath, 'utf8')
+            : getInstallableSkillMarkdown();
         return { data: { skillMarkdown: md }, text: () => md };
       })
+    );
+
+  skill
+    .command('install')
+    .description('Install standalone Unity UI Studio skills (shorthand for `uistudio plugin install --mode skills`)')
+    .option('--target <auto|all|antigravity|claude|codex>', 'Agent target(s) to install into', 'auto')
+    .option('--scope <user|project>', 'Install scope (user home or current project)', 'user')
+    .action(
+      withCliAction(
+        'skill.install',
+        async (
+          { globalOpts },
+          opts: { target?: string; scope?: string }
+        ) => {
+          const targets = parseTargetArg(opts.target);
+          const scope: AgentInstallScope =
+            opts.scope === 'project' ? 'project' : 'user';
+          const res = await installAgentPlugins({
+            targets,
+            mode: 'skills',
+            scope,
+            dryRun: Boolean(globalOpts.dryRun),
+          });
+          return {
+            data: res,
+            text: () =>
+              res.results.length === 0
+                ? 'No AI agents auto-detected. Pass `--target all` or `--target antigravity|claude|codex` to pre-install.'
+                : res.results
+                    .map(
+                      (r) =>
+                        `${r.dryRun ? '[dry-run] ' : ''}${r.displayName}: ${r.action} (${r.skills.length} skills) -> ${r.installPath}`
+                    )
+                    .join('\n'),
+          };
+        }
+      )
+    );
+
+  // plugin (auto-detect & install for Antigravity, Claude Code, and Codex)
+  const plugin = program
+    .command('plugin')
+    .description('Auto-detect Codex, Claude Code, and Antigravity and install/update/remove the Unity UI Studio agent plugin');
+
+  plugin
+    .command('status')
+    .description('Auto-detect installed AI agents, plugin/skill installation status, and CLI runtime availability')
+    .option('--mode <auto|plugin|skills>', 'Installation layout mode', 'auto')
+    .option('--scope <user|project>', 'Scope to inspect', 'user')
+    .action(
+      withCliAction(
+        'plugin.status',
+        (_ctx, opts: { mode?: string; scope?: string }) => {
+          const mode: AgentInstallMode =
+            opts.mode === 'plugin' || opts.mode === 'skills' ? opts.mode : 'auto';
+          const scope: AgentInstallScope =
+            opts.scope === 'project' ? 'project' : 'user';
+          const report = getAgentPluginStatus({ mode, scope });
+          return {
+            data: report,
+            text: () => {
+              const header = [
+                `Plugin:  ${report.pluginName}${report.pluginVersion ? ` v${report.pluginVersion}` : ''} (${report.availableSkills.length} skills)`,
+                `CLI:     ${report.cliAvailable ? `${report.cliCommand} (${report.cliSource})` : '(not found)'}`,
+                `Scope:   ${report.scope} | Mode: ${report.mode} | Detected: ${report.detectedCount}/${report.agents.length}`,
+                '',
+              ];
+              const table = formatTable(
+                ['AGENT', 'DETECTED', 'STATUS', 'KIND', 'INSTALL PATH'],
+                report.agents.map((a) => [
+                  a.displayName,
+                  a.detected ? `yes (${a.detectionReasons.join(', ')})` : 'no',
+                  a.installed
+                    ? a.updateAvailable
+                      ? `update available (${a.installedVersion ?? '?'} -> ${report.pluginVersion})`
+                      : `installed (${a.installedVersion ?? 'unknown'})`
+                    : 'not installed',
+                  a.installKind,
+                  a.installPath,
+                ])
+              );
+              return header.join('\n') + table;
+            },
+          };
+        }
+      )
+    );
+
+  plugin
+    .command('install')
+    .description('Install or update the Unity UI Studio plugin/skills for detected or selected AI agents')
+    .option('--target <auto|all|antigravity|claude|codex>', 'Agent target(s) ("auto" installs for all detected agents)', 'auto')
+    .option('--mode <auto|plugin|skills>', 'Installation mode', 'auto')
+    .option('--scope <user|project>', 'Install into user home or current project', 'user')
+    .action(
+      withCliAction(
+        'plugin.install',
+        async (
+          { globalOpts },
+          opts: { target?: string; mode?: string; scope?: string }
+        ) => {
+          const targets = parseTargetArg(opts.target);
+          const mode: AgentInstallMode =
+            opts.mode === 'plugin' || opts.mode === 'skills' ? opts.mode : 'auto';
+          const scope: AgentInstallScope =
+            opts.scope === 'project' ? 'project' : 'user';
+          const res = await installAgentPlugins({
+            targets,
+            mode,
+            scope,
+            dryRun: Boolean(globalOpts.dryRun),
+          });
+          return {
+            data: res,
+            text: () =>
+              res.results.length === 0
+                ? 'No AI agents auto-detected. Pass `--target all` or `--target antigravity|claude|codex` to pre-install.'
+                : res.results
+                    .map(
+                      (r) =>
+                        `${r.dryRun ? '[dry-run] ' : ''}${r.displayName}: ${r.action} (${r.installKind}, ${r.skills.length} skills) -> ${r.installPath}` +
+                        (r.note ? `\n  ${r.note}` : '')
+                    )
+                    .join('\n'),
+          };
+        }
+      )
+    );
+
+  plugin
+    .command('uninstall')
+    .description('Remove the Unity UI Studio plugin/skills from selected AI agents')
+    .option('--target <all|antigravity|claude|codex>', 'Agent target(s) to remove from', 'all')
+    .option('--mode <auto|plugin|skills>', 'Installation mode to target', 'auto')
+    .option('--scope <user|project>', 'Install scope to target', 'user')
+    .action(
+      withCliAction(
+        'plugin.uninstall',
+        async (
+          { globalOpts },
+          opts: { target?: string; mode?: string; scope?: string }
+        ) => {
+          const rawTargets = parseTargetArg(opts.target ?? 'all');
+          const targets = rawTargets === 'auto' ? 'all' : rawTargets;
+          const mode: AgentInstallMode =
+            opts.mode === 'plugin' || opts.mode === 'skills' ? opts.mode : 'auto';
+          const scope: AgentInstallScope =
+            opts.scope === 'project' ? 'project' : 'user';
+          const res = await uninstallAgentPlugins({
+            targets,
+            mode,
+            scope,
+            dryRun: Boolean(globalOpts.dryRun),
+          });
+          return {
+            data: res,
+            text: () =>
+              res.results
+                .map(
+                  (r) =>
+                    `${r.dryRun ? '[dry-run] ' : ''}${r.displayName}: ${r.action} (${r.installPath})`
+                )
+                .join('\n'),
+          };
+        }
+      )
     );
 }
