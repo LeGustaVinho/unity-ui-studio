@@ -28,7 +28,8 @@
     "version:check": "node scripts/version-sync.mjs --check",
     "version:sync": "node scripts/version-sync.mjs",
     "updater:keygen": "node scripts/generate-update-keypair.mjs",
-    "updater:pack": "node scripts/build-update-pack.mjs"
+    "updater:pack": "node scripts/build-update-pack.mjs",
+    "verify:win-release": "node scripts/verify-windows-release.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

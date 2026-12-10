@@ -11,6 +11,10 @@ import {
   nativeImage,
   shell,
 } from 'electron';
+import {
+  isWindowsPortableOrTempExec,
+  resolvePortableRelaunchOptions,
+} from './portableRuntime.js';
 import type {
   DesktopRuntimeHandle,
   DesktopRuntimeModule,
@@ -34,6 +38,25 @@ declare const __UISTUDIO_MAC_SIGNED__: boolean | undefined;
 
 const IS_MAC_SIGNED =
   typeof __UISTUDIO_MAC_SIGNED__ !== 'undefined' && __UISTUDIO_MAC_SIGNED__ === true;
+
+// Electron-builder's Windows portable wrapper extracts the app into %TEMP%\<hash>.
+// Windows %TEMP% lacks ALL APPLICATION PACKAGES (S-1-15-2-1) RX permissions (and may
+// carry third-party AppContainer ACEs), causing Chromium's Windows AppContainer GPU and
+// Renderer sandboxes to crash immediately with 0x80000003 ("GPU process isn't usable. Goodbye.").
+// Unity UI Studio only renders its bundled local web-editor over 127.0.0.1 with
+// contextIsolation=true and nodeIntegration=false, so disabling the OS AppContainer sandbox
+// strictly for Windows portable / %TEMP% launches fixes the crash without affecting NSIS or macOS.
+const DISABLE_WINDOWS_TEMP_SANDBOX = isWindowsPortableOrTempExec({
+  isPackaged: app.isPackaged,
+  platform: process.platform,
+  execPath: process.execPath,
+  env: process.env,
+  tmpDir: os.tmpdir(),
+});
+if (DISABLE_WINDOWS_TEMP_SANDBOX) {
+  app.commandLine.appendSwitch('no-sandbox');
+  app.commandLine.appendSwitch('disable-gpu-sandbox');
+}
 
 const desktopRoot = app.getAppPath();
 const studioRoot = path.resolve(desktopRoot, '..', '..');
@@ -163,8 +186,26 @@ function buildLocalReuseSources(
 }
 
 function broadcastUpdateStatus(snapshot: UpdateStatusSnapshot) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('uistudio:updater:status', snapshot);
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const wc = mainWindow.webContents;
+  if (wc.isDestroyed() || wc.isCrashed()) return;
+  try {
+    wc.send('uistudio:updater:status', snapshot);
+  } catch {
+    // Ignore transient frame disposal during reload/shutdown
+  }
+}
+
+function relaunchCurrentApp(): void {
+  const portableOpts = resolvePortableRelaunchOptions({
+    platform: process.platform,
+    env: process.env,
+    argv: process.argv,
+  });
+  if (portableOpts) {
+    app.relaunch(portableOpts);
+  } else {
+    app.relaunch();
   }
 }
 
@@ -220,6 +261,22 @@ function createMainWindow(url: string, onFirstLoad?: () => void): BrowserWindow 
 
   // Lock Electron visual pinch-zoom so trackpad pinch controls the design canvas, not app UI chrome
   void mainWindow.webContents.setVisualZoomLevelLimits(1, 1);
+
+  let rendererCrashReloads = 0;
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    console.error(
+      `[desktop] Renderer process exited (${details.reason}, exitCode=${details.exitCode})`
+    );
+    if (
+      details.reason === 'crashed' &&
+      rendererCrashReloads < 1 &&
+      mainWindow &&
+      !mainWindow.isDestroyed()
+    ) {
+      rendererCrashReloads += 1;
+      void mainWindow.loadURL(url);
+    }
+  });
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
@@ -379,7 +436,7 @@ async function bootDesktopShell() {
         mgr.stopBackgroundPolling();
         await drainOwnedServer();
         app.releaseSingleInstanceLock();
-        app.relaunch();
+        relaunchCurrentApp();
         app.exit(0);
       },
     });
@@ -399,7 +456,7 @@ async function bootDesktopShell() {
           );
           void drainOwnedServer().finally(() => {
             app.releaseSingleInstanceLock();
-            app.relaunch();
+            relaunchCurrentApp();
             app.exit(1);
           });
         }
