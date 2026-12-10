@@ -1,6 +1,6 @@
 {
   "name": "unity-ui-studio",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "description": "Figma-like WYSIWYG UI design studio with 100% deterministic Unity uGUI layout, prefab reuse, flow mapping, and Unity 6 Editor sync/import.",
   "workspaces": [
