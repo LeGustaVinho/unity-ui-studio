@@ -1166,4 +1166,39 @@ export const pt: Record<TranslationKey, string> = {
   'inspector.comments.emptyElement': 'Ainda não há notas anexadas a este elemento.',
   'modal.export.commentsOmittedNote':
     '{count} comentário(s)/nota(s) do Studio neste escopo são mantidos localmente no Unity UI Studio e omitidos na exportação para Unity.',
+
+  'updater.badge.downloading': 'Atualizando {percent}%',
+  'updater.badge.downloadingTooltip':
+    'Baixando atualização incremental v{version} ({percent}%)...',
+  'updater.badge.ready': 'Atualizar v{version}',
+  'updater.badge.readyTooltip':
+    'Unity UI Studio v{version} pronto — clique para revisar e reiniciar',
+  'updater.badge.shell': 'Nova v{version}',
+  'updater.badge.shellTooltip':
+    'Unity UI Studio v{version} requer baixar o novo instalador',
+  'updater.badge.rollback': 'Atualização Revertida',
+  'updater.badge.rollbackTooltip':
+    'A v{failedVersion} falhou ao iniciar e foi revertida automaticamente para a v{restoredVersion}',
+
+  'updater.modal.titleReady': 'Atualização Pronta para Instalar',
+  'updater.modal.titleShell': 'Novo Instalador Disponível',
+  'updater.modal.titleDownloading': 'Baixando Atualização Incremental',
+  'updater.modal.titleDefault': 'Atualizações do Unity UI Studio',
+  'updater.modal.currentVersion': 'Versão Atual',
+  'updater.modal.newVersion': 'Nova Versão',
+  'updater.modal.rollbackTitle':
+    'Rollback automático: a v{failedVersion} falhou ao iniciar e a v{restoredVersion} foi restaurada.',
+  'updater.modal.downloadingProgress': 'Baixando chunks do diff ({percent}%)...',
+  'updater.modal.verifiedReady': 'Verificado (Ed25519 + SHA-256) e pronto para aplicar',
+  'updater.modal.diffSavings':
+    'Diff incremental: baixado {downloaded} de {fullSize} ({reusedPercent}% reutilizado localmente).',
+  'updater.modal.shellDescription':
+    'A versão v{version} inclui uma atualização estrutural do runtime Electron que não pode ser aplicada via patch incremental nesta instalação. Baixe o novo instalador na GitHub Release para atualizar.',
+  'updater.modal.releaseNotes': 'Novidades',
+  'updater.modal.viewOnGithub': 'Ver no GitHub',
+  'updater.modal.checkAgain': 'Verificar novamente',
+  'updater.modal.later': 'Mais tarde',
+  'updater.modal.saveAndRestart': 'Salvar e Reiniciar Agora',
+  'updater.modal.restarting': 'Reiniciando...',
+  'updater.modal.downloadInstaller': 'Baixar Instalador',
 };

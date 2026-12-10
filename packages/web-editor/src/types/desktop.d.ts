@@ -1,11 +1,76 @@
 import type { SupportedLocale } from '@unity-ui-studio/schema';
 
+export type DesktopUpdateDistributionType =
+  | 'nsis'
+  | 'portable'
+  | 'mac-signed'
+  | 'mac-unsigned'
+  | 'dev';
+
+export type DesktopUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'downloading'
+  | 'ready-to-install'
+  | 'shell-update-required'
+  | 'error';
+
+export type DesktopUpdateInstallKind =
+  | 'app-diff'
+  | 'shell-installer'
+  | 'manual-download';
+
+export interface DesktopUpdateProgress {
+  percent: number;
+  downloadedBytes: number;
+  totalDiffBytes: number;
+  fullPayloadBytes: number;
+  reusedPercent: number;
+  filesTotal: number;
+  filesUpdated: number;
+}
+
+export interface DesktopUpdateRollbackNotice {
+  failedVersion: string;
+  restoredVersion: string;
+  at: string;
+  reason: string;
+}
+
+export interface DesktopUpdateSnapshot {
+  phase: DesktopUpdatePhase;
+  currentVersion: string;
+  shellVersion: string;
+  bundledVersion: string;
+  distributionType: DesktopUpdateDistributionType;
+  isPackaged: boolean;
+  availableVersion: string | null;
+  installKind: DesktopUpdateInstallKind | null;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+  downloadUrl: string | null;
+  progress: DesktopUpdateProgress | null;
+  lastCheckedAt: string | null;
+  errorMessage: string | null;
+  rollbackNotice: DesktopUpdateRollbackNotice | null;
+}
+
 export interface UIStudioDesktopBridge {
   isDesktop: boolean;
   platform: string;
   pickFolder: (defaultPath?: string, title?: string) => Promise<string | null>;
   setLocale?: (locale: SupportedLocale) => Promise<void>;
   writeClipboard?: (text: string) => Promise<boolean>;
+  getUpdateState?: () => Promise<DesktopUpdateSnapshot>;
+  checkForUpdates?: () => Promise<DesktopUpdateSnapshot>;
+  downloadUpdate?: () => Promise<DesktopUpdateSnapshot>;
+  installAndRestart?: () => Promise<void>;
+  openReleasePage?: (url?: string) => Promise<void>;
+  dismissRollbackNotice?: () => Promise<DesktopUpdateSnapshot>;
+  onUpdateStatus?: (
+    callback: (status: DesktopUpdateSnapshot) => void
+  ) => () => void;
 }
 
 declare global {

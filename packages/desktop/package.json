@@ -7,7 +7,7 @@
   "type": "module",
   "main": "./dist/main.cjs",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --platform=node --target=node22 --format=cjs --external:electron --outfile=dist/main.cjs && esbuild ../cli/src/cli.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/uistudio.cjs",
+    "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "electron .",
     "dist:dir": "electron-builder --config electron-builder.yml --dir --publish never",
@@ -19,6 +19,7 @@
     "@unity-ui-studio/bridge-server": "*",
     "electron": "35.7.5",
     "electron-builder": "^25.1.8",
+    "electron-updater": "^6.8.11",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.2"
   }

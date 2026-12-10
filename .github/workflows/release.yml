@@ -10,8 +10,65 @@ permissions:
   contents: write
 
 jobs:
+  update-payload:
+    name: Build & Sign Incremental Update Payload
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify monorepo version consistency
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            node scripts/version-sync.mjs --check --tag "${GITHUB_REF_NAME}"
+          else
+            npm run version:check
+          fi
+
+      - name: Build, typecheck & test
+        run: |
+          npm run build
+          npm run typecheck
+          npm test
+
+      - name: Build & sign incremental update pack
+        env:
+          UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            node scripts/build-update-pack.mjs
+          else
+            if [ -n "$UPDATE_SIGNING_PRIVATE_KEY" ]; then
+              node scripts/build-update-pack.mjs
+            else
+              echo "::warning::UPDATE_SIGNING_PRIVATE_KEY not set; generating unsigned dry-run manifest for workflow_dispatch."
+              node scripts/build-update-pack.mjs --allow-unsigned
+            fi
+          fi
+
+      - name: Upload incremental update payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: unity-ui-studio-update-payload
+          path: |
+            release/app-update-manifest.json
+            release/app-update-*.pack
+          if-no-files-found: error
+
   build:
     name: Build (${{ matrix.os }})
+    needs: update-payload
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -39,12 +96,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build, typecheck & test
-        run: |
-          npm run build
-          npm run typecheck
-          npm test
-
       - name: Build standalone installer
         shell: bash
         env:
@@ -54,6 +105,9 @@ jobs:
           if [ -z "$CSC_LINK" ]; then
             unset CSC_LINK CSC_KEY_PASSWORD
             export CSC_IDENTITY_AUTO_DISCOVERY=false
+            export MAC_SIGNED=false
+          else
+            export MAC_SIGNED=true
           fi
           chmod +x packages/desktop/bin/uistudio || true
           npm run ${{ matrix.dist_script }}
@@ -66,12 +120,14 @@ jobs:
             release/*.exe
             release/*.dmg
             release/*.zip
+            release/*.blockmap
+            release/latest*.yml
             ${{ matrix.include_cli_doc }}
           if-no-files-found: error
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [update-payload, build]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -88,5 +144,9 @@ jobs:
             release-artifacts/**/*.exe
             release-artifacts/**/*.dmg
             release-artifacts/**/*.zip
+            release-artifacts/**/*.blockmap
+            release-artifacts/**/latest*.yml
+            release-artifacts/**/app-update-manifest.json
+            release-artifacts/**/app-update-*.pack
             release-artifacts/**/CLI.md
           generate_release_notes: true

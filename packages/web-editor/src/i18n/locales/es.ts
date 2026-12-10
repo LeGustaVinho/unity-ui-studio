@@ -1181,4 +1181,39 @@ export const es: Record<TranslationKey, string> = {
   'inspector.comments.emptyElement': 'Todavía no hay notas ancladas a este elemento.',
   'modal.export.commentsOmittedNote':
     '{count} comentario(s)/nota(s) de Studio en este alcance se mantienen localmente en Unity UI Studio y se omiten al exportar a Unity.',
+
+  'updater.badge.downloading': 'Actualizando {percent}%',
+  'updater.badge.downloadingTooltip':
+    'Descargando actualización incremental v{version} ({percent}%)...',
+  'updater.badge.ready': 'Actualizar v{version}',
+  'updater.badge.readyTooltip':
+    'Unity UI Studio v{version} está listo — haz clic para revisar y reiniciar',
+  'updater.badge.shell': 'Nueva v{version}',
+  'updater.badge.shellTooltip':
+    'Unity UI Studio v{version} requiere descargar el nuevo instalador',
+  'updater.badge.rollback': 'Actualización Revertida',
+  'updater.badge.rollbackTooltip':
+    'La v{failedVersion} falló al iniciar y se restauró automáticamente la v{restoredVersion}',
+
+  'updater.modal.titleReady': 'Actualización Lista para Instalar',
+  'updater.modal.titleShell': 'Nuevo Instalador Disponible',
+  'updater.modal.titleDownloading': 'Descargando Actualización Incremental',
+  'updater.modal.titleDefault': 'Actualizaciones de Unity UI Studio',
+  'updater.modal.currentVersion': 'Versión Actual',
+  'updater.modal.newVersion': 'Nueva Versión',
+  'updater.modal.rollbackTitle':
+    'Reversión automática: la v{failedVersion} falló al arrancar y se restauró la v{restoredVersion}.',
+  'updater.modal.downloadingProgress': 'Descargando bloques diff ({percent}%)...',
+  'updater.modal.verifiedReady': 'Verificado (Ed25519 + SHA-256) y listo para aplicar',
+  'updater.modal.diffSavings':
+    'Diff incremental: descargado {downloaded} de {fullSize} ({reusedPercent}% reutilizado localmente).',
+  'updater.modal.shellDescription':
+    'La versión v{version} incluye una actualización estructural del runtime Electron que no puede aplicarse mediante parche incremental en esta instalación. Descarga el nuevo instalador en GitHub Releases.',
+  'updater.modal.releaseNotes': 'Novedades',
+  'updater.modal.viewOnGithub': 'Ver en GitHub',
+  'updater.modal.checkAgain': 'Comprobar de nuevo',
+  'updater.modal.later': 'Más tarde',
+  'updater.modal.saveAndRestart': 'Guardar y Reiniciar Ahora',
+  'updater.modal.restarting': 'Reiniciando...',
+  'updater.modal.downloadInstaller': 'Descargar Instalador',
 };

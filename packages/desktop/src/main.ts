@@ -1,47 +1,46 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {
   app,
   BrowserWindow,
-  clipboard,
   dialog,
   ipcMain,
-  Menu,
   nativeImage,
   shell,
 } from 'electron';
+import type {
+  DesktopRuntimeHandle,
+  DesktopRuntimeModule,
+  ShellRuntimeContext,
+} from './runtimeContract.js';
 import {
-  createBridgeServer,
-  detectLocalUnityProject,
-  loadWorkspaceConfig,
-  saveWorkspaceLocale,
-} from '@unity-ui-studio/bridge-server';
-import {
-  LOCALE_METADATA,
-  normalizeLocale,
-  SUPPORTED_LOCALES,
-  type SupportedLocale,
-} from '@unity-ui-studio/schema';
-import { tDesktop } from './i18n.js';
+  CURRENT_SHELL_ABI_VERSION,
+  getDefaultUpdatesRootDir,
+  HybridUpdateManager,
+  markBootHealthy,
+  quarantineFailedBoot,
+  resolveBootRelease,
+  resolveUpdatePublicKey,
+  type BundledPaths,
+  type LocalReuseSource,
+  type ResolvedBootTarget,
+  type UpdateStatusSnapshot,
+} from './updater/index.js';
+
+declare const __UISTUDIO_MAC_SIGNED__: boolean | undefined;
+
+const IS_MAC_SIGNED =
+  typeof __UISTUDIO_MAC_SIGNED__ !== 'undefined' && __UISTUDIO_MAC_SIGNED__ === true;
 
 const desktopRoot = app.getAppPath();
 const studioRoot = path.resolve(desktopRoot, '..', '..');
-const webDistDir = app.isPackaged
-  ? path.join(process.resourcesPath, 'web-editor')
-  : path.join(studioRoot, 'packages', 'web-editor', 'dist');
-const bundledUnityPackageDir = app.isPackaged
-  ? path.join(process.resourcesPath, 'unity-package')
-  : path.join(studioRoot, 'packages', 'unity-package');
+const shellVersion = app.getVersion();
 const iconPngPath = app.isPackaged
   ? path.join(process.resourcesPath, 'assets', 'icon.png')
   : path.join(desktopRoot, 'assets', 'icon.png');
-const cliDocPath = app.isPackaged
-  ? process.platform === 'darwin'
-    ? path.resolve(path.dirname(process.execPath), '..', 'CLI.md')
-    : path.join(path.dirname(process.execPath), 'CLI.md')
-  : path.join(studioRoot, 'CLI.md');
 const preloadPath = path.join(desktopRoot, 'preload.cjs');
 
 // Packaged macOS apps launched from Finder/Dock do not inherit ~/.zshrc PATH; enrich common bin dirs.
@@ -60,12 +59,12 @@ if (process.platform === 'darwin') {
 }
 
 const BRIDGE_PORT = Number(process.env.PORT ?? 4173);
+const BOOT_HEALTH_TIMEOUT_MS = 15_000;
 
 let mainWindow: BrowserWindow | null = null;
 let ownedServer: http.Server | null = null;
-let getActiveProjectsRoot: () => string | null = () => null;
-let activeUrl = `http://localhost:${BRIDGE_PORT}`;
-let currentLocale: SupportedLocale = 'en';
+let runtimeHandle: DesktopRuntimeHandle | null = null;
+let updateManager: HybridUpdateManager | null = null;
 
 // Prevent duplicate desktop windows when a user double-clicks the launcher again
 const gotLock = app.requestSingleInstanceLock();
@@ -81,215 +80,114 @@ if (!gotLock) {
   });
 }
 
-async function isBridgeAlreadyHealthy(port: number): Promise<boolean> {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/health`);
-    if (!res.ok) return false;
-    const data = (await res.json()) as { ok?: boolean; service?: string };
-    return Boolean(data?.ok && data?.service === 'unity-ui-studio-bridge');
-  } catch {
-    return false;
-  }
+function getBundledPaths(): BundledPaths {
+  const cliDocPath = app.isPackaged
+    ? process.platform === 'darwin'
+      ? path.resolve(path.dirname(process.execPath), '..', 'CLI.md')
+      : path.join(path.dirname(process.execPath), 'CLI.md')
+    : path.join(studioRoot, 'CLI.md');
+
+  return {
+    version: shellVersion,
+    shellVersion,
+    shellAbiVersion: CURRENT_SHELL_ABI_VERSION,
+    runtimePath: app.isPackaged
+      ? path.join(process.resourcesPath, 'runtime', 'app-runtime.cjs')
+      : path.join(desktopRoot, 'dist', 'app-runtime.cjs'),
+    webDistDir: app.isPackaged
+      ? path.join(process.resourcesPath, 'web-editor')
+      : path.join(studioRoot, 'packages', 'web-editor', 'dist'),
+    bundledUnityPackageDir: app.isPackaged
+      ? path.join(process.resourcesPath, 'unity-package')
+      : path.join(studioRoot, 'packages', 'unity-package'),
+    cliScriptPath: app.isPackaged
+      ? path.join(process.resourcesPath, 'cli', 'uistudio-bundled.cjs')
+      : path.join(desktopRoot, 'dist', 'uistudio-bundled.cjs'),
+    cliDocPath,
+    bundledManifestPath: app.isPackaged
+      ? path.join(process.resourcesPath, 'bundled-manifest.json')
+      : path.join(desktopRoot, 'dist', 'bundled-manifest.json'),
+  };
 }
 
-async function isViteDevHealthy(): Promise<boolean> {
-  try {
-    const res = await fetch('http://127.0.0.1:5173');
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-async function ensureBackendRunning(): Promise<string> {
-  // If Unity UI Studio Bridge is already running (e.g. npm run dev), reuse it cleanly
-  if (await isBridgeAlreadyHealthy(BRIDGE_PORT)) {
-    if (await isViteDevHealthy()) {
-      return 'http://localhost:5173';
-    }
-    return `http://localhost:${BRIDGE_PORT}`;
-  }
-
-  const defaultUnityProjectPath = detectLocalUnityProject(
-    app.isPackaged ? process.cwd() : studioRoot
-  );
-  const { server, getProjectsRoot } = createBridgeServer({
-    port: BRIDGE_PORT,
-    defaultUnityProjectPath,
-    webDistDir,
-    bundledUnityPackageDir,
-  });
-  getActiveProjectsRoot = getProjectsRoot;
-
-  await new Promise<void>((resolve, reject) => {
-    const onError = (err: NodeJS.ErrnoException) => {
-      server.off('listening', onListening);
-      reject(err);
-    };
-    const onListening = () => {
-      server.off('error', onError);
-      resolve();
-    };
-    server.once('error', onError);
-    server.once('listening', onListening);
-    server.listen(BRIDGE_PORT, '127.0.0.1');
-  });
-
-  ownedServer = server;
-  return `http://localhost:${BRIDGE_PORT}`;
-}
-
-function applyDesktopLocale(
-  nextLocale: SupportedLocale,
-  notifyRenderer = false
-) {
-  currentLocale = normalizeLocale(nextLocale);
-  buildAppMenu(currentLocale);
-  void saveWorkspaceLocale(currentLocale).catch(() => undefined);
-  if (notifyRenderer && mainWindow && !mainWindow.isDestroyed()) {
-    void mainWindow.webContents.executeJavaScript(
-      `window.__uistudioI18n?.setLocale(${JSON.stringify(currentLocale)})`
+function resolveBundledManifestFile(
+  bundled: BundledPaths,
+  manifestRelPath: string
+): string | null {
+  if (manifestRelPath === 'runtime/app-runtime.cjs') return bundled.runtimePath;
+  if (manifestRelPath === 'cli/uistudio.cjs') return bundled.cliScriptPath;
+  if (manifestRelPath === 'CLI.md') return bundled.cliDocPath;
+  if (manifestRelPath.startsWith('web-editor/')) {
+    return path.join(
+      bundled.webDistDir,
+      ...manifestRelPath.slice('web-editor/'.length).split('/')
     );
   }
+  if (manifestRelPath.startsWith('unity-package/')) {
+    return path.join(
+      bundled.bundledUnityPackageDir,
+      ...manifestRelPath.slice('unity-package/'.length).split('/')
+    );
+  }
+  return null;
 }
 
-function buildAppMenu(locale: SupportedLocale = currentLocale) {
-  const t = (key: Parameters<typeof tDesktop>[1]) => tDesktop(locale, key);
-  const isMac = process.platform === 'darwin';
-  const template: Electron.MenuItemConstructorOptions[] = [
-    ...(isMac
-      ? [
-          {
-            label: app.name,
-            submenu: [
-              { role: 'about' as const, label: t('menu.about') },
-              { type: 'separator' as const },
-              { role: 'hide' as const, label: t('menu.hide') },
-              { role: 'hideOthers' as const, label: t('menu.hideOthers') },
-              { role: 'unhide' as const, label: t('menu.unhide') },
-              { type: 'separator' as const },
-              { role: 'quit' as const, label: t('menu.quit') },
-            ],
-          },
-        ]
-      : []),
-    {
-      label: t('menu.file'),
-      submenu: [
-        {
-          label: t('menu.openInBrowser'),
-          click: () => {
-            void shell.openExternal(activeUrl);
-          },
-        },
-        {
-          label: t('menu.openFeaturesRoot'),
-          click: () => {
-            const currentRoot = getActiveProjectsRoot();
-            if (currentRoot && fs.existsSync(currentRoot)) {
-              void shell.openPath(currentRoot);
-            } else {
-              void dialog.showMessageBox({
-                type: 'info',
-                title: tDesktop(currentLocale, 'dialog.rootNotConfiguredTitle'),
-                message: tDesktop(
-                  currentLocale,
-                  'dialog.rootNotConfiguredMessage'
-                ),
-              });
-            }
-          },
-        },
-        {
-          label: t('menu.openCliDocs'),
-          click: () => {
-            if (fs.existsSync(cliDocPath)) {
-              void shell.openPath(cliDocPath);
-            } else {
-              void dialog.showMessageBox({
-                type: 'info',
-                title: tDesktop(currentLocale, 'dialog.cliDocNotFoundTitle'),
-                message: tDesktop(
-                  currentLocale,
-                  'dialog.cliDocNotFoundMessage',
-                  { cliDocPath }
-                ),
-              });
-            }
-          },
-        },
-        { type: 'separator' },
-        isMac
-          ? { role: 'close', label: t('menu.close') }
-          : { role: 'quit', label: t('menu.quit') },
-      ],
-    },
-    {
-      label: t('menu.edit'),
-      submenu: [
-        {
-          label: t('menu.undo'),
-          accelerator: 'CmdOrCtrl+Z',
-          click: () => {
-            if (!mainWindow || mainWindow.isDestroyed()) return;
-            void mainWindow.webContents.executeJavaScript(
-              'window.__uistudioHistory?.undo()'
-            );
-          },
-        },
-        {
-          label: t('menu.redo'),
-          accelerator: isMac ? 'Cmd+Shift+Z' : 'Ctrl+Y',
-          click: () => {
-            if (!mainWindow || mainWindow.isDestroyed()) return;
-            void mainWindow.webContents.executeJavaScript(
-              'window.__uistudioHistory?.redo()'
-            );
-          },
-        },
-        { type: 'separator' },
-        { role: 'cut', label: t('menu.cut') },
-        { role: 'copy', label: t('menu.copy') },
-        { role: 'paste', label: t('menu.paste') },
-        { role: 'selectAll', label: t('menu.selectAll') },
-      ],
-    },
-    {
-      label: t('menu.view'),
-      submenu: [
-        { role: 'reload', label: t('menu.reload') },
-        { role: 'forceReload', label: t('menu.forceReload') },
-        { role: 'toggleDevTools', label: t('menu.toggleDevTools') },
-        { type: 'separator' },
-        { role: 'resetZoom', label: t('menu.resetZoom') },
-        { role: 'zoomIn', label: t('menu.zoomIn') },
-        { role: 'zoomOut', label: t('menu.zoomOut') },
-        { type: 'separator' },
-        { role: 'togglefullscreen', label: t('menu.toggleFullscreen') },
-        { type: 'separator' },
-        {
-          label: t('menu.language'),
-          submenu: SUPPORTED_LOCALES.map((code) => ({
-            label: LOCALE_METADATA[code].nativeName,
-            type: 'radio' as const,
-            checked: locale === code,
-            click: () => applyDesktopLocale(code, true),
-          })),
-        },
-      ],
-    },
-    {
-      label: t('menu.window'),
-      submenu: [
-        { role: 'minimize', label: t('menu.minimize') },
-        { role: 'close', label: t('menu.close') },
-      ],
-    },
-  ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+function buildLocalReuseSources(
+  bootTarget: ResolvedBootTarget,
+  bundled: BundledPaths
+): LocalReuseSource[] {
+  const sources: LocalReuseSource[] = [];
+  if (bootTarget.source === 'staged' && bootTarget.releaseDir && bootTarget.manifestPath) {
+    const releaseDir = bootTarget.releaseDir;
+    sources.push({
+      manifestPath: bootTarget.manifestPath,
+      resolveFilePath: (rel) => path.join(releaseDir, ...rel.split('/')),
+    });
+  }
+  if (bundled.bundledManifestPath && fs.existsSync(bundled.bundledManifestPath)) {
+    sources.push({
+      manifestPath: bundled.bundledManifestPath,
+      resolveFilePath: (rel) => resolveBundledManifestFile(bundled, rel),
+    });
+  }
+  return sources;
 }
 
-function createMainWindow(url: string) {
+function broadcastUpdateStatus(snapshot: UpdateStatusSnapshot) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('uistudio:updater:status', snapshot);
+  }
+}
+
+async function drainOwnedServer(): Promise<void> {
+  if (runtimeHandle) {
+    try {
+      await runtimeHandle.shutdown();
+    } catch {
+      // ignore shutdown error
+    }
+    runtimeHandle = null;
+  }
+  if (ownedServer) {
+    const srv = ownedServer;
+    ownedServer = null;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1500);
+      try {
+        srv.closeAllConnections?.();
+        srv.close(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  }
+}
+
+function createMainWindow(url: string, onFirstLoad?: () => void): BrowserWindow {
   const icon = fs.existsSync(iconPngPath)
     ? nativeImage.createFromPath(iconPngPath)
     : undefined;
@@ -314,6 +212,13 @@ function createMainWindow(url: string) {
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
     mainWindow?.focus();
+  });
+
+  mainWindow.webContents.once('did-finish-load', () => {
+    onFirstLoad?.();
+    if (updateManager) {
+      broadcastUpdateStatus(updateManager.getSnapshot());
+    }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
@@ -342,76 +247,225 @@ function createMainWindow(url: string) {
   });
 
   void mainWindow.loadURL(url);
+  return mainWindow;
 }
 
-ipcMain.handle(
-  'uistudio:pick-folder',
-  async (
-    _event,
-    defaultPath?: string,
-    title?: string
-  ): Promise<string | null> => {
-    const win = mainWindow ?? BrowserWindow.getFocusedWindow() ?? undefined;
-    const opts: Electron.OpenDialogOptions = {
-      title: title || tDesktop(currentLocale, 'dialog.selectFolder'),
-      properties: ['openDirectory', 'createDirectory'],
-    };
-    if (defaultPath && fs.existsSync(defaultPath)) {
-      opts.defaultPath = defaultPath;
+function registerUpdaterIpc(mgr: HybridUpdateManager) {
+  ipcMain.removeHandler('uistudio:updater:get-state');
+  ipcMain.handle('uistudio:updater:get-state', () => mgr.getSnapshot());
+
+  ipcMain.removeHandler('uistudio:updater:check');
+  ipcMain.handle('uistudio:updater:check', () =>
+    mgr.checkForUpdates({ autoDownload: true, manual: true })
+  );
+
+  ipcMain.removeHandler('uistudio:updater:download');
+  ipcMain.handle('uistudio:updater:download', () => mgr.downloadLatestDiff());
+
+  ipcMain.removeHandler('uistudio:updater:install-and-restart');
+  ipcMain.handle('uistudio:updater:install-and-restart', async () => {
+    await mgr.installAndRestart();
+  });
+
+  ipcMain.removeHandler('uistudio:updater:open-release-page');
+  ipcMain.handle(
+    'uistudio:updater:open-release-page',
+    async (_event, url?: string) => {
+      await mgr.openReleasePage(typeof url === 'string' ? url : undefined);
     }
-    const result = win
-      ? await dialog.showOpenDialog(win, opts)
-      : await dialog.showOpenDialog(opts);
-    if (result.canceled || result.filePaths.length === 0) return null;
-    return result.filePaths[0];
+  );
+
+  ipcMain.removeHandler('uistudio:updater:dismiss-rollback');
+  ipcMain.handle('uistudio:updater:dismiss-rollback', () =>
+    mgr.dismissRollbackNotice()
+  );
+}
+
+function loadRuntimeModule(runtimePath: string): DesktopRuntimeModule {
+  const req = createRequire(path.join(desktopRoot, 'package.json'));
+  // Clear cached module in case of in-process rollback retry
+  try {
+    const resolved = req.resolve(runtimePath);
+    delete req.cache[resolved];
+  } catch {
+    // ignore
   }
-);
-
-ipcMain.handle('uistudio:set-locale', async (_event, nextLocale: string) => {
-  applyDesktopLocale(normalizeLocale(nextLocale), false);
-});
-
-ipcMain.handle('uistudio:write-clipboard', async (_event, text: string) => {
-  if (typeof text === 'string') {
-    clipboard.writeText(text);
-    return true;
-  }
-  return false;
-});
-
-app.whenReady().then(async () => {
-  app.setName('Unity UI Studio');
-  const savedConfig = loadWorkspaceConfig();
-  currentLocale = savedConfig.locale ?? normalizeLocale(app.getLocale());
-  buildAppMenu(currentLocale);
-
-  if (!fs.existsSync(path.join(webDistDir, 'index.html'))) {
-    dialog.showErrorBox(
-      tDesktop(currentLocale, 'dialog.buildRequiredTitle'),
-      tDesktop(currentLocale, 'dialog.buildRequiredMessage', { webDistDir })
+  const mod = req(runtimePath) as Partial<DesktopRuntimeModule>;
+  if (typeof mod?.startDesktopRuntime !== 'function') {
+    throw new Error(
+      `Invalid desktop runtime module at "${runtimePath}": missing startDesktopRuntime export.`
     );
-    app.quit();
-    return;
   }
+  return mod as DesktopRuntimeModule;
+}
+
+async function bootDesktopShell() {
+  const bundled = getBundledPaths();
+  const updatesRootDir = getDefaultUpdatesRootDir();
+  const customFeedBaseUrl = process.env.UISTUDIO_UPDATE_FEED_URL?.trim() || null;
+
+  // In dev mode (non-packaged) without an explicit mock feed, always boot local workspace code
+  const allowStagedUpdates = app.isPackaged || Boolean(customFeedBaseUrl);
+  let target: ResolvedBootTarget = allowStagedUpdates
+    ? resolveBootRelease(bundled, updatesRootDir)
+    : {
+        source: 'bundled',
+        version: bundled.version,
+        shellVersion: bundled.shellVersion,
+        isPendingCandidate: false,
+        releaseDir: null,
+        runtimePath: bundled.runtimePath,
+        webDistDir: bundled.webDistDir,
+        bundledUnityPackageDir: bundled.bundledUnityPackageDir,
+        cliScriptPath: bundled.cliScriptPath,
+        cliDocPath: bundled.cliDocPath,
+        manifestPath: bundled.bundledManifestPath,
+        rollbackNotice: null,
+      };
+
+  const launchTarget = async (bootTarget: ResolvedBootTarget): Promise<void> => {
+    let bootHealthyMarked = false;
+    let bootWatchdog: ReturnType<typeof setTimeout> | null = null;
+
+    const markHealthyOnce = () => {
+      if (bootHealthyMarked) return;
+      bootHealthyMarked = true;
+      if (bootWatchdog) {
+        clearTimeout(bootWatchdog);
+        bootWatchdog = null;
+      }
+      if (allowStagedUpdates && bootTarget.source === 'staged') {
+        markBootHealthy(bootTarget.version, bundled.version, updatesRootDir);
+      }
+    };
+
+    const mgr = new HybridUpdateManager({
+      currentVersion: bootTarget.version,
+      shellVersion: bundled.shellVersion,
+      bundledVersion: bundled.version,
+      shellAbiVersion: CURRENT_SHELL_ABI_VERSION,
+      isPackaged: app.isPackaged,
+      isMacSigned: IS_MAC_SIGNED,
+      updatesRootDir,
+      localSources: buildLocalReuseSources(bootTarget, bundled),
+      publicKeyPem: resolveUpdatePublicKey(app.isPackaged),
+      rollbackNotice: bootTarget.rollbackNotice,
+      customFeedBaseUrl: allowStagedUpdates ? customFeedBaseUrl : null,
+      onOpenExternalUrl: async (url) => {
+        if (/^https?:\/\//i.test(url)) {
+          await shell.openExternal(url);
+        }
+      },
+      onBeforeShellInstall: async () => {
+        mgr.stopBackgroundPolling();
+        await drainOwnedServer();
+      },
+      onRelaunchApp: async () => {
+        mgr.stopBackgroundPolling();
+        await drainOwnedServer();
+        app.releaseSingleInstanceLock();
+        app.relaunch();
+        app.exit(0);
+      },
+    });
+
+    updateManager = mgr;
+    mgr.subscribe((snap) => broadcastUpdateStatus(snap));
+    registerUpdaterIpc(mgr);
+
+    if (bootTarget.source === 'staged' && bootTarget.isPendingCandidate) {
+      bootWatchdog = setTimeout(() => {
+        if (!bootHealthyMarked) {
+          quarantineFailedBoot(
+            bootTarget.version,
+            `Timed out waiting ${BOOT_HEALTH_TIMEOUT_MS}ms for initial window load`,
+            bundled.version,
+            updatesRootDir
+          );
+          void drainOwnedServer().finally(() => {
+            app.releaseSingleInstanceLock();
+            app.relaunch();
+            app.exit(1);
+          });
+        }
+      }, BOOT_HEALTH_TIMEOUT_MS);
+    }
+
+    const ctx: ShellRuntimeContext = {
+      isPackaged: app.isPackaged,
+      effectiveVersion: bootTarget.version,
+      shellVersion: bundled.shellVersion,
+      bundledVersion: bundled.version,
+      webDistDir: bootTarget.webDistDir,
+      bundledUnityPackageDir: bootTarget.bundledUnityPackageDir,
+      iconPngPath,
+      cliDocPath: bootTarget.cliDocPath,
+      studioRoot,
+      bridgePort: BRIDGE_PORT,
+      createMainWindow,
+      getMainWindow: () => mainWindow,
+      markBootHealthy: markHealthyOnce,
+      registerServerHandle: (srv) => {
+        ownedServer = srv;
+      },
+      updater: {
+        getSnapshot: () => mgr.getSnapshot(),
+        subscribe: (listener) => mgr.subscribe(listener),
+        checkForUpdates: (opts) => mgr.checkForUpdates(opts),
+        downloadLatestDiff: () => mgr.downloadLatestDiff(),
+        installAndRestart: () => mgr.installAndRestart(),
+        openReleasePage: (url) => mgr.openReleasePage(url),
+      },
+    };
+
+    const runtimeMod = loadRuntimeModule(bootTarget.runtimePath);
+    runtimeHandle = await runtimeMod.startDesktopRuntime(ctx);
+    mgr.startBackgroundPolling();
+  };
 
   try {
-    activeUrl = await ensureBackendRunning();
-    createMainWindow(activeUrl);
+    await launchTarget(target);
   } catch (err) {
+    // Immediate in-process rollback if a staged release failed to load/start
+    if (allowStagedUpdates && target.source === 'staged') {
+      const reason = err instanceof Error ? err.message : String(err);
+      const notice = quarantineFailedBoot(
+        target.version,
+        reason,
+        bundled.version,
+        updatesRootDir
+      );
+      await drainOwnedServer();
+      const fallback = resolveBootRelease(bundled, updatesRootDir);
+      target = { ...fallback, rollbackNotice: notice };
+      try {
+        await launchTarget(target);
+        return;
+      } catch (fallbackErr) {
+        dialog.showErrorBox(
+          'Unity UI Studio — Failed to Start',
+          fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)
+        );
+        app.quit();
+        return;
+      }
+    }
+
     dialog.showErrorBox(
-      tDesktop(currentLocale, 'dialog.failedStartTitle'),
-      tDesktop(currentLocale, 'dialog.failedStartMessage', {
-        port: BRIDGE_PORT,
-        error: err instanceof Error ? err.message : String(err),
-      })
+      'Unity UI Studio — Failed to Start',
+      err instanceof Error ? err.message : String(err)
     );
     app.quit();
   }
+}
+
+app.whenReady().then(async () => {
+  if (!gotLock) return;
+  app.setName('Unity UI Studio');
+  await bootDesktopShell();
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow(activeUrl);
-    }
+    runtimeHandle?.handleActivate();
   });
 });
 
@@ -422,8 +476,10 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  updateManager?.stopBackgroundPolling();
   if (ownedServer) {
     try {
+      ownedServer.closeAllConnections?.();
       ownedServer.close();
     } catch {
       // ignore close errors

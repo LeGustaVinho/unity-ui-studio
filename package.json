@@ -24,7 +24,11 @@
     "dist:mac": "npm run build && npm run dist:mac -w @unity-ui-studio/desktop",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "npm run typecheck -w @unity-ui-studio/schema && npm run typecheck -w @unity-ui-studio/layout-engine && npm run typecheck -w @unity-ui-studio/bridge-server && npm run typecheck -w @unity-ui-studio/cli && npm run typecheck -w @unity-ui-studio/web-editor && npm run typecheck -w @unity-ui-studio/desktop"
+    "typecheck": "npm run typecheck -w @unity-ui-studio/schema && npm run typecheck -w @unity-ui-studio/layout-engine && npm run typecheck -w @unity-ui-studio/bridge-server && npm run typecheck -w @unity-ui-studio/cli && npm run typecheck -w @unity-ui-studio/web-editor && npm run typecheck -w @unity-ui-studio/desktop",
+    "version:check": "node scripts/version-sync.mjs --check",
+    "version:sync": "node scripts/version-sync.mjs",
+    "updater:keygen": "node scripts/generate-update-keypair.mjs",
+    "updater:pack": "node scripts/build-update-pack.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

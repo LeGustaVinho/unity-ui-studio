@@ -26,6 +26,10 @@ export const desktopEn = {
   'menu.toggleFullscreen': 'Toggle Full Screen',
   'menu.language': 'Language',
   'menu.window': 'Window',
+  'menu.help': 'Help',
+  'menu.checkForUpdates': 'Check for Updates...',
+  'menu.installUpdate': 'Restart to Update (v{version})',
+  'menu.versionLabel': 'Version {version}',
   'menu.minimize': 'Minimize',
   'menu.close': 'Close',
   'menu.quit': 'Quit',
@@ -47,6 +51,21 @@ export const desktopEn = {
   'dialog.failedStartTitle': 'Unity UI Studio — Failed to Start',
   'dialog.failedStartMessage':
     'Could not start the embedded Bridge Server on port {port}.\n\n{error}',
+  'dialog.upToDateTitle': 'Unity UI Studio is Up to Date',
+  'dialog.upToDateMessage':
+    'You are already running the latest version (v{version}).',
+  'dialog.updateReadyTitle': 'Update Ready to Install',
+  'dialog.updateReadyMessage':
+    'Unity UI Studio v{version} has been downloaded and verified. Restart now to apply the update?',
+  'dialog.shellUpdateTitle': 'Installer Update Available',
+  'dialog.shellUpdateMessage':
+    'Unity UI Studio v{version} includes an Electron runtime upgrade and requires downloading the new installer.',
+  'dialog.updateErrorTitle': 'Update Check Failed',
+  'dialog.updateErrorMessage':
+    'Could not check for updates right now.\n\n{error}',
+  'dialog.restartNow': 'Restart Now',
+  'dialog.downloadInstaller': 'Download Installer',
+  'dialog.later': 'Later',
 } as const;
 
 export type DesktopTranslationKey = keyof typeof desktopEn;
@@ -73,6 +92,10 @@ export const desktopPt: Record<DesktopTranslationKey, string> = {
   'menu.toggleFullscreen': 'Tela Cheia',
   'menu.language': 'Idioma',
   'menu.window': 'Janela',
+  'menu.help': 'Ajuda',
+  'menu.checkForUpdates': 'Verificar atualizações...',
+  'menu.installUpdate': 'Reiniciar para atualizar (v{version})',
+  'menu.versionLabel': 'Versão {version}',
   'menu.minimize': 'Minimizar',
   'menu.close': 'Fechar',
   'menu.quit': 'Sair',
@@ -94,6 +117,21 @@ export const desktopPt: Record<DesktopTranslationKey, string> = {
   'dialog.failedStartTitle': 'Unity UI Studio — Falha ao Iniciar',
   'dialog.failedStartMessage':
     'Não foi possível iniciar o Bridge Server integrado na porta {port}.\n\n{error}',
+  'dialog.upToDateTitle': 'Unity UI Studio está atualizado',
+  'dialog.upToDateMessage':
+    'Você já está usando a versão mais recente (v{version}).',
+  'dialog.updateReadyTitle': 'Atualização pronta para instalar',
+  'dialog.updateReadyMessage':
+    'Unity UI Studio v{version} foi baixado e verificado. Deseja reiniciar agora para aplicar a atualização?',
+  'dialog.shellUpdateTitle': 'Atualização de instalador disponível',
+  'dialog.shellUpdateMessage':
+    'Unity UI Studio v{version} inclui uma atualização do runtime Electron e requer baixar o novo instalador.',
+  'dialog.updateErrorTitle': 'Falha ao verificar atualizações',
+  'dialog.updateErrorMessage':
+    'Não foi possível verificar atualizações no momento.\n\n{error}',
+  'dialog.restartNow': 'Reiniciar agora',
+  'dialog.downloadInstaller': 'Baixar instalador',
+  'dialog.later': 'Mais tarde',
 };
 
 export const desktopEs: Record<DesktopTranslationKey, string> = {
@@ -118,6 +156,10 @@ export const desktopEs: Record<DesktopTranslationKey, string> = {
   'menu.toggleFullscreen': 'Pantalla Completa',
   'menu.language': 'Idioma',
   'menu.window': 'Ventana',
+  'menu.help': 'Ayuda',
+  'menu.checkForUpdates': 'Buscar actualizaciones...',
+  'menu.installUpdate': 'Reiniciar para actualizar (v{version})',
+  'menu.versionLabel': 'Versión {version}',
   'menu.minimize': 'Minimizar',
   'menu.close': 'Cerrar',
   'menu.quit': 'Salir',
@@ -139,6 +181,21 @@ export const desktopEs: Record<DesktopTranslationKey, string> = {
   'dialog.failedStartTitle': 'Unity UI Studio — Error al Iniciar',
   'dialog.failedStartMessage':
     'No se pudo iniciar el Bridge Server integrado en el puerto {port}.\n\n{error}',
+  'dialog.upToDateTitle': 'Unity UI Studio está actualizado',
+  'dialog.upToDateMessage':
+    'Ya estás usando la versión más reciente (v{version}).',
+  'dialog.updateReadyTitle': 'Actualización lista para instalar',
+  'dialog.updateReadyMessage':
+    'Unity UI Studio v{version} se descargó y verificó. ¿Reiniciar ahora para aplicar la actualización?',
+  'dialog.shellUpdateTitle': 'Actualización de instalador disponible',
+  'dialog.shellUpdateMessage':
+    'Unity UI Studio v{version} incluye una actualización del runtime Electron y requiere descargar el nuevo instalador.',
+  'dialog.updateErrorTitle': 'Error al buscar actualizaciones',
+  'dialog.updateErrorMessage':
+    'No se pudieron buscar actualizaciones en este momento.\n\n{error}',
+  'dialog.restartNow': 'Reiniciar ahora',
+  'dialog.downloadInstaller': 'Descargar instalador',
+  'dialog.later': 'Más tarde',
 };
 
 export const DESKTOP_TRANSLATIONS: Record<

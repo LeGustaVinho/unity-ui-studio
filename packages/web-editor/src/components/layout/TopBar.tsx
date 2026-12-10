@@ -39,6 +39,7 @@ import {
 import { CanvasTool, useStudioStore, WorkspaceMode } from '../../store/useStudioStore';
 import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { CanvasSettingsFields } from '../inspector/CanvasSettingsFields';
+import { UpdateStatusBadge } from './UpdateStatusBadge';
 import { countOpenComments } from '../../utils/comments';
 import {
   LOCALE_METADATA,
@@ -480,6 +481,9 @@ export const TopBar: React.FC = () => {
             />
           </div>
         )}
+
+        {/* Desktop Auto-Update Status Badge */}
+        <UpdateStatusBadge />
 
         {/* Language Switcher (EN / PT / ES) */}
         <div

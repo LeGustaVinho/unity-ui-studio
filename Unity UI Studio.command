@@ -17,7 +17,7 @@ if [ ! -d "node_modules/electron/dist" ]; then
   node "node_modules/electron/install.js"
 fi
 
-if [ ! -f "packages/web-editor/dist/index.html" ] || [ ! -f "packages/bridge-server/dist/server.js" ] || [ ! -f "packages/desktop/dist/main.cjs" ]; then
+if [ ! -f "packages/web-editor/dist/index.html" ] || [ ! -f "packages/bridge-server/dist/server.js" ] || [ ! -f "packages/desktop/dist/main.cjs" ] || [ ! -f "packages/desktop/dist/app-runtime.cjs" ]; then
   echo "[3/3] Building Unity UI Studio..."
   npm run build
 fi

@@ -1155,6 +1155,41 @@ export const en = {
   'inspector.comments.emptyElement': 'No notes attached to this element yet.',
   'modal.export.commentsOmittedNote':
     '{count} Studio comment(s)/note(s) in this scope are kept locally in Unity UI Studio and omitted from Unity exports.',
+
+  'updater.badge.downloading': 'Updating {percent}%',
+  'updater.badge.downloadingTooltip':
+    'Downloading incremental update v{version} ({percent}%)...',
+  'updater.badge.ready': 'Update v{version}',
+  'updater.badge.readyTooltip':
+    'Unity UI Studio v{version} is ready — click to review and restart',
+  'updater.badge.shell': 'New v{version}',
+  'updater.badge.shellTooltip':
+    'Unity UI Studio v{version} requires downloading the new installer',
+  'updater.badge.rollback': 'Update Rolled Back',
+  'updater.badge.rollbackTooltip':
+    'v{failedVersion} failed to start and was automatically rolled back to v{restoredVersion}',
+
+  'updater.modal.titleReady': 'Update Ready to Install',
+  'updater.modal.titleShell': 'New Installer Available',
+  'updater.modal.titleDownloading': 'Downloading Incremental Update',
+  'updater.modal.titleDefault': 'Unity UI Studio Updates',
+  'updater.modal.currentVersion': 'Current Version',
+  'updater.modal.newVersion': 'Available Version',
+  'updater.modal.rollbackTitle':
+    'Automatic rollback: v{failedVersion} failed to boot and v{restoredVersion} was restored.',
+  'updater.modal.downloadingProgress': 'Downloading diff chunks ({percent}%)...',
+  'updater.modal.verifiedReady': 'Verified (Ed25519 + SHA-256) and ready to apply',
+  'updater.modal.diffSavings':
+    'Incremental diff: downloaded {downloaded} of {fullSize} ({reusedPercent}% reused locally).',
+  'updater.modal.shellDescription':
+    'Version v{version} includes an Electron runtime update that cannot be applied via incremental patch on this installation. Download the latest installer from GitHub Releases to upgrade.',
+  'updater.modal.releaseNotes': 'What’s New',
+  'updater.modal.viewOnGithub': 'GitHub Release',
+  'updater.modal.checkAgain': 'Check Again',
+  'updater.modal.later': 'Later',
+  'updater.modal.saveAndRestart': 'Save & Restart Now',
+  'updater.modal.restarting': 'Restarting...',
+  'updater.modal.downloadInstaller': 'Download Installer',
 } as const;
 
 export type TranslationKey = keyof typeof en;

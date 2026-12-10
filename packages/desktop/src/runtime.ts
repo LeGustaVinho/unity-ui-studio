@@ -1,0 +1,464 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  Menu,
+  shell,
+} from 'electron';
+import {
+  createBridgeServer,
+  detectLocalUnityProject,
+  getStableUnityPackageCacheDir,
+  loadWorkspaceConfig,
+  saveWorkspaceLocale,
+  stageBundledUnityPackage,
+} from '@unity-ui-studio/bridge-server';
+import {
+  LOCALE_METADATA,
+  normalizeLocale,
+  SUPPORTED_LOCALES,
+  type SupportedLocale,
+} from '@unity-ui-studio/schema';
+import { tDesktop } from './i18n.js';
+import type {
+  DesktopRuntimeHandle,
+  ShellRuntimeContext,
+} from './runtimeContract.js';
+import type { UpdateStatusSnapshot } from './updater/types.js';
+
+async function isBridgeAlreadyHealthy(port: number): Promise<boolean> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+    if (!res.ok) return false;
+    const data = (await res.json()) as { ok?: boolean; service?: string };
+    return Boolean(data?.ok && data?.service === 'unity-ui-studio-bridge');
+  } catch {
+    return false;
+  }
+}
+
+async function isViteDevHealthy(): Promise<boolean> {
+  try {
+    const res = await fetch('http://127.0.0.1:5173');
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * If the user has previously linked a Unity project (so the stable UPM cache directory
+ * already exists on disk), proactively sync the updated bundled Unity package on startup.
+ */
+async function syncStagedUnityPackageIfPresent(
+  bundledUnityPackageDir: string
+): Promise<void> {
+  try {
+    const cacheDir = getStableUnityPackageCacheDir();
+    if (!fs.existsSync(cacheDir)) return;
+    if (!fs.existsSync(path.join(bundledUnityPackageDir, 'package.json'))) return;
+    await stageBundledUnityPackage(bundledUnityPackageDir, cacheDir);
+  } catch {
+    // Non-fatal: Unity Sync will also refresh on demand
+  }
+}
+
+export async function startDesktopRuntime(
+  ctx: ShellRuntimeContext
+): Promise<DesktopRuntimeHandle> {
+  let ownedServer: http.Server | null = null;
+  let getActiveProjectsRoot: () => string | null = () => null;
+  let activeUrl = `http://localhost:${ctx.bridgePort}`;
+  let currentLocale: SupportedLocale = 'en';
+  let latestUpdateState: UpdateStatusSnapshot = ctx.updater.getSnapshot();
+
+  const savedConfig = loadWorkspaceConfig();
+  currentLocale = savedConfig.locale ?? normalizeLocale(app.getLocale());
+
+  const handleManualUpdateCheck = async () => {
+    const snap = await ctx.updater.checkForUpdates({
+      autoDownload: true,
+      manual: true,
+    });
+    const win = ctx.getMainWindow() ?? BrowserWindow.getFocusedWindow() ?? undefined;
+    const showBox = (opts: Electron.MessageBoxOptions) =>
+      win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts);
+
+    if (snap.phase === 'up-to-date') {
+      await showBox({
+        type: 'info',
+        title: tDesktop(currentLocale, 'dialog.upToDateTitle'),
+        message: tDesktop(currentLocale, 'dialog.upToDateMessage', {
+          version: snap.currentVersion,
+        }),
+      });
+    } else if (snap.phase === 'ready-to-install' && snap.availableVersion) {
+      const res = await showBox({
+        type: 'info',
+        title: tDesktop(currentLocale, 'dialog.updateReadyTitle'),
+        message: tDesktop(currentLocale, 'dialog.updateReadyMessage', {
+          version: snap.availableVersion,
+        }),
+        buttons: [
+          tDesktop(currentLocale, 'dialog.restartNow'),
+          tDesktop(currentLocale, 'dialog.later'),
+        ],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (res.response === 0) {
+        await ctx.updater.installAndRestart();
+      }
+    } else if (snap.phase === 'shell-update-required' && snap.availableVersion) {
+      const res = await showBox({
+        type: 'info',
+        title: tDesktop(currentLocale, 'dialog.shellUpdateTitle'),
+        message: tDesktop(currentLocale, 'dialog.shellUpdateMessage', {
+          version: snap.availableVersion,
+        }),
+        buttons: [
+          tDesktop(currentLocale, 'dialog.downloadInstaller'),
+          tDesktop(currentLocale, 'dialog.later'),
+        ],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (res.response === 0) {
+        await ctx.updater.openReleasePage();
+      }
+    } else if (snap.phase === 'error') {
+      await showBox({
+        type: 'warning',
+        title: tDesktop(currentLocale, 'dialog.updateErrorTitle'),
+        message: tDesktop(currentLocale, 'dialog.updateErrorMessage', {
+          error: snap.errorMessage ?? 'Unknown error',
+        }),
+      });
+    }
+  };
+
+  function buildAppMenu(locale: SupportedLocale = currentLocale) {
+    const t = (key: Parameters<typeof tDesktop>[1]) => tDesktop(locale, key);
+    const isMac = process.platform === 'darwin';
+
+    const updateMenuItem: Electron.MenuItemConstructorOptions =
+      latestUpdateState.phase === 'ready-to-install' &&
+      latestUpdateState.availableVersion
+        ? {
+            label: tDesktop(locale, 'menu.installUpdate', {
+              version: latestUpdateState.availableVersion,
+            }),
+            click: () => {
+              void ctx.updater.installAndRestart();
+            },
+          }
+        : {
+            label: t('menu.checkForUpdates'),
+            click: () => {
+              void handleManualUpdateCheck();
+            },
+          };
+
+    const template: Electron.MenuItemConstructorOptions[] = [
+      ...(isMac
+        ? [
+            {
+              label: app.name,
+              submenu: [
+                { role: 'about' as const, label: t('menu.about') },
+                updateMenuItem,
+                { type: 'separator' as const },
+                { role: 'hide' as const, label: t('menu.hide') },
+                { role: 'hideOthers' as const, label: t('menu.hideOthers') },
+                { role: 'unhide' as const, label: t('menu.unhide') },
+                { type: 'separator' as const },
+                { role: 'quit' as const, label: t('menu.quit') },
+              ],
+            },
+          ]
+        : []),
+      {
+        label: t('menu.file'),
+        submenu: [
+          {
+            label: t('menu.openInBrowser'),
+            click: () => {
+              void shell.openExternal(activeUrl);
+            },
+          },
+          {
+            label: t('menu.openFeaturesRoot'),
+            click: () => {
+              const currentRoot = getActiveProjectsRoot();
+              if (currentRoot && fs.existsSync(currentRoot)) {
+                void shell.openPath(currentRoot);
+              } else {
+                void dialog.showMessageBox({
+                  type: 'info',
+                  title: tDesktop(currentLocale, 'dialog.rootNotConfiguredTitle'),
+                  message: tDesktop(
+                    currentLocale,
+                    'dialog.rootNotConfiguredMessage'
+                  ),
+                });
+              }
+            },
+          },
+          {
+            label: t('menu.openCliDocs'),
+            click: () => {
+              if (fs.existsSync(ctx.cliDocPath)) {
+                void shell.openPath(ctx.cliDocPath);
+              } else {
+                void dialog.showMessageBox({
+                  type: 'info',
+                  title: tDesktop(currentLocale, 'dialog.cliDocNotFoundTitle'),
+                  message: tDesktop(
+                    currentLocale,
+                    'dialog.cliDocNotFoundMessage',
+                    { cliDocPath: ctx.cliDocPath }
+                  ),
+                });
+              }
+            },
+          },
+          ...(isMac ? [] : [{ type: 'separator' as const }, updateMenuItem]),
+          { type: 'separator' },
+          isMac
+            ? { role: 'close', label: t('menu.close') }
+            : { role: 'quit', label: t('menu.quit') },
+        ],
+      },
+      {
+        label: t('menu.edit'),
+        submenu: [
+          {
+            label: t('menu.undo'),
+            accelerator: 'CmdOrCtrl+Z',
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              void win.webContents.executeJavaScript(
+                'window.__uistudioHistory?.undo()'
+              );
+            },
+          },
+          {
+            label: t('menu.redo'),
+            accelerator: isMac ? 'Cmd+Shift+Z' : 'Ctrl+Y',
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              void win.webContents.executeJavaScript(
+                'window.__uistudioHistory?.redo()'
+              );
+            },
+          },
+          { type: 'separator' },
+          { role: 'cut', label: t('menu.cut') },
+          { role: 'copy', label: t('menu.copy') },
+          { role: 'paste', label: t('menu.paste') },
+          { role: 'selectAll', label: t('menu.selectAll') },
+        ],
+      },
+      {
+        label: t('menu.view'),
+        submenu: [
+          { role: 'reload', label: t('menu.reload') },
+          { role: 'forceReload', label: t('menu.forceReload') },
+          { role: 'toggleDevTools', label: t('menu.toggleDevTools') },
+          { type: 'separator' },
+          { role: 'resetZoom', label: t('menu.resetZoom') },
+          { role: 'zoomIn', label: t('menu.zoomIn') },
+          { role: 'zoomOut', label: t('menu.zoomOut') },
+          { type: 'separator' },
+          { role: 'togglefullscreen', label: t('menu.toggleFullscreen') },
+          { type: 'separator' },
+          {
+            label: t('menu.language'),
+            submenu: SUPPORTED_LOCALES.map((code) => ({
+              label: LOCALE_METADATA[code].nativeName,
+              type: 'radio' as const,
+              checked: locale === code,
+              click: () => applyDesktopLocale(code, true),
+            })),
+          },
+        ],
+      },
+      {
+        label: t('menu.window'),
+        submenu: [
+          { role: 'minimize', label: t('menu.minimize') },
+          { role: 'close', label: t('menu.close') },
+        ],
+      },
+      {
+        label: t('menu.help'),
+        submenu: [
+          updateMenuItem,
+          {
+            label: tDesktop(locale, 'menu.versionLabel', {
+              version: ctx.effectiveVersion,
+            }),
+            enabled: false,
+          },
+        ],
+      },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  }
+
+  function applyDesktopLocale(
+    nextLocale: SupportedLocale,
+    notifyRenderer = false
+  ) {
+    currentLocale = normalizeLocale(nextLocale);
+    buildAppMenu(currentLocale);
+    void saveWorkspaceLocale(currentLocale).catch(() => undefined);
+    const win = ctx.getMainWindow();
+    if (notifyRenderer && win && !win.isDestroyed()) {
+      void win.webContents.executeJavaScript(
+        `window.__uistudioI18n?.setLocale(${JSON.stringify(currentLocale)})`
+      );
+    }
+  }
+
+  const unsubscribeUpdater = ctx.updater.subscribe((snap) => {
+    const prevPhase = latestUpdateState.phase;
+    const prevAvail = latestUpdateState.availableVersion;
+    latestUpdateState = snap;
+    if (prevPhase !== snap.phase || prevAvail !== snap.availableVersion) {
+      buildAppMenu(currentLocale);
+    }
+  });
+
+  // Cleanly re-register runtime IPC handlers (safe if runtime reloads after rollback)
+  ipcMain.removeHandler('uistudio:pick-folder');
+  ipcMain.handle(
+    'uistudio:pick-folder',
+    async (
+      _event,
+      defaultPath?: string,
+      title?: string
+    ): Promise<string | null> => {
+      const win =
+        ctx.getMainWindow() ?? BrowserWindow.getFocusedWindow() ?? undefined;
+      const opts: Electron.OpenDialogOptions = {
+        title: title || tDesktop(currentLocale, 'dialog.selectFolder'),
+        properties: ['openDirectory', 'createDirectory'],
+      };
+      if (defaultPath && fs.existsSync(defaultPath)) {
+        opts.defaultPath = defaultPath;
+      }
+      const result = win
+        ? await dialog.showOpenDialog(win, opts)
+        : await dialog.showOpenDialog(opts);
+      if (result.canceled || result.filePaths.length === 0) return null;
+      return result.filePaths[0];
+    }
+  );
+
+  ipcMain.removeHandler('uistudio:set-locale');
+  ipcMain.handle('uistudio:set-locale', async (_event, nextLocale: string) => {
+    applyDesktopLocale(normalizeLocale(nextLocale), false);
+  });
+
+  ipcMain.removeHandler('uistudio:write-clipboard');
+  ipcMain.handle('uistudio:write-clipboard', async (_event, text: string) => {
+    if (typeof text === 'string') {
+      clipboard.writeText(text);
+      return true;
+    }
+    return false;
+  });
+
+  buildAppMenu(currentLocale);
+
+  if (!fs.existsSync(path.join(ctx.webDistDir, 'index.html'))) {
+    throw new Error(
+      tDesktop(currentLocale, 'dialog.buildRequiredMessage', {
+        webDistDir: ctx.webDistDir,
+      })
+    );
+  }
+
+  // Proactively refresh the UPM cache if the user already has one
+  void syncStagedUnityPackageIfPresent(ctx.bundledUnityPackageDir);
+
+  async function ensureBackendRunning(): Promise<string> {
+    if (await isBridgeAlreadyHealthy(ctx.bridgePort)) {
+      if (await isViteDevHealthy()) {
+        return 'http://localhost:5173';
+      }
+      return `http://localhost:${ctx.bridgePort}`;
+    }
+
+    const defaultUnityProjectPath = detectLocalUnityProject(
+      ctx.isPackaged ? process.cwd() : ctx.studioRoot
+    );
+    const { server, getProjectsRoot } = createBridgeServer({
+      port: ctx.bridgePort,
+      defaultUnityProjectPath,
+      webDistDir: ctx.webDistDir,
+      bundledUnityPackageDir: ctx.bundledUnityPackageDir,
+    });
+    getActiveProjectsRoot = getProjectsRoot;
+
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: NodeJS.ErrnoException) => {
+        server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.off('error', onError);
+        resolve();
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(ctx.bridgePort, '127.0.0.1');
+    });
+
+    ownedServer = server;
+    ctx.registerServerHandle(server);
+    return `http://localhost:${ctx.bridgePort}`;
+  }
+
+  activeUrl = await ensureBackendRunning();
+  ctx.createMainWindow(activeUrl, () => {
+    ctx.markBootHealthy();
+  });
+
+  return {
+    handleActivate: () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        ctx.createMainWindow(activeUrl);
+      }
+    },
+    shutdown: async () => {
+      unsubscribeUpdater();
+      if (ownedServer) {
+        const srv = ownedServer;
+        ownedServer = null;
+        ctx.registerServerHandle(null);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1500);
+          try {
+            srv.closeAllConnections?.();
+            srv.close(() => {
+              clearTimeout(timer);
+              resolve();
+            });
+          } catch {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      }
+    },
+  };
+}

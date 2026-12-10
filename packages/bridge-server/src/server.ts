@@ -64,6 +64,10 @@ export {
   type ExportBundleResult,
 } from './bundleExporter.js';
 export { readImageDimensions } from './metaParser.js';
+export {
+  getStableUnityPackageCacheDir,
+  stageBundledUnityPackage,
+} from './unityPackageInstaller.js';
 
 export interface BridgeServerOptions {
   port: number;
