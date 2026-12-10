@@ -159,9 +159,12 @@ function main() {
       windowsHide: true,
     });
   } else if (isWin && /\.(cmd|bat)$/i.test(resolved.target)) {
-    result = spawnSync('cmd.exe', ['/d', '/s', '/c', resolved.target, ...args], {
+    const quoteCmd = (arg) => `"${String(arg).replace(/"/g, '""')}"`;
+    const cmdLine = `"${[quoteCmd(resolved.target), ...args.map(quoteCmd)].join(' ')}"`;
+    result = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', cmdLine], {
       stdio: 'inherit',
       windowsHide: true,
+      windowsVerbatimArguments: true,
     });
   } else {
     result = spawnSync(resolved.target, args, {
