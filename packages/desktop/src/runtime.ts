@@ -440,6 +440,37 @@ export async function startDesktopRuntime(
     }
   );
 
+  ipcMain.removeHandler('uistudio:pick-file');
+  ipcMain.handle(
+    'uistudio:pick-file',
+    async (
+      _event,
+      options?: {
+        defaultPath?: string;
+        title?: string;
+        filters?: Array<{ name: string; extensions: string[] }>;
+      }
+    ): Promise<string | null> => {
+      const win =
+        ctx.getMainWindow() ?? BrowserWindow.getFocusedWindow() ?? undefined;
+      const opts: Electron.OpenDialogOptions = {
+        title: options?.title || tDesktop(currentLocale, 'dialog.selectFolder'),
+        properties: ['openFile'],
+        ...(options?.filters && options.filters.length > 0
+          ? { filters: options.filters }
+          : {}),
+      };
+      if (options?.defaultPath && fs.existsSync(options.defaultPath)) {
+        opts.defaultPath = options.defaultPath;
+      }
+      const result = win
+        ? await dialog.showOpenDialog(win, opts)
+        : await dialog.showOpenDialog(opts);
+      if (result.canceled || result.filePaths.length === 0) return null;
+      return result.filePaths[0];
+    }
+  );
+
   ipcMain.removeHandler('uistudio:set-locale');
   ipcMain.handle('uistudio:set-locale', async (_event, nextLocale: string) => {
     applyDesktopLocale(normalizeLocale(nextLocale), false);

@@ -60,6 +60,11 @@ export interface UIStudioDesktopBridge {
   isDesktop: boolean;
   platform: string;
   pickFolder: (defaultPath?: string, title?: string) => Promise<string | null>;
+  pickFile?: (options?: {
+    defaultPath?: string;
+    title?: string;
+    filters?: Array<{ name: string; extensions: string[] }>;
+  }) => Promise<string | null>;
   setLocale?: (locale: SupportedLocale) => Promise<void>;
   writeClipboard?: (text: string) => Promise<boolean>;
   getUpdateState?: () => Promise<DesktopUpdateSnapshot>;

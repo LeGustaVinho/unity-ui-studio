@@ -1259,4 +1259,5 @@ export interface UnitySyncJobSnapshot {
 
 export type UnitySyncEditorResolution =
   | { action: 'install' }
-  | { action: 'use-installed'; editorVersion: string };
+  | { action: 'use-installed'; editorVersion: string; editorPath?: string }
+  | { action: 'use-manual-path'; editorPath: string };

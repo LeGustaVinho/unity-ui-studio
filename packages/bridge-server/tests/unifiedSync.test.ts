@@ -14,14 +14,19 @@ import { encodeRgbaToPng, PsdRasterCache } from '../src/psdRasterizer.js';
 import { createBridgeServer } from '../src/server.js';
 import { UnityCatalogManager } from '../src/unityCatalogManager.js';
 import {
+  discoverUnityEditorsOnDisk,
   extractCompileErrorsFromLog,
   getCandidateUnityCliPaths,
+  inferUnityVersionFromPath,
   isUnity6OrNewer,
+  normalizeUnityVersion,
   parseProjectVersionText,
   parseUnityCliJsonEnvelope,
   parseUnityInstallNdjsonLine,
+  resolveUnityEditorExecutable,
   type UnityCliClient,
 } from '../src/unityCli.js';
+import { getCustomUnityEditorPaths } from '../src/workspaceConfig.js';
 import {
   ensureUnityPackageInstalled,
   getStableUnityPackageCacheDir,
@@ -1085,6 +1090,206 @@ describe('Unified Incremental Unity Sync', () => {
       fs.rmSync(projectDir, { recursive: true, force: true });
       fs.rmSync(projectsRoot, { recursive: true, force: true });
       fs.rmSync(pkgCacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it('normalizes versions, resolves Unity executables from binary or folder, and discovers editors from Hub configs and custom paths', async () => {
+    expect(normalizeUnityVersion(' 6.3.20f1 ')).toBe('6000.3.20f1');
+    expect(normalizeUnityVersion('6000.3.20f1 (abcdef1234)')).toBe('6000.3.20f1');
+    expect(inferUnityVersionFromPath('E:\\Unity\\6000.3.20f1\\Editor\\Unity.exe')).toBe(
+      '6000.3.20f1'
+    );
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-unity-disc-'));
+    try {
+      const secondaryRoot = path.join(tmpRoot, 'SecondaryEditors');
+      const customRoot = path.join(tmpRoot, 'CustomUnity');
+      const appDataDir = path.join(tmpRoot, 'AppData');
+      const hubConfigDir = path.join(appDataDir, 'UnityHub');
+      fs.mkdirSync(hubConfigDir, { recursive: true });
+
+      const exeRel =
+        process.platform === 'win32'
+          ? path.join('Editor', 'Unity.exe')
+          : process.platform === 'darwin'
+            ? path.join('Unity.app', 'Contents', 'MacOS', 'Unity')
+            : path.join('Editor', 'Unity');
+
+      const secVersionDir = path.join(secondaryRoot, '6000.0.41f1');
+      const secExe = path.join(secVersionDir, exeRel);
+      fs.mkdirSync(path.dirname(secExe), { recursive: true });
+      fs.writeFileSync(secExe, 'fake-unity-bin', 'utf8');
+
+      const customVersionDir = path.join(customRoot, '6000.3.20f1');
+      const customExe = path.join(customVersionDir, exeRel);
+      fs.mkdirSync(path.dirname(customExe), { recursive: true });
+      fs.writeFileSync(customExe, 'fake-unity-bin', 'utf8');
+
+      // Resolve from version root folder, Editor folder (or .app), and direct executable
+      expect(resolveUnityEditorExecutable(secVersionDir)?.executablePath).toBe(
+        path.resolve(secExe)
+      );
+      expect(resolveUnityEditorExecutable(secExe)?.executablePath).toBe(
+        path.resolve(secExe)
+      );
+      expect(resolveUnityEditorExecutable(path.join(tmpRoot, 'does-not-exist'))).toBeNull();
+
+      // Write Unity Hub secondaryInstallPath.json
+      fs.writeFileSync(
+        path.join(hubConfigDir, 'secondaryInstallPath.json'),
+        JSON.stringify(secondaryRoot),
+        'utf8'
+      );
+
+      const discovered = await discoverUnityEditorsOnDisk({
+        platform: process.platform,
+        env: {
+          ...process.env,
+          APPDATA: appDataDir,
+          XDG_CONFIG_HOME: appDataDir,
+        },
+        homeDir: tmpRoot,
+        customPaths: [customVersionDir],
+      });
+
+      const versions = discovered.map((e) => e.version);
+      expect(versions).toContain('6000.3.20f1');
+      if (process.platform === 'win32' || process.platform === 'linux') {
+        expect(versions).toContain('6000.0.41f1');
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('allows resolving missing-editor-version with a manual Unity path, rejects invalid paths, persists it, and passes editorPath to headless sync', async () => {
+    const projectDir = createFakeUnityProject('6000.3.20f1');
+    const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-ws-manual-'));
+    const pkgCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-pkg-manual-'));
+    const configFilePath = path.join(projectsRoot, 'workspace.json');
+    const fakeUnityDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-fake-unity-'));
+    const sprGuid = '99999999999999999999999999999999';
+    writeFakeAsset(projectDir, 'Assets/UI/Manual.png', sprGuid, 'png-bytes');
+
+    const exeRel =
+      process.platform === 'win32'
+        ? path.join('6000.3.20f1', 'Editor', 'Unity.exe')
+        : process.platform === 'darwin'
+          ? path.join('6000.3.20f1', 'Unity.app', 'Contents', 'MacOS', 'Unity')
+          : path.join('6000.3.20f1', 'Editor', 'Unity');
+    const fakeUnityExe = path.join(fakeUnityDir, exeRel);
+    fs.mkdirSync(path.dirname(fakeUnityExe), { recursive: true });
+    fs.writeFileSync(fakeUnityExe, 'fake-unity-bin', 'utf8');
+    const fakeVersionRoot = path.join(fakeUnityDir, '6000.3.20f1');
+
+    let capturedEditorPath: string | undefined;
+    const registerEditorPathMock = vi.fn(async () => true);
+
+    const mockCli = createMockCliClient({
+      listInstalledEditors: vi.fn(async () => []),
+      registerEditorPath: registerEditorPathMock,
+      runHeadlessSync: vi.fn(async (_cli, projPath, _ver, args) => {
+        capturedEditorPath = args.editorPath;
+        const delta: UnitySyncDeltaPayload = {
+          jobId: args.jobId,
+          projectPath: projPath,
+          syncedAt: new Date().toISOString(),
+          exporterVersion: UNITY_SYNC_PROTOCOL_VERSION,
+          scanFolders: ['Assets'],
+          fullReplace: true,
+          upsertedSprites: [],
+          upsertedFonts: [],
+          upsertedSpriteAtlases: [],
+          upsertedPrefabs: [],
+          removedGuids: [],
+          assetRecords: [],
+          stats: { added: 0, modified: 0, removed: 0, unchanged: 0 },
+          warnings: [],
+        };
+        await fetch(`${args.bridgeUrl}/api/unity/sync/delta`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(delta),
+        });
+        return { ok: true, exitCode: 0, compileErrors: [] };
+      }),
+    });
+
+    const { server } = createBridgeServer({
+      port: 0,
+      projectsRoot,
+      configFilePath,
+      bundledUnityPackageDir: BUNDLED_UNITY_PACKAGE_DIR,
+      unityCliClient: mockCli,
+      unityPackageCacheDir: pkgCacheDir,
+    });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+
+    try {
+      const startRes = await fetch(`${baseUrl}/api/unity/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectPath: projectDir, scanFolders: ['Assets'] }),
+      });
+      const { job } = (await startRes.json()) as { job: UnitySyncJobSnapshot };
+      const paused = await waitForJobState(
+        baseUrl,
+        job.jobId,
+        (j) => j.status === 'awaiting-action'
+      );
+      expect(paused.actionRequired?.kind).toBe('missing-editor-version');
+
+      // Invalid manual path must return 400 and leave job paused
+      const badRes = await fetch(
+        `${baseUrl}/api/unity/sync/jobs/${job.jobId}/resolve-editor`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'use-manual-path',
+            editorPath: path.join(fakeUnityDir, 'nonexistent'),
+          }),
+        }
+      );
+      expect(badRes.status).toBe(400);
+
+      // Valid manual path (version root folder) resolves executable and completes sync
+      const goodRes = await fetch(
+        `${baseUrl}/api/unity/sync/jobs/${job.jobId}/resolve-editor`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'use-manual-path',
+            editorPath: fakeVersionRoot,
+          }),
+        }
+      );
+      expect(goodRes.status).toBe(200);
+
+      const done = await waitForJobState(
+        baseUrl,
+        job.jobId,
+        (j) => j.status === 'completed'
+      );
+      expect(done.status).toBe('completed');
+      expect(capturedEditorPath).toBe(path.resolve(fakeUnityExe));
+      expect(registerEditorPathMock).toHaveBeenCalledWith(
+        '/mock/unity',
+        path.resolve(fakeUnityExe)
+      );
+
+      // Verify custom editor path was persisted in workspace config
+      const savedPaths = getCustomUnityEditorPaths(configFilePath);
+      expect(savedPaths).toContain(path.resolve(fakeUnityExe));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(projectDir, { recursive: true, force: true });
+      fs.rmSync(projectsRoot, { recursive: true, force: true });
+      fs.rmSync(pkgCacheDir, { recursive: true, force: true });
+      fs.rmSync(fakeUnityDir, { recursive: true, force: true });
     }
   });
 });

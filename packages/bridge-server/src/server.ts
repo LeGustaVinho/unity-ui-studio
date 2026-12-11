@@ -35,10 +35,12 @@ import {
   exportDirectToUnityProject,
 } from './bundleExporter.js';
 import {
+  getCustomUnityEditorPaths,
   getDefaultWorkspaceConfigPath,
   getSavedWorkspaceUnityLink,
   loadWorkspaceConfig,
   resolveInitialProjectsRoot,
+  saveCustomUnityEditorPath,
   saveLastSeenAppVersion,
   saveWorkspaceConfig,
   saveWorkspaceUnityLink,
@@ -204,6 +206,10 @@ export function createBridgeServer(options: BridgeServerOptions) {
     broadcast,
     cliClient: options.unityCliClient,
     packageCacheDir: options.unityPackageCacheDir,
+    getCustomEditorPaths: () => getCustomUnityEditorPaths(configFilePath),
+    onSaveCustomEditorPath: async (editorPath) => {
+      await saveCustomUnityEditorPath(editorPath, configFilePath);
+    },
   });
 
   const hydrateProjectAssets = (project: UIStudioProject): UIStudioProject => {
@@ -761,6 +767,11 @@ export function createBridgeServer(options: BridgeServerOptions) {
         req.body.editorVersionOverride.trim()
           ? req.body.editorVersionOverride.trim()
           : undefined;
+      const editorPathOverride =
+        typeof req.body?.editorPathOverride === 'string' &&
+        req.body.editorPathOverride.trim()
+          ? req.body.editorPathOverride.trim()
+          : undefined;
 
       void saveWorkspaceUnityLink(
         activeProjectsRoot,
@@ -774,6 +785,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         scanFolders,
         forceFull,
         editorVersionOverride,
+        editorPathOverride,
         locale,
       });
       res.status(202).json({ job });
@@ -839,6 +851,19 @@ export function createBridgeServer(options: BridgeServerOptions) {
         choice = {
           action: 'use-installed',
           editorVersion: req.body.editorVersion.trim(),
+          ...(typeof req.body?.editorPath === 'string' &&
+          req.body.editorPath.trim()
+            ? { editorPath: req.body.editorPath.trim() }
+            : {}),
+        };
+      } else if (
+        action === 'use-manual-path' &&
+        typeof req.body?.editorPath === 'string' &&
+        req.body.editorPath.trim()
+      ) {
+        choice = {
+          action: 'use-manual-path',
+          editorPath: req.body.editorPath.trim(),
         };
       } else {
         res.status(400).json({

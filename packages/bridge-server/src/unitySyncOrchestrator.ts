@@ -30,7 +30,9 @@ import {
   DefaultUnityCliClient,
   isUnity6OrNewer,
   normalizeUnityProjectPath,
+  normalizeUnityVersion,
   readUnityProjectVersion,
+  resolveUnityEditorExecutable,
   type UnityCliClient,
 } from './unityCli.js';
 import { UnityCatalogManager } from './unityCatalogManager.js';
@@ -75,6 +77,7 @@ interface ActiveJobRuntime {
   requiredVersion?: string;
   requiredChangeset?: string;
   resolvedEditorVersion?: string;
+  resolvedEditorPath?: string;
   cliPath?: string;
   tempRequestFile?: string;
   tempLogFile?: string;
@@ -91,6 +94,8 @@ export interface UnitySyncOrchestratorOptions {
   broadcast: (event: string, payload: unknown) => void;
   cliClient?: UnityCliClient;
   packageCacheDir?: string;
+  getCustomEditorPaths?: () => string[];
+  onSaveCustomEditorPath?: (editorPath: string) => Promise<void> | void;
 }
 
 function createInitialSteps(locale: SupportedLocale): UnitySyncStepState[] {
@@ -123,6 +128,9 @@ export class UnitySyncOrchestrator {
   private readonly broadcast: (event: string, payload: unknown) => void;
   private readonly cli: UnityCliClient;
   private readonly packageCacheDir?: string;
+  private readonly onSaveCustomEditorPath?: (
+    editorPath: string
+  ) => Promise<void> | void;
 
   private jobs = new Map<string, ActiveJobRuntime>();
   private currentActiveJobId: string | null = null;
@@ -135,8 +143,13 @@ export class UnitySyncOrchestrator {
     this.bundledUnityPackageDir = options.bundledUnityPackageDir;
     this.getBridgeBaseUrl = options.getBridgeBaseUrl;
     this.broadcast = options.broadcast;
-    this.cli = options.cliClient ?? new DefaultUnityCliClient();
+    this.cli =
+      options.cliClient ??
+      new DefaultUnityCliClient({
+        getCustomEditorPaths: options.getCustomEditorPaths,
+      });
     this.packageCacheDir = options.packageCacheDir;
+    this.onSaveCustomEditorPath = options.onSaveCustomEditorPath;
   }
 
   getJobSnapshot(jobId: string): UnitySyncJobSnapshot | null {
@@ -303,6 +316,7 @@ export class UnitySyncOrchestrator {
     scanFolders?: string[];
     forceFull?: boolean;
     editorVersionOverride?: string;
+    editorPathOverride?: string;
     locale?: SupportedLocale;
   }): UnitySyncJobSnapshot {
     if (this.currentActiveJobId) {
@@ -322,6 +336,10 @@ export class UnitySyncOrchestrator {
     const locale: SupportedLocale = params.locale
       ? normalizeLocale(params.locale)
       : DEFAULT_LOCALE;
+
+    const resolvedManualOverride = params.editorPathOverride
+      ? resolveUnityEditorExecutable(params.editorPathOverride)?.executablePath
+      : undefined;
 
     const rt: ActiveJobRuntime = {
       snapshot: {
@@ -344,6 +362,7 @@ export class UnitySyncOrchestrator {
       lastUnityProgressAt: Date.now(),
       receivedUnityActivity: false,
       resolvedEditorVersion: params.editorVersionOverride,
+      resolvedEditorPath: resolvedManualOverride,
     };
 
     this.jobs.set(jobId, rt);
@@ -382,13 +401,32 @@ export class UnitySyncOrchestrator {
       throw new Error(tBridge(rt.locale, 'error.syncJobNotAwaitingEditor'));
     }
 
+    let normalizedChoice: UnitySyncEditorResolution = choice;
+    if (choice.action === 'use-manual-path') {
+      const resolved = resolveUnityEditorExecutable(choice.editorPath);
+      if (!resolved) {
+        throw new Error(
+          tBridge(rt.locale, 'error.invalidUnityEditorPath', {
+            editorPath: choice.editorPath,
+          })
+        );
+      }
+      normalizedChoice = {
+        action: 'use-manual-path',
+        editorPath: resolved.executablePath,
+      };
+      void Promise.resolve(
+        this.onSaveCustomEditorPath?.(resolved.executablePath)
+      ).catch(() => undefined);
+    }
+
     rt.snapshot.status = 'running';
     rt.snapshot.actionRequired = undefined;
     this.emitJobUpdate(rt);
 
     const resolve = rt.editorResolutionResolve;
     rt.editorResolutionResolve = undefined;
-    resolve(choice);
+    resolve(normalizedChoice);
     return this.materializeSnapshot(rt);
   }
 
@@ -882,11 +920,26 @@ export class UnitySyncOrchestrator {
       ]);
       this.checkAborted(rt);
 
-      const runningForProject = runningEditors.find(
+      const runningCliEditor = runningEditors.find(
         (r) =>
           normalizeUnityProjectPath(r.projectPath) ===
           normalizeUnityProjectPath(rt.snapshot.projectPath)
       );
+      const liveBridgeEditor = !runningCliEditor
+        ? this.getFreshLiveEditor(rt.snapshot.projectPath)
+        : null;
+      const runningForProject =
+        runningCliEditor ??
+        (liveBridgeEditor
+          ? {
+              pid: liveBridgeEditor.pid,
+              projectPath: liveBridgeEditor.projectPath,
+              editorVersion: liveBridgeEditor.editorVersion,
+              port: null,
+              hasPipeline: false,
+              reachable: true,
+            }
+          : undefined);
 
       if (runningForProject) {
         rt.resolvedEditorVersion =
@@ -905,13 +958,29 @@ export class UnitySyncOrchestrator {
         rt.snapshot.progress = 42;
       } else {
         const targetVer = rt.resolvedEditorVersion ?? rt.requiredVersion!;
+        const normalizedTargetVer = normalizeUnityVersion(targetVer);
         const exactInstalled = installedEditors.find(
-          (e) => e.version === targetVer
+          (e) => normalizeUnityVersion(e.version) === normalizedTargetVer
         );
 
-        if (exactInstalled) {
+        if (rt.resolvedEditorPath) {
+          rt.resolvedEditorVersion = rt.resolvedEditorVersion ?? targetVer;
+          rt.snapshot.editorVersion = rt.resolvedEditorVersion;
+          this.setStep(
+            rt,
+            'editor',
+            'done',
+            t('sync.editor.usingManualPath', { path: rt.resolvedEditorPath })
+          );
+        } else if (exactInstalled) {
           rt.resolvedEditorVersion = exactInstalled.version;
           rt.snapshot.editorVersion = exactInstalled.version;
+          if (exactInstalled.location) {
+            const resolvedExe = resolveUnityEditorExecutable(exactInstalled.location);
+            if (resolvedExe) {
+              rt.resolvedEditorPath = resolvedExe.executablePath;
+            }
+          }
           this.setStep(
             rt,
             'editor',
@@ -919,9 +988,13 @@ export class UnitySyncOrchestrator {
             t('sync.editor.installed', { version: exactInstalled.version })
           );
         } else {
-          // Confirm with the user before downloading ~3-6 GB, and offer already-installed Unity 6+ versions!
+          // Confirm with the user before downloading ~3-6 GB, and offer already-installed Unity 6+ versions or manual path!
           const compatibleInstalled = installedEditors.filter((e) =>
-            isUnity6OrNewer(e.version)
+            isUnity6OrNewer(normalizeUnityVersion(e.version))
+          );
+          this.appendLog(
+            rt,
+            `Required Unity ${targetVer} not found automatically (detected ${installedEditors.length} editor(s): ${installedEditors.map((e) => e.version).join(', ') || 'none'}).`
           );
           this.setStep(
             rt,
@@ -948,6 +1021,18 @@ export class UnitySyncOrchestrator {
           if (choice.action === 'use-installed') {
             rt.resolvedEditorVersion = choice.editorVersion;
             rt.snapshot.editorVersion = choice.editorVersion;
+            const matched = installedEditors.find(
+              (e) =>
+                normalizeUnityVersion(e.version) ===
+                normalizeUnityVersion(choice.editorVersion)
+            );
+            const chosenLoc = choice.editorPath ?? matched?.location;
+            if (chosenLoc) {
+              const resolvedExe = resolveUnityEditorExecutable(chosenLoc);
+              if (resolvedExe) {
+                rt.resolvedEditorPath = resolvedExe.executablePath;
+              }
+            }
             this.appendLog(
               rt,
               `User chose installed Unity ${choice.editorVersion} instead of ${targetVer}.`
@@ -957,6 +1042,26 @@ export class UnitySyncOrchestrator {
               'editor',
               'done',
               t('sync.editor.usingInstalled', { version: choice.editorVersion })
+            );
+          } else if (choice.action === 'use-manual-path') {
+            const resolvedManual = resolveUnityEditorExecutable(choice.editorPath);
+            const finalExe = resolvedManual?.executablePath ?? choice.editorPath;
+            rt.resolvedEditorPath = finalExe;
+            rt.resolvedEditorVersion =
+              resolvedManual?.inferredVersion ?? targetVer;
+            rt.snapshot.editorVersion = rt.resolvedEditorVersion;
+            this.appendLog(
+              rt,
+              `User provided manual Unity Editor path: ${finalExe}`
+            );
+            if (this.cli.registerEditorPath) {
+              void this.cli.registerEditorPath(cliPath, finalExe).catch(() => false);
+            }
+            this.setStep(
+              rt,
+              'editor',
+              'done',
+              t('sync.editor.usingManualPath', { path: finalExe })
             );
           } else {
             this.setStep(
@@ -1123,7 +1228,14 @@ export class UnitySyncOrchestrator {
           cliPath,
           rt.snapshot.projectPath,
           chosenVer,
-          { requestFile, bridgeUrl, jobId: rt.snapshot.jobId },
+          {
+            requestFile,
+            bridgeUrl,
+            jobId: rt.snapshot.jobId,
+            ...(rt.resolvedEditorPath
+              ? { editorPath: rt.resolvedEditorPath }
+              : {}),
+          },
           logFile,
           (line) => this.appendLog(rt, line),
           signal
@@ -1395,7 +1507,14 @@ export class UnitySyncOrchestrator {
         cliPath,
         rt.snapshot.projectPath,
         chosenVer,
-        { requestFile, bridgeUrl, jobId: rt.snapshot.jobId },
+        {
+          requestFile,
+          bridgeUrl,
+          jobId: rt.snapshot.jobId,
+          ...(rt.resolvedEditorPath
+            ? { editorPath: rt.resolvedEditorPath }
+            : {}),
+        },
         rt.tempLogFile!,
         (line) => this.appendLog(rt, line),
         signal

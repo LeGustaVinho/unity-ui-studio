@@ -27,7 +27,9 @@ export const bridgeEn = {
   'error.syncJobNotAwaitingEditor':
     'This sync job is not waiting for a Unity Editor version choice.',
   'error.resolveEditorInvalidBody':
-    'Provide { action: "install" } or { action: "use-installed", editorVersion: "<version>" }.',
+    'Provide { action: "install" }, { action: "use-installed", editorVersion: "<version>" }, or { action: "use-manual-path", editorPath: "<path>" }.',
+  'error.invalidUnityEditorPath':
+    'Could not find a Unity Editor executable at "{editorPath}". Select Unity.exe (Windows), Unity.app (macOS), or the version installation folder.',
   'error.invalidDeltaPayload': 'Invalid UnitySyncDeltaPayload',
   'error.invalidCatalogPayload': 'Invalid UnitySyncCatalog payload',
   'error.unityPrefabNotFound': 'Unity prefab not found in catalog',
@@ -96,13 +98,14 @@ export const bridgeEn = {
   'sync.license.activeInOpenEditor': 'Active in open Unity Editor',
   'sync.editor.installed': 'Unity {version} installed',
   'sync.editor.missingDetail':
-    'Unity {version} is not installed — awaiting your choice',
-  'sync.editor.missingTitle': 'Unity {version} is not installed',
+    'Unity {version} was not detected — awaiting your choice',
+  'sync.editor.missingTitle': 'Unity {version} was not detected',
   'sync.editor.missingMessageWithAlternatives':
-    'This project uses Unity {version}, which is not installed on this machine. You can install Unity {version} now (~3–6 GB) or run Sync using one of your already-installed Unity 6+ versions.',
+    'This project uses Unity {version}, which was not detected automatically on this machine. You can pick an already-installed Unity 6+ version, point manually to your Unity executable/folder, or install Unity {version} (~3–6 GB).',
   'sync.editor.missingMessageNoAlternatives':
-    'This project uses Unity {version}, which is not installed on this machine. Confirm below to download and install Unity {version} automatically (~3–6 GB).',
+    'This project uses Unity {version}, which was not detected automatically on this machine. If you already have Unity installed, point manually to its executable or folder below — or download and install Unity {version} (~3–6 GB).',
   'sync.editor.usingInstalled': 'Using installed Unity {version}',
+  'sync.editor.usingManualPath': 'Using manual Unity Editor ({path})',
   'sync.editor.downloading': 'Downloading & installing Unity {version}...',
   'sync.editor.installFailedDetail': 'Unity Editor installation failed',
   'sync.editor.installFailedTitle': 'Failed to install Unity {version}',
@@ -192,7 +195,9 @@ export const bridgePt: Record<BridgeTranslationKey, string> = {
   'error.syncJobNotAwaitingEditor':
     'Esta tarefa de sincronização não está aguardando escolha de versão do Unity Editor.',
   'error.resolveEditorInvalidBody':
-    'Informe { action: "install" } ou { action: "use-installed", editorVersion: "<version>" }.',
+    'Informe { action: "install" }, { action: "use-installed", editorVersion: "<version>" } ou { action: "use-manual-path", editorPath: "<path>" }.',
+  'error.invalidUnityEditorPath':
+    'Não foi possível encontrar um executável do Unity Editor em "{editorPath}". Selecione o Unity.exe (Windows), Unity.app (macOS) ou a pasta de instalação da versão.',
   'error.invalidDeltaPayload': 'Payload UnitySyncDeltaPayload inválido',
   'error.invalidCatalogPayload': 'Payload UnitySyncCatalog inválido',
   'error.unityPrefabNotFound': 'Prefab da Unity não encontrado no catálogo',
@@ -262,13 +267,14 @@ export const bridgePt: Record<BridgeTranslationKey, string> = {
   'sync.license.activeInOpenEditor': 'Ativa no Unity Editor aberto',
   'sync.editor.installed': 'Unity {version} instalado',
   'sync.editor.missingDetail':
-    'Unity {version} não está instalado — aguardando sua escolha',
-  'sync.editor.missingTitle': 'Unity {version} não está instalado',
+    'Unity {version} não foi detectado — aguardando sua escolha',
+  'sync.editor.missingTitle': 'Unity {version} não foi detectado',
   'sync.editor.missingMessageWithAlternatives':
-    'Este projeto usa Unity {version}, que não está instalado nesta máquina. Você pode instalar o Unity {version} agora (~3–6 GB) ou executar o Sync usando uma das versões do Unity 6+ já instaladas.',
+    'Este projeto usa Unity {version}, que não foi detectado automaticamente nesta máquina. Você pode escolher uma versão do Unity 6+ já instalada, indicar manualmente o caminho da Unity ou instalar o Unity {version} (~3–6 GB).',
   'sync.editor.missingMessageNoAlternatives':
-    'Este projeto usa Unity {version}, que não está instalado nesta máquina. Confirme abaixo para baixar e instalar o Unity {version} automaticamente (~3–6 GB).',
+    'Este projeto usa Unity {version}, que não foi detectado automaticamente nesta máquina. Se a Unity já estiver instalada, indique manualmente o executável ou pasta abaixo — ou baixe e instale o Unity {version} (~3–6 GB).',
   'sync.editor.usingInstalled': 'Usando Unity {version} instalado',
+  'sync.editor.usingManualPath': 'Usando Unity Editor manual ({path})',
   'sync.editor.downloading': 'Baixando e instalando Unity {version}...',
   'sync.editor.installFailedDetail': 'Falha na instalação do Unity Editor',
   'sync.editor.installFailedTitle': 'Falha ao instalar Unity {version}',
@@ -359,7 +365,9 @@ export const bridgeEs: Record<BridgeTranslationKey, string> = {
   'error.syncJobNotAwaitingEditor':
     'Este trabajo de sincronización no está esperando una selección de versión de Unity Editor.',
   'error.resolveEditorInvalidBody':
-    'Proporciona { action: "install" } o { action: "use-installed", editorVersion: "<version>" }.',
+    'Proporciona { action: "install" }, { action: "use-installed", editorVersion: "<version>" } o { action: "use-manual-path", editorPath: "<path>" }.',
+  'error.invalidUnityEditorPath':
+    'No se pudo encontrar un ejecutable de Unity Editor en "{editorPath}". Selecciona Unity.exe (Windows), Unity.app (macOS) o la carpeta de instalación de la versión.',
   'error.invalidDeltaPayload': 'Payload UnitySyncDeltaPayload inválido',
   'error.invalidCatalogPayload': 'Payload UnitySyncCatalog inválido',
   'error.unityPrefabNotFound': 'Prefab de Unity no encontrado en el catálogo',
@@ -428,13 +436,14 @@ export const bridgeEs: Record<BridgeTranslationKey, string> = {
   'sync.license.activeInOpenEditor': 'Activa en el Unity Editor abierto',
   'sync.editor.installed': 'Unity {version} instalado',
   'sync.editor.missingDetail':
-    'Unity {version} no está instalado — esperando tu elección',
-  'sync.editor.missingTitle': 'Unity {version} no está instalado',
+    'Unity {version} no fue detectado — esperando tu elección',
+  'sync.editor.missingTitle': 'Unity {version} no fue detectado',
   'sync.editor.missingMessageWithAlternatives':
-    'Este proyecto usa Unity {version}, que no está instalado en este equipo. Puedes instalar Unity {version} ahora (~3–6 GB) o ejecutar Sync usando una de tus versiones de Unity 6+ ya instaladas.',
+    'Este proyecto usa Unity {version}, que no se detectó automáticamente en este equipo. Puedes elegir una versión de Unity 6+ ya instalada, indicar manualmente la ruta de Unity o instalar Unity {version} (~3–6 GB).',
   'sync.editor.missingMessageNoAlternatives':
-    'Este proyecto usa Unity {version}, que no está instalado en este equipo. Confirma abajo para descargar e instalar Unity {version} automáticamente (~3–6 GB).',
+    'Este proyecto usa Unity {version}, que no se detectó automáticamente en este equipo. Si ya tienes Unity instalado, indica manualmente su ejecutable o carpeta abajo — o descarga e instala Unity {version} (~3–6 GB).',
   'sync.editor.usingInstalled': 'Usando Unity {version} instalado',
+  'sync.editor.usingManualPath': 'Usando Unity Editor manual ({path})',
   'sync.editor.downloading': 'Descargando e instalando Unity {version}...',
   'sync.editor.installFailedDetail': 'Error al instalar Unity Editor',
   'sync.editor.installFailedTitle': 'Error al instalar Unity {version}',

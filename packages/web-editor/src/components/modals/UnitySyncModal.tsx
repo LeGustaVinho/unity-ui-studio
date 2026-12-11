@@ -95,6 +95,7 @@ export const UnitySyncModal: React.FC = () => {
   const [starting, setStarting] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [selectedInstalledEditor, setSelectedInstalledEditor] = useState('');
+  const [manualEditorPath, setManualEditorPath] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [showLogs, setShowLogs] = useState(false);
   const [showWarnings, setShowWarnings] = useState(false);
@@ -268,23 +269,69 @@ export const UnitySyncModal: React.FC = () => {
   };
 
   const handleResolveEditor = async (
-    action: 'install' | 'use-installed'
+    action: 'install' | 'use-installed' | 'use-manual-path'
   ) => {
     if (!activeJob) return;
     setLocalError(null);
+    if (action === 'use-manual-path' && !manualEditorPath.trim()) {
+      setLocalError(t('modal.unitySync.manualPathRequired'));
+      return;
+    }
     setActionBusy(true);
     try {
+      const selectedEditorObj =
+        activeJob.actionRequired?.installedEditors?.find(
+          (e) => e.version === selectedInstalledEditor
+        );
       const updated = await bridgeApi.resolveUnitySyncEditor(
         activeJob.jobId,
         action === 'install'
           ? { action: 'install' }
-          : { action: 'use-installed', editorVersion: selectedInstalledEditor }
+          : action === 'use-manual-path'
+            ? { action: 'use-manual-path', editorPath: manualEditorPath.trim() }
+            : {
+                action: 'use-installed',
+                editorVersion: selectedInstalledEditor,
+                ...(selectedEditorObj?.location
+                  ? { editorPath: selectedEditorObj.location }
+                  : {}),
+              }
       );
       setActiveJob(updated);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : String(err));
     } finally {
       setActionBusy(false);
+    }
+  };
+
+  const handleBrowseManualEditorPath = async () => {
+    const desktop = window.uistudioDesktop;
+    if (!desktop?.isDesktop) return;
+    const isWin =
+      (envStatus?.platform ?? desktop.platform) === 'win32';
+    const isMac =
+      (envStatus?.platform ?? desktop.platform) === 'darwin';
+    let picked: string | null = null;
+    if (desktop.pickFile) {
+      picked = await desktop.pickFile({
+        defaultPath: manualEditorPath.trim() || undefined,
+        title: t('modal.unitySync.pickEditorTitle'),
+        filters: isWin
+          ? [{ name: 'Unity Editor (Unity.exe)', extensions: ['exe'] }]
+          : isMac
+            ? [{ name: 'Unity Editor (Unity.app)', extensions: ['app'] }]
+            : undefined,
+      });
+    } else if (desktop.pickFolder) {
+      picked = await desktop.pickFolder(
+        manualEditorPath.trim() || undefined,
+        t('modal.unitySync.pickEditorTitle')
+      );
+    }
+    if (picked) {
+      setLocalError(null);
+      setManualEditorPath(picked);
     }
   };
 
@@ -730,7 +777,62 @@ export const UnitySyncModal: React.FC = () => {
                             </div>
                           )}
 
-                        <div className="space-y-1.5 pt-1 border-t border-amber-500/15">
+                        <div
+                          className={`space-y-1.5 ${
+                            activeJob.actionRequired.installedEditors?.length
+                              ? 'pt-2 border-t border-amber-500/15'
+                              : ''
+                          }`}
+                        >
+                          <div className="text-[10px] uppercase tracking-wider text-amber-200/80 font-semibold">
+                            {t('modal.unitySync.manualPathTitle')}
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <input
+                              type="text"
+                              disabled={actionBusy}
+                              value={manualEditorPath}
+                              onChange={(e) => {
+                                setLocalError(null);
+                                setManualEditorPath(e.target.value);
+                              }}
+                              placeholder={
+                                (envStatus?.platform ??
+                                  window.uistudioDesktop?.platform) === 'darwin'
+                                  ? t('modal.unitySync.manualPathPlaceholderMac')
+                                  : t('modal.unitySync.manualPathPlaceholderWin')
+                              }
+                              className="flex-1 min-w-[200px] bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 font-mono focus:outline-none focus:border-amber-400 disabled:opacity-50"
+                            />
+                            {window.uistudioDesktop?.isDesktop && (
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={() => void handleBrowseManualEditorPath()}
+                                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs text-zinc-100 cursor-pointer shrink-0 disabled:opacity-40"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+                                {t('common.browse')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={actionBusy || !manualEditorPath.trim()}
+                              onClick={() =>
+                                void handleResolveEditor('use-manual-path')
+                              }
+                              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer shrink-0"
+                            >
+                              <Play className="w-3.5 h-3.5" />
+                              {t('modal.unitySync.useManualPathBtn')}
+                            </button>
+                          </div>
+                          <div className="text-[10px] text-amber-200/75">
+                            {t('modal.unitySync.manualPathHint')}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5 pt-2 border-t border-amber-500/15">
                           <div className="text-[10px] uppercase tracking-wider text-amber-200/80 font-semibold">
                             {activeJob.actionRequired.installedEditors?.length
                               ? t('modal.unitySync.option2Install')

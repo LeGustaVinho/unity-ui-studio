@@ -1028,9 +1028,21 @@ export const es: Record<TranslationKey, string> = {
   'modal.unitySync.useInstalledBtn': 'Usar Versión Instalada',
   'modal.unitySync.reimportNote':
     'Nota: Usar una versión diferente de Unity puede hacer que Unity reimporte los assets del proyecto en la primera ejecución.',
+  'modal.unitySync.manualPathTitle':
+    '¿Ya tienes Unity instalado? Indica la ruta manualmente',
+  'modal.unitySync.manualPathPlaceholderWin':
+    'C:\\Program Files\\Unity\\Hub\\Editor\\6000.x.xf1\\Editor\\Unity.exe',
+  'modal.unitySync.manualPathPlaceholderMac':
+    '/Applications/Unity/Hub/Editor/6000.x.xf1/Unity.app',
+  'modal.unitySync.manualPathHint':
+    'Selecciona Unity.exe (Windows), Unity.app (macOS) o la carpeta de la versión instalada. Se guardará automáticamente para futuros syncs.',
+  'modal.unitySync.pickEditorTitle': 'Seleccionar ejecutable de Unity Editor',
+  'modal.unitySync.useManualPathBtn': 'Usar este Unity',
+  'modal.unitySync.manualPathRequired':
+    'Ingresa o selecciona la ruta del Unity Editor instalado.',
   'modal.unitySync.option2Install':
-    'Opción 2 — Instalar la versión exacta del proyecto',
-  'modal.unitySync.installExactTitle': 'Instalar la versión exacta del proyecto',
+    'O — Instalar la versión exacta del proyecto',
+  'modal.unitySync.installExactTitle': 'O — Instalar la versión exacta del proyecto',
   'modal.unitySync.confirmInstallBtn': 'Confirmar e Instalar Unity {version}',
   'modal.unitySync.downloadSizeNote':
     'Descarga ~3–6 GB. Puedes cancelar en cualquier momento.',

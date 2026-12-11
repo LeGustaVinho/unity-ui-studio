@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('uistudioDesktop', {
   platform: process.platform,
   pickFolder: (defaultPath, title) =>
     ipcRenderer.invoke('uistudio:pick-folder', defaultPath, title),
+  pickFile: (options) =>
+    ipcRenderer.invoke('uistudio:pick-file', options),
   setLocale: (locale) => ipcRenderer.invoke('uistudio:set-locale', locale),
   writeClipboard: (text) =>
     ipcRenderer.invoke('uistudio:write-clipboard', text),

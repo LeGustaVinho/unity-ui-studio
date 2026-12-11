@@ -163,6 +163,7 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
     .command('resolve-editor <jobId>')
     .description('Resolve a paused missing-editor-version sync job')
     .option('--use-installed <version>', 'Use an already-installed Unity Editor version')
+    .option('--editor-path <path>', 'Use a manually specified Unity Editor executable or install folder')
     .option('--install', 'Download and install the required Unity Editor version')
     .action(
       withCliAction(
@@ -170,18 +171,20 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
         async (
           { globalOpts },
           jobId: string,
-          opts: { useInstalled?: string; install?: boolean }
+          opts: { useInstalled?: string; editorPath?: string; install?: boolean }
         ) => {
           const backend = await connectBackend(globalOpts);
-          if (!opts.install && !opts.useInstalled) {
+          if (!opts.install && !opts.useInstalled && !opts.editorPath) {
             throw preconditionError(
-              'Specify either --use-installed <version> or --install.',
+              'Specify --use-installed <version>, --editor-path <path>, or --install.',
               'INVALID_EDITOR_CHOICE'
             );
           }
           const choice = opts.install
             ? ({ action: 'install' } as const)
-            : ({ action: 'use-installed', editorVersion: opts.useInstalled! } as const);
+            : opts.editorPath
+              ? ({ action: 'use-manual-path', editorPath: opts.editorPath } as const)
+              : ({ action: 'use-installed', editorVersion: opts.useInstalled! } as const);
           const job = await backend.resolveUnitySyncEditor(jobId, choice);
           return { data: job };
         }

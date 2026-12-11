@@ -17,6 +17,7 @@ export interface WorkspaceConfigData {
   lastUnityProjectPath?: string | null;
   lastUnityScanFolders?: string[];
   unityLinksByRoot?: Record<string, SavedWorkspaceUnityLink>;
+  customUnityEditorPaths?: string[];
   updatedAt?: string;
 }
 
@@ -32,6 +33,23 @@ function sanitizeScanFolders(folders: unknown): string[] | undefined {
     .map((f) => f.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
     .filter(Boolean);
   return cleaned.length > 0 ? Array.from(new Set(cleaned)) : undefined;
+}
+
+function sanitizeCustomUnityEditorPaths(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || !path.isAbsolute(trimmed)) continue;
+    const resolved = path.resolve(trimmed);
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(resolved);
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function sanitizeUnityLinksByRoot(
@@ -105,6 +123,9 @@ export function loadWorkspaceConfig(
         : undefined;
     const savedLastScanFolders = sanitizeScanFolders(parsed?.lastUnityScanFolders);
     const savedLinksByRoot = sanitizeUnityLinksByRoot(parsed?.unityLinksByRoot);
+    const savedCustomEditorPaths = sanitizeCustomUnityEditorPaths(
+      parsed?.customUnityEditorPaths
+    );
     const extra: Partial<WorkspaceConfigData> = {
       ...(savedLocale ? { locale: savedLocale } : {}),
       ...(savedLastSeenAppVersion
@@ -115,6 +136,9 @@ export function loadWorkspaceConfig(
         ? { lastUnityScanFolders: savedLastScanFolders }
         : {}),
       ...(savedLinksByRoot ? { unityLinksByRoot: savedLinksByRoot } : {}),
+      ...(savedCustomEditorPaths
+        ? { customUnityEditorPaths: savedCustomEditorPaths }
+        : {}),
       ...(parsed.updatedAt ? { updatedAt: parsed.updatedAt } : {}),
     };
     if (
@@ -245,6 +269,33 @@ export function getSavedWorkspaceUnityLink(
     };
   }
   return null;
+}
+
+export function getCustomUnityEditorPaths(
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): string[] {
+  return loadWorkspaceConfig(configFilePath).customUnityEditorPaths ?? [];
+}
+
+export async function saveCustomUnityEditorPath(
+  editorPath: string,
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Promise<WorkspaceConfigData> {
+  const existing = loadWorkspaceConfig(configFilePath);
+  const resolved = path.resolve(editorPath.trim());
+  const nextPaths = sanitizeCustomUnityEditorPaths([
+    resolved,
+    ...(existing.customUnityEditorPaths ?? []),
+  ]);
+  const data: WorkspaceConfigData = {
+    ...existing,
+    projectsRoot: existing.projectsRoot,
+    ...(nextPaths ? { customUnityEditorPaths: nextPaths } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  await fs.mkdir(path.dirname(configFilePath), { recursive: true });
+  await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
+  return data;
 }
 
 /**
