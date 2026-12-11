@@ -1,6 +1,6 @@
 {
   "name": "unity-ui-studio",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Control Unity UI Studio via the uistudio CLI: inspect projects, author Unity 6 uGUI screens/popups/templates/flows via JSON DSL or HTML/CSS round-trip, audit multi-device layouts, render annotated PNG previews, and sync/export safely to Unity 6.",
   "author": {
     "name": "LeGustaVinho",

@@ -7,7 +7,7 @@
     {
       "name": "unity-ui-studio",
       "description": "Design, prototype, audit, render, convert (HTML/CSS <-> uGUI), and sync/export Unity 6 uGUI interfaces using Unity UI Studio.",
-      "version": "1.6.0",
+      "version": "1.6.1",
       "source": "./plugins/unity-ui-studio"
     }
   ]
