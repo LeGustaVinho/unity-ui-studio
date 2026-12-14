@@ -733,9 +733,13 @@ describe('macOS Unity Sync compatibility & cross-OS safety', () => {
     const projectsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-ws-preval-'));
     const configFilePath = path.join(projectsRoot, 'workspace.json');
 
-    // Also verify legacy mixed-case unityLinksByRoot keys still resolve cleanly
+    // Also verify legacy unityLinksByRoot keys still resolve cleanly
+    // (mixed-case on case-insensitive win32/darwin; trailing slash on case-sensitive Linux)
     const validLocalUnity = createFakeUnityProject();
-    const legacyMixedKey = projectsRoot.toUpperCase();
+    const legacyMixedKey =
+      process.platform === 'win32' || process.platform === 'darwin'
+        ? projectsRoot.toUpperCase()
+        : `${projectsRoot}/`;
     fs.writeFileSync(
       configFilePath,
       JSON.stringify({
