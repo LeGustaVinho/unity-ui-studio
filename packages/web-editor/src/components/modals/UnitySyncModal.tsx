@@ -8,6 +8,12 @@ import {
 } from '../../services/bridgeApi';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import {
+  detectClientPlatform,
+  isForeignOsPath,
+  pickBestLocalUnityPath,
+  stripPathQuotes,
+} from '../../utils/platformPaths';
+import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
@@ -74,8 +80,21 @@ export const UnitySyncModal: React.FC = () => {
   const setUnityScanFolders = useStudioStore((s) => s.setUnityScanFolders);
   const showToast = useStudioStore((s) => s.showToast);
 
-  const resolvedSavedPath =
-    project.unityLink?.projectPath || defaultUnityProjectPath || '';
+  const [envStatus, setEnvStatus] = useState<UnityEnvironmentStatus | null>(
+    null
+  );
+  const currentPlatform = detectClientPlatform(
+    envStatus?.platform,
+    window.uistudioDesktop?.platform
+  );
+  const {
+    resolvedPath: resolvedSavedPath,
+    ignoredForeignPath,
+  } = pickBestLocalUnityPath(
+    project.unityLink?.projectPath,
+    defaultUnityProjectPath,
+    currentPlatform
+  );
   const resolvedSavedFolders =
     project.unityLink?.scanFolders && project.unityLink.scanFolders.length > 0
       ? project.unityLink.scanFolders
@@ -88,9 +107,6 @@ export const UnitySyncModal: React.FC = () => {
   const userEditedPathRef = useRef(false);
   const userEditedFoldersRef = useRef(false);
   const [forceFull, setForceFull] = useState(false);
-  const [envStatus, setEnvStatus] = useState<UnityEnvironmentStatus | null>(
-    null
-  );
   const [loadingEnv, setLoadingEnv] = useState(false);
   const [starting, setStarting] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
@@ -115,12 +131,17 @@ export const UnitySyncModal: React.FC = () => {
   }, [project.id, open]);
 
   // Keep modal fields synced with persisted project.unityLink / workspace defaults
-  // (fixes startup race where /api/health arrives before loadProject finishes)
+  // (fixes startup race where /api/health arrives before loadProject finishes, and
+  //  clears foreign-OS paths once Bridge env platform resolves)
   useEffect(() => {
-    if (!userEditedPathRef.current && resolvedSavedPath) {
-      setProjectPath(resolvedSavedPath);
+    if (!userEditedPathRef.current) {
+      if (resolvedSavedPath) {
+        setProjectPath(resolvedSavedPath);
+      } else if (ignoredForeignPath) {
+        setProjectPath('');
+      }
     }
-  }, [resolvedSavedPath]);
+  }, [resolvedSavedPath, ignoredForeignPath]);
 
   const savedFoldersKey = resolvedSavedFolders.join('\n');
   useEffect(() => {
@@ -139,7 +160,7 @@ export const UnitySyncModal: React.FC = () => {
 
   const persistConfiguredLink = (nextPath: string, nextFoldersRaw = foldersText) => {
     const trimmed = nextPath.trim();
-    if (!trimmed) return;
+    if (!trimmed || isForeignOsPath(trimmed, currentPlatform)) return;
     setUnityScanFolders(trimmed, parseScanFoldersInput(nextFoldersRaw));
   };
 
@@ -180,12 +201,20 @@ export const UnitySyncModal: React.FC = () => {
     };
   }, [open, isRunning, activeJob?.jobId, setActiveJob]);
 
+  const getEditorOptionKey = (ed: {
+    version: string;
+    architecture: string;
+    location: string;
+  }) => ed.location || `${ed.version}::${ed.architecture}`;
+
   // Default selected installed editor when missing-editor-version prompt appears
   useEffect(() => {
     const installed = activeJob?.actionRequired?.installedEditors;
     if (installed && installed.length > 0) {
       setSelectedInstalledEditor((prev) =>
-        installed.some((e) => e.version === prev) ? prev : installed[0].version
+        installed.some((e) => getEditorOptionKey(e) === prev)
+          ? prev
+          : getEditorOptionKey(installed[0])
       );
     }
   }, [activeJob?.actionRequired?.installedEditors]);
@@ -223,6 +252,12 @@ export const UnitySyncModal: React.FC = () => {
     const trimmedPath = projectPath.trim();
     if (!trimmedPath) {
       setLocalError(t('modal.unitySync.pathRequiredError'));
+      return;
+    }
+    if (isForeignOsPath(trimmedPath, currentPlatform)) {
+      setLocalError(
+        t('modal.unitySync.foreignOsError', { path: trimmedPath })
+      );
       return;
     }
 
@@ -281,8 +316,8 @@ export const UnitySyncModal: React.FC = () => {
     try {
       const selectedEditorObj =
         activeJob.actionRequired?.installedEditors?.find(
-          (e) => e.version === selectedInstalledEditor
-        );
+          (e) => getEditorOptionKey(e) === selectedInstalledEditor
+        ) ?? activeJob.actionRequired?.installedEditors?.[0];
       const updated = await bridgeApi.resolveUnitySyncEditor(
         activeJob.jobId,
         action === 'install'
@@ -291,7 +326,8 @@ export const UnitySyncModal: React.FC = () => {
             ? { action: 'use-manual-path', editorPath: manualEditorPath.trim() }
             : {
                 action: 'use-installed',
-                editorVersion: selectedInstalledEditor,
+                editorVersion:
+                  selectedEditorObj?.version ?? selectedInstalledEditor,
                 ...(selectedEditorObj?.location
                   ? { editorPath: selectedEditorObj.location }
                   : {}),
@@ -308,15 +344,16 @@ export const UnitySyncModal: React.FC = () => {
   const handleBrowseManualEditorPath = async () => {
     const desktop = window.uistudioDesktop;
     if (!desktop?.isDesktop) return;
-    const isWin =
-      (envStatus?.platform ?? desktop.platform) === 'win32';
-    const isMac =
-      (envStatus?.platform ?? desktop.platform) === 'darwin';
+    const isWin = currentPlatform === 'win32';
+    const isMac = currentPlatform === 'darwin';
     let picked: string | null = null;
     if (desktop.pickFile) {
       picked = await desktop.pickFile({
-        defaultPath: manualEditorPath.trim() || undefined,
+        defaultPath:
+          manualEditorPath.trim() ||
+          (isMac ? '/Applications/Unity/Hub/Editor' : undefined),
         title: t('modal.unitySync.pickEditorTitle'),
+        allowDirectories: isMac,
         filters: isWin
           ? [{ name: 'Unity Editor (Unity.exe)', extensions: ['exe'] }]
           : isMac
@@ -325,7 +362,8 @@ export const UnitySyncModal: React.FC = () => {
       });
     } else if (desktop.pickFolder) {
       picked = await desktop.pickFolder(
-        manualEditorPath.trim() || undefined,
+        manualEditorPath.trim() ||
+          (isMac ? '/Applications/Unity/Hub/Editor' : undefined),
         t('modal.unitySync.pickEditorTitle')
       );
     }
@@ -419,11 +457,14 @@ export const UnitySyncModal: React.FC = () => {
       ).toFixed(1)
     : '0.0';
 
+  const normalizeUiComparePath = (p: string): string =>
+    stripPathQuotes(p).toLowerCase().replace(/[\\/]+$/, '');
+
   const matchingRunningEditor = envStatus?.runningEditors.find(
     (r) =>
       projectPath.trim() &&
-      r.projectPath.toLowerCase().replace(/[\\/]+$/, '') ===
-        projectPath.trim().toLowerCase().replace(/[\\/]+$/, '')
+      normalizeUiComparePath(r.projectPath) ===
+        normalizeUiComparePath(projectPath)
   );
 
   return (
@@ -529,7 +570,11 @@ export const UnitySyncModal: React.FC = () => {
                       persistConfiguredLink(projectPath, foldersText);
                     }
                   }}
-                  placeholder={t('modal.unitySync.projectFolderPlaceholder')}
+                  placeholder={
+                    currentPlatform === 'darwin'
+                      ? t('modal.unitySync.projectFolderPlaceholderMac')
+                      : t('modal.unitySync.projectFolderPlaceholder')
+                  }
                   className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 font-mono focus:outline-none focus:border-blue-500 disabled:opacity-50"
                 />
                 {window.uistudioDesktop?.isDesktop && (
@@ -556,6 +601,17 @@ export const UnitySyncModal: React.FC = () => {
               </div>
             </label>
 
+            {ignoredForeignPath && !projectPath.trim() && (
+              <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/40 text-amber-100 flex items-start gap-2 text-[11px]">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <div className="break-words">
+                  {t('modal.unitySync.foreignOsNotice', {
+                    path: ignoredForeignPath,
+                  })}
+                </div>
+              </div>
+            )}
+
             {detectedProjects.length > 0 && !isRunning && (
               <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                 <span className="text-[10px] text-zinc-500">
@@ -572,7 +628,8 @@ export const UnitySyncModal: React.FC = () => {
                     }}
                     title={proj.path}
                     className={`px-2 py-0.5 rounded-md border text-[10px] cursor-pointer transition ${
-                      projectPath.trim().toLowerCase() === proj.path.toLowerCase()
+                      normalizeUiComparePath(projectPath) ===
+                      normalizeUiComparePath(proj.path)
                         ? 'bg-blue-600/25 border-blue-500/60 text-blue-200'
                         : 'bg-zinc-900 border-zinc-700/80 text-zinc-300 hover:border-zinc-500'
                     }`}
@@ -752,11 +809,14 @@ export const UnitySyncModal: React.FC = () => {
                                   className="flex-1 min-w-[180px] bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 font-mono"
                                 >
                                   {activeJob.actionRequired.installedEditors.map(
-                                    (ed) => (
-                                      <option key={ed.version} value={ed.version}>
-                                        Unity {ed.version} ({ed.architecture})
-                                      </option>
-                                    )
+                                    (ed) => {
+                                      const optKey = getEditorOptionKey(ed);
+                                      return (
+                                        <option key={optKey} value={optKey}>
+                                          Unity {ed.version} ({ed.architecture})
+                                        </option>
+                                      );
+                                    }
                                   )}
                                 </select>
                                 <button
@@ -797,8 +857,7 @@ export const UnitySyncModal: React.FC = () => {
                                 setManualEditorPath(e.target.value);
                               }}
                               placeholder={
-                                (envStatus?.platform ??
-                                  window.uistudioDesktop?.platform) === 'darwin'
+                                currentPlatform === 'darwin'
                                   ? t('modal.unitySync.manualPathPlaceholderMac')
                                   : t('modal.unitySync.manualPathPlaceholderWin')
                               }

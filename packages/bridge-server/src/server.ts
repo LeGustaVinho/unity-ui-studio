@@ -47,6 +47,10 @@ import {
 } from './workspaceConfig.js';
 import { compareSemver } from './unityPackageInstaller.js';
 import {
+  resolveLocalPlatformPath,
+  sanitizeUserInputPath,
+} from './unityPathUtils.js';
+import {
   ALL_AGENT_TARGETS,
   getAgentPluginStatus,
   installAgentPlugins,
@@ -82,6 +86,14 @@ export {
   getStableUnityPackageCacheDir,
   stageBundledUnityPackage,
 } from './unityPackageInstaller.js';
+export {
+  isForeignOsPath,
+  isPathWithinRoot,
+  isWindowsStylePath,
+  normalizeRelativeAssetPath,
+  resolveLocalPlatformPath,
+  sanitizeUserInputPath,
+} from './unityPathUtils.js';
 export {
   AGENT_PLUGIN_NAME,
   ALL_AGENT_TARGETS,
@@ -213,7 +225,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   const hydrateProjectAssets = (project: UIStudioProject): UIStudioProject => {
-    unityCatalog.hydrateFromProject(project, options.defaultUnityProjectPath);
+    const fallbackUnityPath =
+      getEffectiveUnityDefaults().projectPath ?? options.defaultUnityProjectPath;
+    unityCatalog.hydrateFromProject(project, fallbackUnityPath);
     for (const s of Object.values(project.assets?.sprites ?? {})) {
       if (s.source === 'unity-sync' && s.unityGuid) {
         s.url = `/api/unity/asset/${s.unityGuid}`;
@@ -234,11 +248,13 @@ export function createBridgeServer(options: BridgeServerOptions) {
   const hydrateAllStoredProjects = async () => {
     if (!activeStore) return;
     try {
+      const fallbackUnityPath =
+        getEffectiveUnityDefaults().projectPath ?? options.defaultUnityProjectPath;
       const summaries = await activeStore.listProjects();
       for (const s of summaries) {
         const loaded = await activeStore.loadProject(s.id);
         if (loaded) {
-          unityCatalog.hydrateFromProject(loaded, options.defaultUnityProjectPath);
+          unityCatalog.hydrateFromProject(loaded, fallbackUnityPath);
         }
       }
     } catch {
@@ -290,21 +306,30 @@ export function createBridgeServer(options: BridgeServerOptions) {
   } => {
     const savedLink = getSavedWorkspaceUnityLink(activeProjectsRoot, configFilePath);
     if (savedLink?.projectPath) {
-      return {
-        projectPath: savedLink.projectPath,
-        scanFolders: savedLink.scanFolders ?? null,
-      };
+      const savedRes = resolveLocalPlatformPath(savedLink.projectPath);
+      if (savedRes.ok) {
+        return {
+          projectPath: savedRes.resolved,
+          scanFolders: savedLink.scanFolders ?? null,
+        };
+      }
     }
     const activeCat = unityCatalog.getActiveCatalog();
     const activeState = unityCatalog.getActiveSyncState();
     if (activeCat?.projectPath) {
-      return {
-        projectPath: activeCat.projectPath,
-        scanFolders: activeState?.scanFolders?.length ? activeState.scanFolders : null,
-      };
+      const catRes = resolveLocalPlatformPath(activeCat.projectPath);
+      if (catRes.ok) {
+        return {
+          projectPath: catRes.resolved,
+          scanFolders: activeState?.scanFolders?.length ? activeState.scanFolders : null,
+        };
+      }
     }
+    const defaultRes = options.defaultUnityProjectPath
+      ? resolveLocalPlatformPath(options.defaultUnityProjectPath)
+      : null;
     return {
-      projectPath: options.defaultUnityProjectPath ?? null,
+      projectPath: defaultRes?.ok ? defaultRes.resolved : null,
       scanFolders: null,
     };
   };
@@ -390,13 +415,35 @@ export function createBridgeServer(options: BridgeServerOptions) {
           .json({ error: tBridge(locale, 'error.projectPathRequired') });
         return;
       }
+      const pathRes = resolveLocalPlatformPath(rawPath);
+      if (!pathRes.ok) {
+        if (pathRes.reason === 'foreign-os') {
+          res.status(400).json({
+            error: tBridge(locale, 'error.foreignOsUnityPath', {
+              projectPath: pathRes.original,
+              sourceOs: pathRes.sourceOs === 'windows' ? 'Windows' : 'macOS/Linux',
+              currentOs:
+                process.platform === 'win32'
+                  ? 'Windows'
+                  : process.platform === 'darwin'
+                    ? 'macOS'
+                    : 'Linux',
+            }),
+          });
+          return;
+        }
+        res
+          .status(400)
+          .json({ error: tBridge(locale, 'error.workspaceAbsoluteExample') });
+        return;
+      }
       const scanFolders = Array.isArray(req.body?.scanFolders)
         ? (req.body.scanFolders as unknown[])
             .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         : undefined;
       await saveWorkspaceUnityLink(
         activeProjectsRoot,
-        rawPath.trim(),
+        pathRes.resolved,
         scanFolders,
         configFilePath
       );
@@ -422,14 +469,27 @@ export function createBridgeServer(options: BridgeServerOptions) {
           .json({ error: tBridge(locale, 'error.workspaceAbsoluteRequired') });
         return;
       }
-      const trimmed = rawPath.trim();
-      if (!path.isAbsolute(trimmed)) {
+      const pathRes = resolveLocalPlatformPath(rawPath);
+      if (!pathRes.ok) {
         res.status(400).json({
-          error: tBridge(locale, 'error.workspaceAbsoluteExample'),
+          error:
+            pathRes.reason === 'foreign-os'
+              ? tBridge(locale, 'error.foreignOsUnityPath', {
+                  projectPath: pathRes.original,
+                  sourceOs:
+                    pathRes.sourceOs === 'windows' ? 'Windows' : 'macOS/Linux',
+                  currentOs:
+                    process.platform === 'win32'
+                      ? 'Windows'
+                      : process.platform === 'darwin'
+                        ? 'macOS'
+                        : 'Linux',
+                })
+              : tBridge(locale, 'error.workspaceAbsoluteExample'),
         });
         return;
       }
-      const resolved = path.resolve(trimmed);
+      const resolved = pathRes.resolved;
 
       let exists = false;
       try {
@@ -721,7 +781,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
     }
     try {
       await fs.access(resolved);
-      res.sendFile(resolved);
+      res.sendFile(resolved, { dotfiles: 'allow' });
     } catch {
       res.status(404).json({ error: tBridge(locale, 'error.assetNotFound') });
     }
@@ -773,15 +833,23 @@ export function createBridgeServer(options: BridgeServerOptions) {
           ? req.body.editorPathOverride.trim()
           : undefined;
 
-      void saveWorkspaceUnityLink(
-        activeProjectsRoot,
-        projectPath,
-        scanFolders,
-        configFilePath
-      ).catch(() => undefined);
+      const pathRes = resolveLocalPlatformPath(projectPath);
+      if (
+        pathRes.ok &&
+        fsSync.existsSync(path.join(pathRes.resolved, 'Assets'))
+      ) {
+        void saveWorkspaceUnityLink(
+          activeProjectsRoot,
+          pathRes.resolved,
+          scanFolders,
+          configFilePath
+        ).catch(() => undefined);
+      }
 
       const job = syncOrchestrator.startSync({
-        projectPath,
+        projectPath: pathRes.ok
+          ? pathRes.resolved
+          : sanitizeUserInputPath(projectPath),
         scanFolders,
         forceFull,
         editorVersionOverride,
@@ -1141,7 +1209,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         : null;
       if (cachedOnly) {
         res.type('image/png');
-        res.sendFile(cachedOnly.pngPath);
+        res.sendFile(cachedOnly.pngPath, { dotfiles: 'allow' });
         return;
       }
       res
@@ -1159,7 +1227,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         : null;
       if (cached) {
         res.type('image/png');
-        res.sendFile(cached.pngPath);
+        res.sendFile(cached.pngPath, { dotfiles: 'allow' });
         return;
       }
       res.status(415).json({
@@ -1173,7 +1241,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
     try {
       await fs.access(entry.absolutePath);
       res.type(entry.mimeType);
-      res.sendFile(entry.absolutePath);
+      res.sendFile(entry.absolutePath, { dotfiles: 'allow' });
     } catch {
       res
         .status(404)
@@ -1224,9 +1292,34 @@ export function createBridgeServer(options: BridgeServerOptions) {
         });
         return;
       }
+      const unityPathRes = resolveLocalPlatformPath(unityProjectPath);
+      if (!unityPathRes.ok) {
+        res.status(400).json({
+          error:
+            unityPathRes.reason === 'foreign-os'
+              ? tBridge(getRequestLocale(req), 'error.foreignOsUnityPath', {
+                  projectPath: unityPathRes.original,
+                  sourceOs:
+                    unityPathRes.sourceOs === 'windows'
+                      ? 'Windows'
+                      : 'macOS/Linux',
+                  currentOs:
+                    process.platform === 'win32'
+                      ? 'Windows'
+                      : process.platform === 'darwin'
+                        ? 'macOS'
+                        : 'Linux',
+                })
+              : tBridge(
+                  getRequestLocale(req),
+                  'error.workspaceAbsoluteExample'
+                ),
+        });
+        return;
+      }
       const result = await exportDirectToUnityProject(
         project,
-        unityProjectPath,
+        unityPathRes.resolved,
         store,
         req.body?.targetSubfolder
       );

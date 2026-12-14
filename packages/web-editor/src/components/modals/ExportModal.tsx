@@ -9,6 +9,10 @@ import {
 import { useStudioStore } from '../../store/useStudioStore';
 import { BridgeApiError, bridgeApi } from '../../services/bridgeApi';
 import { copyTextToClipboard } from '../../utils/clipboard';
+import {
+  detectClientPlatform,
+  pickBestLocalUnityPath,
+} from '../../utils/platformPaths';
 import { useI18n } from '../../i18n';
 import {
   AlertCircle,
@@ -196,11 +200,16 @@ export const ExportModal: React.FC = () => {
     }
     return out;
   };
-  const unityPath =
-    customUnityPath ||
-    project.unityLink?.projectPath ||
-    defaultUnityProjectPath ||
-    '';
+  const currentPlatform = detectClientPlatform(
+    null,
+    window.uistudioDesktop?.platform
+  );
+  const { resolvedPath: savedLocalUnityPath } = pickBestLocalUnityPath(
+    project.unityLink?.projectPath,
+    defaultUnityProjectPath,
+    currentPlatform
+  );
+  const unityPath = customUnityPath || savedLocalUnityPath || '';
 
   const featureCount = exportProject.featureOrder.length;
   const screenCount = Object.values(exportProject.screens).filter(

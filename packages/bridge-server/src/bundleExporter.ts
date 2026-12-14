@@ -7,6 +7,10 @@ import {
   UIStudioProject,
 } from '@unity-ui-studio/schema';
 import { LocalProjectStore } from './projectStore.js';
+import {
+  normalizeRelativeAssetPath,
+  resolveLocalPlatformPath,
+} from './unityPathUtils.js';
 
 export interface ExportBundleResult {
   zipBuffer: Buffer;
@@ -107,8 +111,15 @@ export async function exportDirectToUnityProject(
   store: LocalProjectStore,
   targetSubfolder = 'Assets/UIStudioExports'
 ): Promise<{ exportDir: string; manifestPath: string; warnings: string[] }> {
+  const pathRes = resolveLocalPlatformPath(unityProjectPath);
+  if (!pathRes.ok) {
+    throw new Error(
+      `Invalid local Unity project path: "${pathRes.original}". Please select a valid local Unity project folder.`
+    );
+  }
   const safeName = project.name.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const exportDir = path.resolve(unityProjectPath, targetSubfolder, safeName);
+  const normalizedSubfolder = normalizeRelativeAssetPath(targetSubfolder);
+  const exportDir = path.resolve(pathRes.resolved, normalizedSubfolder, safeName);
   await fs.mkdir(exportDir, { recursive: true });
 
   const { manifestJson, warnings } = await buildUnityExportBundle(
@@ -123,7 +134,7 @@ export async function exportDirectToUnityProject(
     if (sprite.source !== 'local') continue;
     const src = store.resolveProjectAssetPath(project.id, sprite.path);
     if (!src) continue;
-    const dst = path.join(exportDir, sprite.path);
+    const dst = path.join(exportDir, normalizeRelativeAssetPath(sprite.path));
     await fs.mkdir(path.dirname(dst), { recursive: true });
     try {
       await fs.copyFile(src, dst);
@@ -136,7 +147,7 @@ export async function exportDirectToUnityProject(
     if (font.source !== 'local') continue;
     const src = store.resolveProjectAssetPath(project.id, font.path);
     if (!src) continue;
-    const dst = path.join(exportDir, font.path);
+    const dst = path.join(exportDir, normalizeRelativeAssetPath(font.path));
     await fs.mkdir(path.dirname(dst), { recursive: true });
     try {
       await fs.copyFile(src, dst);

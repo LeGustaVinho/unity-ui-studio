@@ -305,7 +305,9 @@ namespace UnityUIStudio.Editor.Import
             if (string.IsNullOrEmpty(_bundleRootDir) || string.IsNullOrEmpty(dto.path))
                 return null;
 
-            var sourceFile = Path.Combine(_bundleRootDir, dto.path.Replace('/', Path.DirectorySeparatorChar));
+            var sourceFile = Path.Combine(
+                _bundleRootDir,
+                dto.path.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar));
             if (!File.Exists(sourceFile))
             {
                 Warnings.Add($"Sprite file missing from bundle: {dto.path}");
@@ -629,7 +631,9 @@ namespace UnityUIStudio.Editor.Import
             var fontsDir = $"{_unityOutputRoot}/Fonts";
             if (unityFont == null && !string.IsNullOrEmpty(_bundleRootDir) && !string.IsNullOrEmpty(dto.path))
             {
-                var sourceFile = Path.Combine(_bundleRootDir, dto.path.Replace('/', Path.DirectorySeparatorChar));
+                var sourceFile = Path.Combine(
+                    _bundleRootDir,
+                    dto.path.Replace('\\', '/').Replace('/', Path.DirectorySeparatorChar));
                 if (File.Exists(sourceFile))
                 {
                     EnsureUnityFolder(fontsDir);

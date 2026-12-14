@@ -8,6 +8,7 @@ import {
   LocalProjectStore,
   type ProjectSummary,
   resolveInitialProjectsRoot,
+  resolveLocalPlatformPath,
   saveWorkspaceConfig,
 } from '@unity-ui-studio/bridge-server';
 import {
@@ -249,13 +250,19 @@ export class StudioBackend {
     projectsRoot: string,
     createIfMissing = true
   ): Promise<{ configured: boolean; projectsRoot: string }> {
-    const resolved = path.resolve(projectsRoot.trim());
-    if (!path.isAbsolute(projectsRoot.trim())) {
-      throw new CliError('Workspace root must be an absolute path.', {
-        code: 'INVALID_WORKSPACE_PATH',
-        exitCode: 3,
-      });
+    const resolvedRes = resolveLocalPlatformPath(projectsRoot);
+    if (!resolvedRes.ok) {
+      throw new CliError(
+        resolvedRes.reason === 'foreign-os'
+          ? `Workspace root "${resolvedRes.original}" belongs to another OS and cannot be used here.`
+          : 'Workspace root must be an absolute path.',
+        {
+          code: 'INVALID_WORKSPACE_PATH',
+          exitCode: 3,
+        }
+      );
     }
+    const resolved = resolvedRes.resolved;
     if (this.mode === 'bridge') {
       const res = await fetchWithTimeout(`${this.bridgeUrl}/api/workspace`, {
         method: 'PUT',
@@ -640,6 +647,7 @@ export class StudioBackend {
     }
     const res = await fetchWithTimeout(`${this.bridgeUrl}/api/unity/auth/login`, {
       method: 'POST',
+      timeoutMs: 190_000,
     });
     return await parseHttpJson(res);
   }
@@ -658,6 +666,7 @@ export class StudioBackend {
       {
         method: 'POST',
         body: JSON.stringify({ mode }),
+        timeoutMs: 70_000,
       }
     );
     return await parseHttpJson(res);

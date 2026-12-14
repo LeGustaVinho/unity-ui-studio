@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -30,6 +31,11 @@ import {
   loadTmpStylesFromUnityProjectSync,
 } from './tmpAssetHydrator.js';
 import { normalizeUnityProjectPath } from './unityCli.js';
+import {
+  isPathWithinRoot,
+  normalizeRelativeAssetPath,
+  resolveLocalPlatformPath,
+} from './unityPathUtils.js';
 
 export interface UnityAssetIndexEntry {
   guid: string;
@@ -204,26 +210,48 @@ export class UnityCatalogManager {
   /**
    * Re-populates the in-memory GUID -> disk path index from a loaded/saved project
    * so /api/unity/asset/:guid works immediately across Bridge Server restarts.
+   *
+   * When a project JSON committed from another OS (e.g. Windows `D:\...` opened on macOS)
+   * contains a non-local `unityLink.projectPath`, automatically falls back to the local
+   * machine's `fallbackUnityProjectPath`.
    */
   hydrateFromProject(
     project: UIStudioProject,
     fallbackUnityProjectPath?: string
   ): number {
-    const unityRoot = project.unityLink?.projectPath || fallbackUnityProjectPath;
-    if (!unityRoot) return 0;
+    const pickValidUnityRoot = (): string | null => {
+      const candidates = [project.unityLink?.projectPath, fallbackUnityProjectPath];
+      let firstPlatformValid: string | null = null;
+      for (const raw of candidates) {
+        if (!raw) continue;
+        const res = resolveLocalPlatformPath(raw);
+        if (!res.ok) continue;
+        if (!firstPlatformValid) firstPlatformValid = res.resolved;
+        try {
+          if (fsSync.existsSync(path.join(res.resolved, 'Assets'))) {
+            return res.resolved;
+          }
+        } catch {
+          // try next candidate
+        }
+      }
+      return firstPlatformValid;
+    };
 
-    const resolvedRoot = path.resolve(unityRoot);
+    const resolvedRoot = pickValidUnityRoot();
+    if (!resolvedRoot) return 0;
+
     let added = 0;
 
     for (const s of Object.values(project.assets?.sprites ?? {})) {
       if (s.unityGuid && (s.unityAssetPath || s.path)) {
-        const rel = s.unityAssetPath || s.path;
+        const rel = normalizeRelativeAssetPath(s.unityAssetPath || s.path);
         const abs = path.resolve(resolvedRoot, rel);
-        if (abs.startsWith(resolvedRoot)) {
+        if (isPathWithinRoot(abs, resolvedRoot)) {
           this.guidIndex.set(s.unityGuid, {
             guid: s.unityGuid,
             absolutePath: abs,
-            unityAssetPath: rel.replace(/\\/g, '/'),
+            unityAssetPath: rel,
             mimeType: getMimeType(path.extname(abs)),
           });
           added++;
@@ -233,13 +261,13 @@ export class UnityCatalogManager {
 
     for (const f of Object.values(project.assets?.fonts ?? {})) {
       if (f.unityFontGuid && (f.unityAssetPath || f.path)) {
-        const rel = f.unityAssetPath || f.path;
+        const rel = normalizeRelativeAssetPath(f.unityAssetPath || f.path);
         const abs = path.resolve(resolvedRoot, rel);
-        if (abs.startsWith(resolvedRoot)) {
+        if (isPathWithinRoot(abs, resolvedRoot)) {
           this.guidIndex.set(f.unityFontGuid, {
             guid: f.unityFontGuid,
             absolutePath: abs,
-            unityAssetPath: rel.replace(/\\/g, '/'),
+            unityAssetPath: rel,
             mimeType: getMimeType(path.extname(abs)),
           });
           added++;
@@ -299,15 +327,18 @@ export class UnityCatalogManager {
 
   private indexCatalogAssets(catalog: UnitySyncCatalog): void {
     if (!catalog.projectPath) return;
-    const resolvedRoot = path.resolve(catalog.projectPath);
+    const rootRes = resolveLocalPlatformPath(catalog.projectPath);
+    if (!rootRes.ok) return;
+    const resolvedRoot = rootRes.resolved;
     for (const s of catalog.sprites) {
       if (s.unityGuid && s.unityAssetPath) {
-        const abs = path.resolve(resolvedRoot, s.unityAssetPath);
-        if (abs.startsWith(resolvedRoot)) {
+        const rel = normalizeRelativeAssetPath(s.unityAssetPath);
+        const abs = path.resolve(resolvedRoot, rel);
+        if (isPathWithinRoot(abs, resolvedRoot)) {
           this.guidIndex.set(s.unityGuid, {
             guid: s.unityGuid,
             absolutePath: abs,
-            unityAssetPath: s.unityAssetPath.replace(/\\/g, '/'),
+            unityAssetPath: rel,
             mimeType: getMimeType(path.extname(abs)),
           });
         }
@@ -315,12 +346,13 @@ export class UnityCatalogManager {
     }
     for (const f of catalog.fonts) {
       if (f.unityFontGuid && f.unityAssetPath) {
-        const abs = path.resolve(resolvedRoot, f.unityAssetPath);
-        if (abs.startsWith(resolvedRoot)) {
+        const rel = normalizeRelativeAssetPath(f.unityAssetPath);
+        const abs = path.resolve(resolvedRoot, rel);
+        if (isPathWithinRoot(abs, resolvedRoot)) {
           this.guidIndex.set(f.unityFontGuid, {
             guid: f.unityFontGuid,
             absolutePath: abs,
-            unityAssetPath: f.unityAssetPath.replace(/\\/g, '/'),
+            unityAssetPath: rel,
             mimeType: getMimeType(path.extname(abs)),
           });
         }
@@ -452,40 +484,58 @@ export class UnityCatalogManager {
         const entries = await fs.readdir(this.syncStorageRoot, {
           withFileTypes: true,
         });
-        let newestDir: string | null = null;
-        let newestMtime = 0;
+        const candidates: Array<{ dir: string; mtimeMs: number }> = [];
         for (const entry of entries) {
           if (!entry.isDirectory()) continue;
           const candidateDir = path.join(this.syncStorageRoot, entry.name);
+          let dirNewest = 0;
           for (const fname of ['catalog-meta.json', 'catalog.json']) {
             try {
               const st = await fs.stat(path.join(candidateDir, fname));
-              if (st.mtimeMs > newestMtime) {
-                newestMtime = st.mtimeMs;
-                newestDir = candidateDir;
+              if (st.mtimeMs > dirNewest) {
+                dirNewest = st.mtimeMs;
               }
             } catch {
               // ignore missing file
             }
           }
-        }
-        if (newestDir) {
-          const parsed = await this.readCatalogFromDir(newestDir);
-          if (parsed) {
-            this.activeCatalog = parsed;
-            this.indexCatalogAssets(parsed);
-            this.rebuildPrefabHashes(parsed);
-            try {
-              const rawState = await fs.readFile(
-                path.join(newestDir, 'sync-state.json'),
-                'utf8'
-              );
-              this.activeSyncState = JSON.parse(rawState) as UnityIncrementalSyncState;
-            } catch {
-              this.activeSyncState = null;
-            }
-            return true;
+          if (dirNewest > 0) {
+            candidates.push({ dir: candidateDir, mtimeMs: dirNewest });
           }
+        }
+        // Check newest caches first, preferring a catalog valid for the current OS
+        // (prevents a shared/Git Windows cache from shadowing a Mac developer's local cache!)
+        candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        let fallbackParsed: { dir: string; catalog: UnitySyncCatalog } | null = null;
+        let chosen: { dir: string; catalog: UnitySyncCatalog } | null = null;
+
+        for (const cand of candidates) {
+          const parsed = await this.readCatalogFromDir(cand.dir);
+          if (!parsed) continue;
+          if (resolveLocalPlatformPath(parsed.projectPath).ok) {
+            chosen = { dir: cand.dir, catalog: parsed };
+            break;
+          }
+          if (!fallbackParsed) {
+            fallbackParsed = { dir: cand.dir, catalog: parsed };
+          }
+        }
+
+        const selected = chosen ?? fallbackParsed;
+        if (selected) {
+          this.activeCatalog = selected.catalog;
+          this.indexCatalogAssets(selected.catalog);
+          this.rebuildPrefabHashes(selected.catalog);
+          try {
+            const rawState = await fs.readFile(
+              path.join(selected.dir, 'sync-state.json'),
+              'utf8'
+            );
+            this.activeSyncState = JSON.parse(rawState) as UnityIncrementalSyncState;
+          } catch {
+            this.activeSyncState = null;
+          }
+          return true;
         }
       } catch {
         // no sync storage root yet
@@ -980,15 +1030,16 @@ export class UnityCatalogManager {
     relUnityPath: string
   ): Promise<DiskFileFingerprint | undefined> {
     try {
-      const abs = path.resolve(resolvedRoot, relUnityPath);
-      if (!abs.startsWith(resolvedRoot)) return undefined;
+      const normalizedRel = normalizeRelativeAssetPath(relUnityPath);
+      const abs = path.resolve(resolvedRoot, normalizedRel);
+      if (!isPathWithinRoot(abs, resolvedRoot)) return undefined;
       const [fileStat, metaStat] = await Promise.all([
         fs.stat(abs),
         fs.stat(`${abs}.meta`),
       ]);
       return {
         guid,
-        relUnityPath: relUnityPath.replace(/\\/g, '/'),
+        relUnityPath: normalizedRel,
         fileMtimeMs: Math.round(fileStat.mtimeMs),
         fileSize: fileStat.size,
         metaMtimeMs: Math.round(metaStat.mtimeMs),
@@ -1056,7 +1107,9 @@ export class UnityCatalogManager {
     catalog: UnitySyncCatalog
   ): Promise<void> {
     if (!catalog.projectPath) return;
-    const root = path.resolve(catalog.projectPath);
+    const rootRes = resolveLocalPlatformPath(catalog.projectPath);
+    if (!rootRes.ok) return;
+    const root = rootRes.resolved;
     const metaCache = new Map<
       string,
       ReturnType<typeof parseMultiSpriteSheetMeta>
@@ -1079,8 +1132,11 @@ export class UnityCatalogManager {
       ) {
         continue;
       }
-      const absImg = path.resolve(root, sp.unityAssetPath);
-      if (!absImg.startsWith(root)) continue;
+      const absImg = path.resolve(
+        root,
+        normalizeRelativeAssetPath(sp.unityAssetPath)
+      );
+      if (!isPathWithinRoot(absImg, root)) continue;
 
       if (isPsdExt(path.extname(absImg))) {
         let entry = psdMetaCache.get(absImg);

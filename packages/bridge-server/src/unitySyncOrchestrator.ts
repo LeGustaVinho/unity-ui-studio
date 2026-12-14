@@ -28,7 +28,10 @@ import {
 } from './incrementalDiskDiff.js';
 import {
   DefaultUnityCliClient,
+  discoverUnityEditorsOnDisk,
+  discoverUnityHubProjectsOnDisk,
   isUnity6OrNewer,
+  normalizeUnityArchitecture,
   normalizeUnityProjectPath,
   normalizeUnityVersion,
   readUnityProjectVersion,
@@ -40,6 +43,10 @@ import {
   compareSemver,
   ensureUnityPackageInstalled,
 } from './unityPackageInstaller.js';
+import {
+  resolveLocalPlatformPath,
+  type LocalPathResolutionError,
+} from './unityPathUtils.js';
 
 interface LiveEditorRegistration {
   projectPath: string;
@@ -78,6 +85,7 @@ interface ActiveJobRuntime {
   requiredChangeset?: string;
   resolvedEditorVersion?: string;
   resolvedEditorPath?: string;
+  pathResolutionError?: LocalPathResolutionError;
   cliPath?: string;
   tempRequestFile?: string;
   tempLogFile?: string;
@@ -128,6 +136,7 @@ export class UnitySyncOrchestrator {
   private readonly broadcast: (event: string, payload: unknown) => void;
   private readonly cli: UnityCliClient;
   private readonly packageCacheDir?: string;
+  private readonly getCustomEditorPaths?: () => string[];
   private readonly onSaveCustomEditorPath?: (
     editorPath: string
   ) => Promise<void> | void;
@@ -149,6 +158,7 @@ export class UnitySyncOrchestrator {
         getCustomEditorPaths: options.getCustomEditorPaths,
       });
     this.packageCacheDir = options.packageCacheDir;
+    this.getCustomEditorPaths = options.getCustomEditorPaths;
     this.onSaveCustomEditorPath = options.onSaveCustomEditorPath;
   }
 
@@ -207,17 +217,63 @@ export class UnitySyncOrchestrator {
     this.emitJobUpdate(rt);
   }
 
+  private getFreshLiveEditorsList(): LiveEditorRegistration[] {
+    const now = Date.now();
+    const fresh: LiveEditorRegistration[] = [];
+    for (const [key, reg] of this.liveEditors.entries()) {
+      if (now - reg.lastSeenAt > 15_000) {
+        this.liveEditors.delete(key);
+      } else {
+        fresh.push(reg);
+      }
+    }
+    return fresh;
+  }
+
   async getEnvironmentStatus(): Promise<UnityEnvironmentStatus> {
     const cliPath = await this.cli.resolveCliPath();
+    const liveRegs = this.getFreshLiveEditorsList();
+
+    const mergeLiveRunning = (
+      cliRunning: UnityEnvironmentStatus['runningEditors']
+    ): UnityEnvironmentStatus['runningEditors'] => {
+      const merged = [...cliRunning];
+      const seen = new Set(
+        merged.map((r) => normalizeUnityProjectPath(r.projectPath))
+      );
+      for (const live of liveRegs) {
+        if (seen.has(live.normalizedPath)) continue;
+        seen.add(live.normalizedPath);
+        merged.push({
+          pid: live.pid,
+          projectPath: live.projectPath,
+          projectName: path.basename(live.projectPath),
+          editorVersion: live.editorVersion || null,
+          port: null,
+          hasPipeline: false,
+          reachable: true,
+        });
+      }
+      return merged;
+    };
+
     if (!cliPath) {
+      // Even before Unity CLI is installed (fresh Mac/Windows setup), discover local
+      // Unity Hub editors & projects from disk + any open Live Bridge editors!
+      const [diskEditors, diskProjects] = await Promise.all([
+        discoverUnityEditorsOnDisk({
+          customPaths: this.getCustomEditorPaths?.() ?? [],
+        }).catch(() => []),
+        discoverUnityHubProjectsOnDisk().catch(() => []),
+      ]);
       return {
         platform: process.platform,
         cliInstalled: false,
         cliVersion: null,
         cliPath: null,
-        installedEditors: [],
-        runningEditors: [],
-        registeredProjects: [],
+        installedEditors: diskEditors,
+        runningEditors: mergeLiveRunning([]),
+        registeredProjects: diskProjects,
         authLoggedIn: null,
         authUser: null,
         licenseActive: null,
@@ -240,7 +296,7 @@ export class UnitySyncOrchestrator {
       cliVersion,
       cliPath,
       installedEditors,
-      runningEditors,
+      runningEditors: mergeLiveRunning(runningEditors),
       registeredProjects,
       authLoggedIn: auth ? auth.loggedIn : null,
       authUser: auth?.user ?? null,
@@ -331,7 +387,10 @@ export class UnitySyncOrchestrator {
     }
 
     const jobId = createId('sync');
-    const resolvedProjectPath = path.resolve(params.projectPath.trim());
+    const pathRes = resolveLocalPlatformPath(params.projectPath);
+    const resolvedProjectPath = pathRes.ok
+      ? pathRes.resolved
+      : pathRes.sanitized || params.projectPath.trim();
     const scanFolders = normalizeScanFolders(params.scanFolders ?? ['Assets']);
     const locale: SupportedLocale = params.locale
       ? normalizeLocale(params.locale)
@@ -363,6 +422,7 @@ export class UnitySyncOrchestrator {
       receivedUnityActivity: false,
       resolvedEditorVersion: params.editorVersionOverride,
       resolvedEditorPath: resolvedManualOverride,
+      pathResolutionError: pathRes.ok ? undefined : pathRes,
     };
 
     this.jobs.set(jobId, rt);
@@ -717,48 +777,52 @@ export class UnitySyncOrchestrator {
 
     try {
       // -------------------------------------------------------------------
-      // Step 1: Resolve or auto-install Unity CLI (Windows & macOS)
+      // Step 0: Fail fast if projectPath belongs to another OS or is invalid
+      // (avoids auto-installing Unity CLI or prepending "/" to "D:\..." on macOS!)
       // -------------------------------------------------------------------
-      this.setStep(rt, 'cli', 'running', t('sync.cli.checking'));
-      rt.snapshot.progress = 5;
-      let cliPath = await this.cli.resolveCliPath();
-      this.checkAborted(rt);
-
-      if (!cliPath) {
-        this.setStep(
+      if (rt.pathResolutionError) {
+        this.setStep(rt, 'project', 'error', t('sync.project.invalidTitle'));
+        if (rt.pathResolutionError.reason === 'foreign-os') {
+          const sourceOs =
+            rt.pathResolutionError.sourceOs === 'windows'
+              ? 'Windows'
+              : 'macOS/Linux';
+          const currentOs =
+            process.platform === 'win32'
+              ? 'Windows'
+              : process.platform === 'darwin'
+                ? 'macOS'
+                : 'Linux';
+          this.failJob(
+            rt,
+            t('sync.project.foreignOsTitle'),
+            t('sync.project.foreignOsMessage', {
+              projectPath: rt.pathResolutionError.original,
+              sourceOs,
+              currentOs,
+            }),
+            t('sync.project.foreignOsHint')
+          );
+          return;
+        }
+        this.failJob(
           rt,
-          'cli',
-          'running',
-          t('sync.cli.installing', {
-            platform: process.platform === 'win32' ? 'Windows' : 'macOS',
-          })
+          t('sync.project.invalidTitle'),
+          t('sync.project.invalidMessage', { projectPath: rt.snapshot.projectPath }),
+          t('sync.project.invalidHint')
         );
-        rt.snapshot.progress = 10;
-        cliPath = await this.cli.installCli((line) => {
-          this.appendLog(rt, line);
-          this.emitJobUpdate(rt);
-        }, signal);
-        this.checkAborted(rt);
+        return;
       }
-      rt.cliPath = cliPath;
-      const cliVer = await this.cli.getVersion(cliPath);
-      this.setStep(
-        rt,
-        'cli',
-        'done',
-        cliVer
-          ? t('sync.cli.readyWithVersion', { version: cliVer })
-          : t('sync.cli.ready')
-      );
-      rt.snapshot.progress = 15;
 
       // -------------------------------------------------------------------
-      // Step 2: Validate Unity project & ProjectVersion.txt (Unity 6+)
+      // Step 1: Pre-validate Unity project folder BEFORE auto-installing Unity CLI
+      // so an invalid/non-Unity6 folder fails immediately without downloading CLI
       // -------------------------------------------------------------------
       this.setStep(rt, 'project', 'running', t('sync.project.validating'));
       try {
         await fs.access(path.join(rt.snapshot.projectPath, 'Assets'));
       } catch {
+        this.setStep(rt, 'project', 'error', t('sync.project.invalidTitle'));
         this.failJob(
           rt,
           t('sync.project.invalidTitle'),
@@ -770,6 +834,7 @@ export class UnitySyncOrchestrator {
 
       const versionInfo = await readUnityProjectVersion(rt.snapshot.projectPath);
       if (!versionInfo) {
+        this.setStep(rt, 'project', 'error', t('sync.project.missingVersionTitle'));
         this.failJob(
           rt,
           t('sync.project.missingVersionTitle'),
@@ -808,6 +873,41 @@ export class UnitySyncOrchestrator {
         'project',
         'done',
         t('sync.project.validated', { version: versionInfo.editorVersion })
+      );
+      rt.snapshot.progress = 10;
+
+      // -------------------------------------------------------------------
+      // Step 2: Resolve or auto-install Unity CLI (Windows & macOS)
+      // -------------------------------------------------------------------
+      this.setStep(rt, 'cli', 'running', t('sync.cli.checking'));
+      let cliPath = await this.cli.resolveCliPath();
+      this.checkAborted(rt);
+
+      if (!cliPath) {
+        this.setStep(
+          rt,
+          'cli',
+          'running',
+          t('sync.cli.installing', {
+            platform: process.platform === 'win32' ? 'Windows' : 'macOS',
+          })
+        );
+        rt.snapshot.progress = 15;
+        cliPath = await this.cli.installCli((line) => {
+          this.appendLog(rt, line);
+          this.emitJobUpdate(rt);
+        }, signal);
+        this.checkAborted(rt);
+      }
+      rt.cliPath = cliPath;
+      const cliVer = await this.cli.getVersion(cliPath);
+      this.setStep(
+        rt,
+        'cli',
+        'done',
+        cliVer
+          ? t('sync.cli.readyWithVersion', { version: cliVer })
+          : t('sync.cli.ready')
       );
       rt.snapshot.progress = 22;
 
@@ -959,9 +1059,15 @@ export class UnitySyncOrchestrator {
       } else {
         const targetVer = rt.resolvedEditorVersion ?? rt.requiredVersion!;
         const normalizedTargetVer = normalizeUnityVersion(targetVer);
-        const exactInstalled = installedEditors.find(
+        const exactMatches = installedEditors.filter(
           (e) => normalizeUnityVersion(e.version) === normalizedTargetVer
         );
+        // Prefer native architecture on Apple Silicon and Intel Macs (arm64 vs x86_64)
+        const hostArch = normalizeUnityArchitecture(process.arch);
+        const exactInstalled =
+          exactMatches.find(
+            (e) => normalizeUnityArchitecture(e.architecture) === hostArch
+          ) ?? exactMatches[0];
 
         if (rt.resolvedEditorPath) {
           rt.resolvedEditorVersion = rt.resolvedEditorVersion ?? targetVer;
@@ -1102,6 +1208,28 @@ export class UnitySyncOrchestrator {
             }
             rt.resolvedEditorVersion = targetVer;
             rt.snapshot.editorVersion = targetVer;
+            // Refresh installed editors so direct batchmode fallback has the executable path if needed
+            const postInstallEditors = await this.cli
+              .listInstalledEditors(cliPath)
+              .catch(() => []);
+            const hostArchPost = normalizeUnityArchitecture(process.arch);
+            const freshlyInstalled =
+              postInstallEditors.find(
+                (e) =>
+                  normalizeUnityVersion(e.version) === normalizedTargetVer &&
+                  normalizeUnityArchitecture(e.architecture) === hostArchPost
+              ) ??
+              postInstallEditors.find(
+                (e) => normalizeUnityVersion(e.version) === normalizedTargetVer
+              );
+            if (freshlyInstalled?.location) {
+              const resolvedFresh = resolveUnityEditorExecutable(
+                freshlyInstalled.location
+              );
+              if (resolvedFresh) {
+                rt.resolvedEditorPath = resolvedFresh.executablePath;
+              }
+            }
             this.setStep(
               rt,
               'editor',
@@ -1497,6 +1625,26 @@ export class UnitySyncOrchestrator {
       // User may have closed Unity -> fall back cleanly to headless CLI!
       rt.snapshot.mode = 'headless-cli';
       const chosenVer = rt.resolvedEditorVersion ?? rt.requiredVersion!;
+      if (!rt.resolvedEditorPath) {
+        const installed = await this.cli
+          .listInstalledEditors(cliPath)
+          .catch(() => []);
+        const normChosen = normalizeUnityVersion(chosenVer);
+        const hostArch = normalizeUnityArchitecture(process.arch);
+        const matched =
+          installed.find(
+            (e) =>
+              normalizeUnityVersion(e.version) === normChosen &&
+              normalizeUnityArchitecture(e.architecture) === hostArch
+          ) ??
+          installed.find((e) => normalizeUnityVersion(e.version) === normChosen);
+        if (matched?.location) {
+          const resolvedExe = resolveUnityEditorExecutable(matched.location);
+          if (resolvedExe) {
+            rt.resolvedEditorPath = resolvedExe.executablePath;
+          }
+        }
+      }
       this.setStep(
         rt,
         'unity-sync',
@@ -1520,6 +1668,13 @@ export class UnitySyncOrchestrator {
         signal
       );
       if (!runRes.ok) {
+        if (runRes.compileErrors.length > 0) {
+          throw new Error(
+            t('sync.openEditor.compileErrors', {
+              errors: runRes.compileErrors.join('\n'),
+            })
+          );
+        }
         throw new Error(
           runRes.error || t('sync.headless.exitShort', { code: runRes.exitCode })
         );

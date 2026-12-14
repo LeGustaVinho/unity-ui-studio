@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isSupportedLocale, type SupportedLocale } from '@unity-ui-studio/schema';
+import { resolveLocalPlatformPath } from './unityPathUtils.js';
 
 export interface SavedWorkspaceUnityLink {
   projectPath: string;
@@ -22,8 +23,14 @@ export interface WorkspaceConfigData {
 }
 
 function normalizeRootKey(p: string): string {
-  const resolved = path.resolve(p.trim()).replace(/[\\/]+$/, '');
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const res = resolveLocalPlatformPath(p);
+  const resolved = (res.ok ? res.resolved : path.resolve(p.trim())).replace(
+    /[\\/]+$/,
+    ''
+  );
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? resolved.toLowerCase()
+    : resolved;
 }
 
 function sanitizeScanFolders(folders: unknown): string[] | undefined {
@@ -41,10 +48,13 @@ function sanitizeCustomUnityEditorPaths(raw: unknown): string[] | undefined {
   const out: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') continue;
-    const trimmed = item.trim();
-    if (!trimmed || !path.isAbsolute(trimmed)) continue;
-    const resolved = path.resolve(trimmed);
-    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    const res = resolveLocalPlatformPath(item);
+    if (!res.ok) continue;
+    const resolved = res.resolved;
+    const key =
+      process.platform === 'win32' || process.platform === 'darwin'
+        ? resolved.toLowerCase()
+        : resolved;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(resolved);
@@ -64,9 +74,12 @@ function sanitizeUnityLinksByRoot(
       typeof obj.projectPath === 'string' &&
       obj.projectPath.trim().length > 0
     ) {
+      const resolvedLink = resolveLocalPlatformPath(obj.projectPath);
+      if (!resolvedLink.ok) continue;
       const scanFolders = sanitizeScanFolders(obj.scanFolders);
-      out[k] = {
-        projectPath: path.resolve(obj.projectPath.trim()),
+      const normKey = normalizeRootKey(k);
+      out[normKey] = {
+        projectPath: resolvedLink.resolved,
         ...(scanFolders ? { scanFolders } : {}),
         ...(typeof obj.updatedAt === 'string' ? { updatedAt: obj.updatedAt } : {}),
       };
@@ -115,12 +128,13 @@ export function loadWorkspaceConfig(
       parsed.lastSeenAppVersion.trim().length > 0
         ? parsed.lastSeenAppVersion.trim()
         : undefined;
-    const savedLastUnityPath =
-      typeof parsed?.lastUnityProjectPath === 'string' &&
-      parsed.lastUnityProjectPath.trim().length > 0 &&
-      path.isAbsolute(parsed.lastUnityProjectPath.trim())
-        ? path.resolve(parsed.lastUnityProjectPath.trim())
-        : undefined;
+    const lastUnityRes =
+      typeof parsed?.lastUnityProjectPath === 'string'
+        ? resolveLocalPlatformPath(parsed.lastUnityProjectPath)
+        : null;
+    const savedLastUnityPath = lastUnityRes?.ok
+      ? lastUnityRes.resolved
+      : undefined;
     const savedLastScanFolders = sanitizeScanFolders(parsed?.lastUnityScanFolders);
     const savedLinksByRoot = sanitizeUnityLinksByRoot(parsed?.unityLinksByRoot);
     const savedCustomEditorPaths = sanitizeCustomUnityEditorPaths(
@@ -141,13 +155,13 @@ export function loadWorkspaceConfig(
         : {}),
       ...(parsed.updatedAt ? { updatedAt: parsed.updatedAt } : {}),
     };
-    if (
-      typeof parsed?.projectsRoot === 'string' &&
-      parsed.projectsRoot.trim().length > 0 &&
-      path.isAbsolute(parsed.projectsRoot.trim())
-    ) {
+    const projectsRootRes =
+      typeof parsed?.projectsRoot === 'string'
+        ? resolveLocalPlatformPath(parsed.projectsRoot)
+        : null;
+    if (projectsRootRes?.ok) {
       return {
-        projectsRoot: path.resolve(parsed.projectsRoot.trim()),
+        projectsRoot: projectsRootRes.resolved,
         ...extra,
       };
     }
@@ -168,7 +182,10 @@ export async function saveWorkspaceConfig(
   configFilePath: string = getDefaultWorkspaceConfigPath()
 ): Promise<WorkspaceConfigData> {
   const existing = loadWorkspaceConfig(configFilePath);
-  const resolved = path.resolve(projectsRoot.trim());
+  const resolvedRes = resolveLocalPlatformPath(projectsRoot);
+  const resolved = resolvedRes.ok
+    ? resolvedRes.resolved
+    : path.resolve(projectsRoot.trim());
   const data: WorkspaceConfigData = {
     ...existing,
     projectsRoot: resolved,
@@ -218,7 +235,11 @@ export async function saveWorkspaceUnityLink(
   configFilePath: string = getDefaultWorkspaceConfigPath()
 ): Promise<WorkspaceConfigData> {
   const existing = loadWorkspaceConfig(configFilePath);
-  const resolvedUnity = path.resolve(unityProjectPath.trim());
+  const resolvedUnityRes = resolveLocalPlatformPath(unityProjectPath);
+  if (!resolvedUnityRes.ok) {
+    return existing;
+  }
+  const resolvedUnity = resolvedUnityRes.resolved;
   const cleanedFolders = sanitizeScanFolders(scanFolders);
   const now = new Date().toISOString();
   const nextLinksByRoot: Record<string, SavedWorkspaceUnityLink> = {
@@ -282,7 +303,11 @@ export async function saveCustomUnityEditorPath(
   configFilePath: string = getDefaultWorkspaceConfigPath()
 ): Promise<WorkspaceConfigData> {
   const existing = loadWorkspaceConfig(configFilePath);
-  const resolved = path.resolve(editorPath.trim());
+  const resolvedRes = resolveLocalPlatformPath(editorPath);
+  if (!resolvedRes.ok) {
+    return existing;
+  }
+  const resolved = resolvedRes.resolved;
   const nextPaths = sanitizeCustomUnityEditorPaths([
     resolved,
     ...(existing.customUnityEditorPaths ?? []),
@@ -317,8 +342,11 @@ export function resolveInitialProjectsRoot(
   }
 
   const envRoot = process.env.UISTUDIO_PROJECTS_ROOT?.trim();
-  if (envRoot && path.isAbsolute(envRoot)) {
-    return path.resolve(envRoot);
+  if (envRoot) {
+    const envRes = resolveLocalPlatformPath(envRoot);
+    if (envRes.ok) {
+      return envRes.resolved;
+    }
   }
 
   return loadWorkspaceConfig(configFilePath).projectsRoot;

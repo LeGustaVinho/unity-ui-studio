@@ -15,6 +15,7 @@ import {
   detectLocalUnityProject,
   getStableUnityPackageCacheDir,
   loadWorkspaceConfig,
+  resolveLocalPlatformPath,
   saveWorkspaceLocale,
   stageBundledUnityPackage,
   syncInstalledAgentPluginsIfPresent,
@@ -74,7 +75,7 @@ export async function startDesktopRuntime(
 ): Promise<DesktopRuntimeHandle> {
   let ownedServer: http.Server | null = null;
   let getActiveProjectsRoot: () => string | null = () => null;
-  let activeUrl = `http://localhost:${ctx.bridgePort}`;
+  let activeUrl = `http://127.0.0.1:${ctx.bridgePort}`;
   let currentLocale: SupportedLocale = 'en';
   let latestUpdateState: UpdateStatusSnapshot = ctx.updater.getSnapshot();
 
@@ -429,8 +430,11 @@ export async function startDesktopRuntime(
         title: title || tDesktop(currentLocale, 'dialog.selectFolder'),
         properties: ['openDirectory', 'createDirectory'],
       };
-      if (defaultPath && fs.existsSync(defaultPath)) {
-        opts.defaultPath = defaultPath;
+      if (defaultPath) {
+        const resolvedDefault = resolveLocalPlatformPath(defaultPath);
+        if (resolvedDefault.ok && fs.existsSync(resolvedDefault.resolved)) {
+          opts.defaultPath = resolvedDefault.resolved;
+        }
       }
       const result = win
         ? await dialog.showOpenDialog(win, opts)
@@ -449,19 +453,33 @@ export async function startDesktopRuntime(
         defaultPath?: string;
         title?: string;
         filters?: Array<{ name: string; extensions: string[] }>;
+        allowDirectories?: boolean;
       }
     ): Promise<string | null> => {
       const win =
         ctx.getMainWindow() ?? BrowserWindow.getFocusedWindow() ?? undefined;
+      const properties: Electron.OpenDialogOptions['properties'] = ['openFile'];
+      if (options?.allowDirectories) {
+        properties.push('openDirectory');
+      }
       const opts: Electron.OpenDialogOptions = {
         title: options?.title || tDesktop(currentLocale, 'dialog.selectFolder'),
-        properties: ['openFile'],
+        properties,
         ...(options?.filters && options.filters.length > 0
           ? { filters: options.filters }
           : {}),
       };
-      if (options?.defaultPath && fs.existsSync(options.defaultPath)) {
-        opts.defaultPath = options.defaultPath;
+      if (options?.defaultPath) {
+        const resolvedDefault = resolveLocalPlatformPath(options.defaultPath);
+        if (resolvedDefault.ok && fs.existsSync(resolvedDefault.resolved)) {
+          opts.defaultPath = resolvedDefault.resolved;
+        } else if (
+          process.platform === 'darwin' &&
+          options.defaultPath.startsWith('/Applications/') &&
+          fs.existsSync('/Applications')
+        ) {
+          opts.defaultPath = '/Applications';
+        }
       }
       const result = win
         ? await dialog.showOpenDialog(win, opts)
@@ -529,9 +547,9 @@ export async function startDesktopRuntime(
   async function ensureBackendRunning(): Promise<string> {
     if (await isBridgeAlreadyHealthy(ctx.bridgePort)) {
       if (await isViteDevHealthy()) {
-        return 'http://localhost:5173';
+        return 'http://127.0.0.1:5173';
       }
-      return `http://localhost:${ctx.bridgePort}`;
+      return `http://127.0.0.1:${ctx.bridgePort}`;
     }
 
     const defaultUnityProjectPath = detectLocalUnityProject(
@@ -589,7 +607,7 @@ export async function startDesktopRuntime(
 
     ownedServer = server;
     ctx.registerServerHandle(server);
-    return `http://localhost:${ctx.bridgePort}`;
+    return `http://127.0.0.1:${ctx.bridgePort}`;
   }
 
   activeUrl = await ensureBackendRunning();

@@ -100,7 +100,8 @@ namespace UnityUIStudio.Editor.Sync
             string[] assetFolders,
             Func<float, string, bool> onProgress = null)
         {
-            var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             var catalog = new UnitySyncCatalogDto
             {
                 projectPath = projectRoot,
@@ -115,7 +116,7 @@ namespace UnityUIStudio.Editor.Sync
             {
                 foreach (var raw in assetFolders)
                 {
-                    var trimmed = (raw ?? "").Trim().TrimEnd('/', '\\');
+                    var trimmed = (raw ?? "").Trim().Replace('\\', '/').TrimEnd('/');
                     if (string.IsNullOrEmpty(trimmed)) continue;
                     if (AssetDatabase.IsValidFolder(trimmed))
                     {
@@ -483,7 +484,8 @@ namespace UnityUIStudio.Editor.Sync
             public IncrementalDeltaSession(IncrementalSyncRequestDto request)
             {
                 _request = request;
-                _projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+                _projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."))
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 _prevHashes = request?.previousHashesByGuid ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 _prevPaths = request?.previousPathsByGuid ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 _existingRasterGuids = new HashSet<string>(
@@ -607,7 +609,7 @@ namespace UnityUIStudio.Editor.Sync
                             {
                                 foreach (var raw in _request.scanFolders)
                                 {
-                                    var trimmed = (raw ?? "").Trim().TrimEnd('/', '\\');
+                                    var trimmed = (raw ?? "").Trim().Replace('\\', '/').TrimEnd('/');
                                     if (string.IsNullOrEmpty(trimmed)) continue;
                                     if (AssetDatabase.IsValidFolder(trimmed))
                                     {
@@ -1374,7 +1376,8 @@ namespace UnityUIStudio.Editor.Sync
         /// </summary>
         public static UnitySyncCatalogDto ExportSinglePrefab(string prefabAssetPath)
         {
-            var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+            var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             var catalog = new UnitySyncCatalogDto
             {
                 projectPath = projectRoot,

@@ -23,7 +23,7 @@ namespace UnityUIStudio.Editor.UI
         }
 
         private int _selectedTab;
-        private string _bridgeUrl = "http://localhost:4173";
+        private string _bridgeUrl = "http://127.0.0.1:4173";
         private string _webStudioUrl = "http://localhost:5173";
         private string _syncFoldersText = "Assets";
         private bool _forceFullSync = false;
@@ -177,7 +177,7 @@ namespace UnityUIStudio.Editor.UI
             {
                 SetError(
                     "Invalid Bridge URL.",
-                    "Please enter a valid http:// or https:// URL (default: http://localhost:4173).");
+                    "Please enter a valid http:// or https:// URL (default: http://127.0.0.1:4173).");
                 return;
             }
 

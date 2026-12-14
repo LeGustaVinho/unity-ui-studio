@@ -988,6 +988,12 @@ export const en = {
   'modal.unitySync.projectFolderLabel': 'Local Unity Project Folder',
   'modal.unitySync.projectFolderPlaceholder':
     'D:\\path\\to\\YourUnityProject (or /Users/.../YourUnityProject)',
+  'modal.unitySync.projectFolderPlaceholderMac':
+    '/Users/you/path/to/YourUnityProject',
+  'modal.unitySync.foreignOsNotice':
+    'This project was last synced from another OS ({path}). Select your local Unity project folder on this machine.',
+  'modal.unitySync.foreignOsError':
+    '"{path}" belongs to another operating system. Select your local Unity project folder on this machine.',
   'modal.unitySync.pickProjectTitle': 'Select Unity Project Folder',
   'modal.unitySync.detected': 'Detected:',
   'modal.unitySync.scanFoldersLabel':

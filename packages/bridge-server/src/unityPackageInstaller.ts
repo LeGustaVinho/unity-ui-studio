@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { UNITY_SYNC_PROTOCOL_VERSION } from '@unity-ui-studio/schema';
+import { isForeignOsPath } from './unityPathUtils.js';
 
 export const UNITY_STUDIO_PACKAGE_NAME = 'com.cozyorchards.unity-ui-studio';
 
@@ -67,10 +68,15 @@ async function readPackageJsonVersion(pkgDir: string): Promise<string | null> {
   }
 }
 
+function isIgnoredOsMetadataFile(name: string): boolean {
+  return name === '.DS_Store' || name.startsWith('._') || name === 'Thumbs.db';
+}
+
 async function copyDirRecursive(srcDir: string, dstDir: string): Promise<void> {
   await fs.mkdir(dstDir, { recursive: true });
   const entries = await fs.readdir(srcDir, { withFileTypes: true });
   for (const entry of entries) {
+    if (isIgnoredOsMetadataFile(entry.name)) continue;
     const srcPath = path.join(srcDir, entry.name);
     const dstPath = path.join(dstDir, entry.name);
     if (entry.isDirectory()) {
@@ -86,6 +92,7 @@ function computeDirFingerprint(dir: string): string {
   let fileCount = 0;
   const walk = (d: string) => {
     for (const entry of fsSync.readdirSync(d, { withFileTypes: true })) {
+      if (isIgnoredOsMetadataFile(entry.name)) continue;
       const full = path.join(d, entry.name);
       if (entry.isDirectory()) {
         walk(full);
@@ -142,7 +149,8 @@ export async function stageBundledUnityPackage(
  */
 async function detectInstalledPackageVersion(
   unityProjectPath: string,
-  manifestRef: string
+  manifestRef: string,
+  platform: NodeJS.Platform = process.platform
 ): Promise<string | null> {
   // 1. Check embedded package under Packages/<name>
   const embeddedDir = path.join(
@@ -153,17 +161,41 @@ async function detectInstalledPackageVersion(
   const embeddedVer = await readPackageJsonVersion(embeddedDir);
   if (embeddedVer) return embeddedVer;
 
-  // 2. If file: reference, resolve directly on disk
+  // 2. If file: reference, it MUST resolve to an existing local package on THIS OS/machine.
+  // Never fall through to packages-lock.json when a local file: path is missing or from another OS
+  // (e.g. a Windows `file:C:/...` reference committed to Git and opened on macOS).
   if (manifestRef.startsWith('file:')) {
-    const rawTarget = manifestRef.slice('file:'.length);
-    const resolvedTarget = path.isAbsolute(rawTarget)
-      ? rawTarget
-      : path.resolve(unityProjectPath, 'Packages', rawTarget);
-    const localVer = await readPackageJsonVersion(resolvedTarget);
-    if (localVer) return localVer;
+    let rawTarget = manifestRef.slice('file:'.length).trim();
+    if (rawTarget.startsWith('//')) {
+      rawTarget = rawTarget.slice(2);
+      if (platform === 'win32' && /^\/[a-zA-Z]:[\\/]/.test(rawTarget)) {
+        rawTarget = rawTarget.slice(1);
+      }
+    }
+    if (!rawTarget || isForeignOsPath(rawTarget, platform)) {
+      return null;
+    }
+    const normalizedTarget =
+      platform === 'win32' ? rawTarget : rawTarget.replace(/\\/g, '/');
+    const resolvedTarget = path.isAbsolute(normalizedTarget)
+      ? normalizedTarget
+      : path.resolve(unityProjectPath, 'Packages', normalizedTarget);
+    const ver = await readPackageJsonVersion(resolvedTarget);
+    if (ver) return ver;
+    if (resolvedTarget.includes('%')) {
+      try {
+        const decoded = decodeURIComponent(resolvedTarget);
+        if (decoded !== resolvedTarget) {
+          return await readPackageJsonVersion(decoded);
+        }
+      } catch {
+        // ignore malformed percent encoding
+      }
+    }
+    return null;
   }
 
-  // 3. Check Packages/packages-lock.json
+  // 3. Check Packages/packages-lock.json (for Git URLs / registry packages)
   try {
     const lockPath = path.join(
       unityProjectPath,
@@ -247,15 +279,22 @@ export async function ensureUnityPackageInstalled(
     ) {
       // If it already points to our managed cache dir, ensure staged files are up to date too
       let stagedUpdated = false;
-      if (existingRef === toUpmFileReference(cacheDir)) {
+      let resolvedInstalledVer = existingVer;
+      const managedRef = toUpmFileReference(cacheDir);
+      const isManagedRef =
+        process.platform === 'win32' || process.platform === 'darwin'
+          ? existingRef.toLowerCase() === managedRef.toLowerCase()
+          : existingRef === managedRef;
+      if (isManagedRef) {
         const staged = await stageBundledUnityPackage(bundledPackageDir, cacheDir);
         stagedUpdated = staged.updated;
+        resolvedInstalledVer = staged.version;
       }
       return {
         status: stagedUpdated ? 'updated' : 'already-installed',
         changed: stagedUpdated,
         manifestReference: existingRef,
-        installedVersion: existingVer,
+        installedVersion: resolvedInstalledVer,
       };
     }
   }

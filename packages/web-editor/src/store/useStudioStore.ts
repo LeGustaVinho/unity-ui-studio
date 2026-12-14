@@ -70,6 +70,10 @@ import {
   NavigationInputMode,
   normalizeNavigationInputMode,
 } from '../utils/viewportNavigation';
+import {
+  detectClientPlatform,
+  isForeignOsPath,
+} from '../utils/platformPaths';
 
 /**
  * Applies a Unity catalog summary incrementally to a project draft:
@@ -95,9 +99,25 @@ export function applyUnityCatalogSummaryToDraft(
 
   if (!draft) return nextPrefabHashes;
 
+  const clientPlatform = detectClientPlatform(
+    null,
+    typeof window !== 'undefined' ? window.uistudioDesktop?.platform : null
+  );
+  const summaryPathIsForeign = isForeignOsPath(
+    summary.projectPath,
+    clientPlatform
+  );
+  const existingPath = draft.unityLink?.projectPath;
+  const resolvedProjectPath =
+    summaryPathIsForeign &&
+    existingPath &&
+    !isForeignOsPath(existingPath, clientPlatform)
+      ? existingPath
+      : summary.projectPath;
+
   draft.unityLink = {
     ...draft.unityLink,
-    projectPath: summary.projectPath,
+    projectPath: resolvedProjectPath,
     scanFolders: draft.unityLink?.scanFolders ?? ['Assets'],
     lastSyncedAt: summary.syncedAt,
     unityEditorConnected: true,
@@ -999,7 +1019,14 @@ export const useStudioStore = create<StudioState>((set, get) => {
               defaultUnityScanFolders: wsRes.defaultUnityScanFolders ?? null,
             });
           }
-          if (catRes.catalog) {
+          const clientPlatform = detectClientPlatform(
+            null,
+            window.uistudioDesktop?.platform
+          );
+          if (
+            catRes.catalog &&
+            !isForeignOsPath(catRes.catalog.projectPath, clientPlatform)
+          ) {
             get().mergeUnityCatalogSummary(catRes.catalog);
             set({ unityEditorConnected: catRes.unityEditorConnected });
           }
@@ -1249,12 +1276,26 @@ export const useStudioStore = create<StudioState>((set, get) => {
               bridgeApi.getActiveUnitySyncJob().catch(() => ({ job: null })),
             ]);
             if (catRes.catalog) {
+              const clientPlatform = detectClientPlatform(
+                null,
+                window.uistudioDesktop?.platform
+              );
+              const catalogIsForeign = isForeignOsPath(
+                catRes.catalog.projectPath,
+                clientPlatform
+              );
               const currentLinkPath = get().project.unityLink?.projectPath;
+              const currentLinkIsForeign = isForeignOsPath(
+                currentLinkPath,
+                clientPlatform
+              );
               const norm = (p: string) =>
                 p.trim().replace(/[\\/]+$/, '').toLowerCase();
               if (
-                !currentLinkPath ||
-                norm(currentLinkPath) === norm(catRes.catalog.projectPath)
+                !catalogIsForeign &&
+                (!currentLinkPath ||
+                  currentLinkIsForeign ||
+                  norm(currentLinkPath) === norm(catRes.catalog.projectPath))
               ) {
                 get().mergeUnityCatalogSummary(catRes.catalog);
               }
@@ -1746,6 +1787,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
     setActiveUnitySyncJob: (activeUnitySyncJob) => set({ activeUnitySyncJob }),
     setUnityScanFolders: (projectPath, scanFolders) => {
       const trimmedPath = projectPath.trim();
+      const clientPlatform = detectClientPlatform(
+        null,
+        typeof window !== 'undefined' ? window.uistudioDesktop?.platform : null
+      );
+      if (trimmedPath && isForeignOsPath(trimmedPath, clientPlatform)) {
+        return;
+      }
       const normalizedFolders = scanFolders.length > 0 ? scanFolders : ['Assets'];
       if (trimmedPath) {
         set({

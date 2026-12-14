@@ -122,11 +122,17 @@ export function setUnityLinkOp(
     preferredEditorVersion?: string;
   }
 ): UnityProjectLink {
+  const normalizedFolders =
+    input.scanFolders && input.scanFolders.length > 0
+      ? input.scanFolders
+          .map((f) => f.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
+          .filter(Boolean)
+      : undefined;
   const next: UnityProjectLink = {
     projectPath: input.projectPath?.trim() ?? project.unityLink?.projectPath ?? '',
     scanFolders:
-      input.scanFolders && input.scanFolders.length > 0
-        ? input.scanFolders
+      normalizedFolders && normalizedFolders.length > 0
+        ? normalizedFolders
         : project.unityLink?.scanFolders ?? ['Assets'],
     ...(project.unityLink?.lastSyncedAt
       ? { lastSyncedAt: project.unityLink.lastSyncedAt }

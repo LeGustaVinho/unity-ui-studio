@@ -6,6 +6,7 @@ import {
   type UnityIncrementalSyncState,
 } from '@unity-ui-studio/schema';
 import { parseSimpleMetaGuid } from './metaParser.js';
+import { isPathWithinRoot } from './unityPathUtils.js';
 
 const MONITORED_ASSET_EXTS = new Set([
   '.png',
@@ -70,8 +71,17 @@ async function readMetaGuidFast(metaPath: string): Promise<string | null> {
 async function walkProjectEntries(
   dir: string,
   outFiles: string[],
-  outCsFiles: string[]
+  outCsFiles: string[],
+  visitedRealDirs: Set<string> = new Set()
 ): Promise<void> {
+  try {
+    const real = await fs.realpath(dir);
+    if (visitedRealDirs.has(real)) return;
+    visitedRealDirs.add(real);
+  } catch {
+    return;
+  }
+
   let entries;
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
@@ -92,7 +102,23 @@ async function walkProjectEntries(
     }
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      await walkProjectEntries(full, outFiles, outCsFiles);
+      await walkProjectEntries(full, outFiles, outCsFiles, visitedRealDirs);
+    } else if (entry.isSymbolicLink()) {
+      try {
+        const st = await fs.stat(full);
+        if (st.isDirectory()) {
+          await walkProjectEntries(full, outFiles, outCsFiles, visitedRealDirs);
+        } else if (st.isFile()) {
+          const ext = path.extname(entry.name).toLowerCase();
+          if (ext === '.cs') {
+            outCsFiles.push(full);
+          } else if (MONITORED_ASSET_EXTS.has(ext)) {
+            outFiles.push(full);
+          }
+        }
+      } catch {
+        // skip broken symlink
+      }
     } else if (entry.isFile()) {
       const ext = path.extname(entry.name).toLowerCase();
       if (ext === '.cs') {
@@ -140,7 +166,7 @@ export async function computeIncrementalDiskDiff(
   const csFiles: string[] = [];
   for (const folder of scanFolders) {
     const absFolder = path.resolve(resolvedRoot, folder);
-    if (!absFolder.startsWith(resolvedRoot)) continue;
+    if (!isPathWithinRoot(absFolder, resolvedRoot)) continue;
     await walkProjectEntries(absFolder, monitoredFiles, csFiles);
   }
 

@@ -8,6 +8,10 @@ import type {
   UnityRegisteredProjectInfo,
   UnityRunningEditorInfo,
 } from '@unity-ui-studio/schema';
+import {
+  isForeignOsPath,
+  sanitizeUserInputPath,
+} from './unityPathUtils.js';
 
 export interface UnityProjectVersionInfo {
   editorVersion: string;
@@ -117,6 +121,28 @@ export function normalizeUnityVersion(version: string): string {
   return cleaned;
 }
 
+/**
+ * Normalizes OS/Unity architecture names (`x64`/`amd64`/`x86_64` -> `x86_64`,
+ * `arm64`/`aarch64` -> `arm64`) so Intel and Apple Silicon Macs match Unity CLI/Hub reliably.
+ */
+export function normalizeUnityArchitecture(
+  arch: string = process.arch
+): string {
+  const lower = arch.trim().toLowerCase();
+  if (
+    lower === 'x64' ||
+    lower === 'x86_64' ||
+    lower === 'amd64' ||
+    lower === 'intel'
+  ) {
+    return 'x86_64';
+  }
+  if (lower === 'arm64' || lower === 'aarch64' || lower === 'apple silicon') {
+    return 'arm64';
+  }
+  return lower || 'x86_64';
+}
+
 const UNITY_VERSION_SEGMENT_RE =
   /^(?:6000|6|20\d{2})\.\d+\.\d+[a-z]\d+(?:[._-][a-z0-9]+)?$/i;
 
@@ -158,7 +184,7 @@ export function inferUnityVersionFromPath(
         if (fsSync.existsSync(plistPath)) {
           const plist = fsSync.readFileSync(plistPath, 'utf8');
           const m = plist.match(
-            /<key>(?:UnityBuildNumber|CFBundleVersion)<\/key>\s*<string>([^<]+)<\/string>/i
+            /<key>(?:UnityBuildNumber|CFBundleShortVersionString|CFBundleVersion)<\/key>\s*<string>([^<]+)<\/string>/i
           );
           if (m?.[1]) {
             const embedded = m[1].match(/((?:6000|20\d{2})\.\d+\.\d+[a-z]\d+)/i);
@@ -187,10 +213,14 @@ export interface ResolvedUnityEditorExecutable {
  */
 export function resolveUnityEditorExecutable(
   inputPath: string,
-  platform: NodeJS.Platform = process.platform
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir()
 ): ResolvedUnityEditorExecutable | null {
-  const cleaned = inputPath.trim().replace(/^["']|["']$/g, '').trim();
+  const cleaned = sanitizeUserInputPath(inputPath, platform, homeDir);
   if (!cleaned) return null;
+  if (isForeignOsPath(cleaned, platform) && !fsSync.existsSync(cleaned)) {
+    return null;
+  }
 
   const resolved = path.resolve(cleaned);
   let stat: fsSync.Stats;
@@ -245,6 +275,7 @@ export function resolveUnityEditorExecutable(
           ? [
               path.join(resolved, 'Contents', 'MacOS', 'Unity'),
               path.join(resolved, 'Unity.app', 'Contents', 'MacOS', 'Unity'),
+              path.join(resolved, 'Editor', 'Unity.app', 'Contents', 'MacOS', 'Unity'),
             ]
           : [
               path.join(resolved, 'Unity'),
@@ -276,18 +307,22 @@ function getUnityHubConfigDir(
   return path.join(xdg, 'UnityHub');
 }
 
-function parseUnityHubEditorsJson(raw: unknown): Array<{ version?: string; location: string }> {
-  const results: Array<{ version?: string; location: string }> = [];
+function parseUnityHubEditorsJson(
+  raw: unknown
+): Array<{ version?: string; location: string; architecture?: string }> {
+  const results: Array<{ version?: string; location: string; architecture?: string }> = [];
   if (!raw) return results;
 
-  const pushEntry = (loc: unknown, ver?: unknown) => {
+  const pushEntry = (loc: unknown, ver?: unknown, arch?: unknown) => {
     const version = typeof ver === 'string' && ver.trim() ? ver.trim() : undefined;
+    const architecture =
+      typeof arch === 'string' && arch.trim() ? arch.trim() : undefined;
     if (typeof loc === 'string' && loc.trim()) {
-      results.push({ version, location: loc.trim() });
+      results.push({ version, location: loc.trim(), architecture });
     } else if (Array.isArray(loc)) {
       for (const item of loc) {
         if (typeof item === 'string' && item.trim()) {
-          results.push({ version, location: item.trim() });
+          results.push({ version, location: item.trim(), architecture });
         }
       }
     }
@@ -297,7 +332,7 @@ function parseUnityHubEditorsJson(raw: unknown): Array<{ version?: string; locat
     for (const entry of raw) {
       if (entry && typeof entry === 'object') {
         const obj = entry as Record<string, unknown>;
-        pushEntry(obj.location ?? obj.path, obj.version);
+        pushEntry(obj.location ?? obj.path, obj.version, obj.architecture);
       }
     }
     return results;
@@ -311,7 +346,7 @@ function parseUnityHubEditorsJson(raw: unknown): Array<{ version?: string; locat
     for (const [key, val] of Object.entries(obj)) {
       if (val && typeof val === 'object') {
         const entry = val as Record<string, unknown>;
-        pushEntry(entry.location ?? entry.path, entry.version ?? key);
+        pushEntry(entry.location ?? entry.path, entry.version ?? key, entry.architecture);
       } else if (typeof val === 'string') {
         pushEntry(val, key);
       }
@@ -346,11 +381,15 @@ export async function discoverUnityEditorsOnDisk(
   const discovered: UnityInstalledEditorInfo[] = [];
   const seenLocations = new Set<string>();
 
-  const addCandidate = (rawPath: string, explicitVersion?: string) => {
-    const resolved = resolveUnityEditorExecutable(rawPath, platform);
+  const addCandidate = (
+    rawPath: string,
+    explicitVersion?: string,
+    explicitArch?: string
+  ) => {
+    const resolved = resolveUnityEditorExecutable(rawPath, platform, homeDir);
     if (!resolved) return;
     const normLoc =
-      platform === 'win32'
+      platform === 'win32' || platform === 'darwin'
         ? resolved.executablePath.toLowerCase()
         : resolved.executablePath;
     if (seenLocations.has(normLoc)) return;
@@ -359,7 +398,7 @@ export async function discoverUnityEditorsOnDisk(
     if (!version) return;
     discovered.push({
       version,
-      architecture: process.arch,
+      architecture: normalizeUnityArchitecture(explicitArch || process.arch),
       location: resolved.executablePath,
       isDefault: false,
     });
@@ -402,7 +441,7 @@ export async function discoverUnityEditorsOnDisk(
         const rawText = await fs.readFile(editorsFile, 'utf8');
         const entries = parseUnityHubEditorsJson(JSON.parse(rawText));
         for (const entry of entries) {
-          addCandidate(entry.location, entry.version);
+          addCandidate(entry.location, entry.version, entry.architecture);
         }
       }
     } catch {
@@ -423,6 +462,7 @@ export async function discoverUnityEditorsOnDisk(
     scanRoots.add('/Applications/Unity/Hub/Editor');
     scanRoots.add(path.join(homeDir, 'Applications', 'Unity', 'Hub', 'Editor'));
     addCandidate('/Applications/Unity');
+    addCandidate('/Applications/Unity.app');
   } else {
     scanRoots.add(path.join(homeDir, 'Unity', 'Hub', 'Editor'));
     scanRoots.add('/opt/unity/editor');
@@ -434,7 +474,7 @@ export async function discoverUnityEditorsOnDisk(
     try {
       const entries = await fs.readdir(root, { withFileTypes: true });
       for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
         const childDir = path.join(root, entry.name);
         addCandidate(
           childDir,
@@ -447,6 +487,102 @@ export async function discoverUnityEditorsOnDisk(
   }
 
   return discovered;
+}
+
+/**
+ * Discovers registered Unity projects directly from Unity Hub's `projects-v1.json`
+ * (`~/Library/Application Support/UnityHub/projects-v1.json` on macOS,
+ *  `%APPDATA%/UnityHub/projects-v1.json` on Windows), sorted by most recently modified.
+ * Allows macOS/Windows users to pick their local Unity project in 1 click even BEFORE
+ * Unity CLI is installed.
+ */
+export async function discoverUnityHubProjectsOnDisk(
+  options: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    homeDir?: string;
+    requireExistingAssets?: boolean;
+  } = {}
+): Promise<UnityRegisteredProjectInfo[]> {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const homeDir = options.homeDir ?? os.homedir();
+  const requireExisting = options.requireExistingAssets ?? true;
+
+  const hubDir = getUnityHubConfigDir(platform, env, homeDir);
+  const projectsFile = path.join(hubDir, 'projects-v1.json');
+
+  try {
+    if (!fsSync.existsSync(projectsFile)) return [];
+    const rawText = await fs.readFile(projectsFile, 'utf8');
+    const parsed = JSON.parse(rawText) as {
+      data?: Record<
+        string,
+        {
+          title?: string;
+          name?: string;
+          path?: string;
+          version?: string;
+          editorVersion?: string;
+          lastModified?: number | null;
+        }
+      >;
+    };
+    const dataObj = parsed?.data;
+    if (!dataObj || typeof dataObj !== 'object') return [];
+
+    const rows: Array<UnityRegisteredProjectInfo & { lastModified: number }> = [];
+    const seen = new Set<string>();
+
+    for (const [keyPath, entry] of Object.entries(dataObj)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const projPath =
+        typeof entry.path === 'string' && entry.path.trim()
+          ? entry.path.trim()
+          : keyPath.trim();
+      if (!projPath || isForeignOsPath(projPath, platform)) continue;
+
+      if (requireExisting) {
+        try {
+          if (!fsSync.existsSync(path.join(projPath, 'Assets'))) continue;
+        } catch {
+          continue;
+        }
+      }
+
+      const normKey = normalizeUnityProjectPath(projPath, platform, homeDir);
+      if (seen.has(normKey)) continue;
+      seen.add(normKey);
+
+      const title =
+        typeof entry.title === 'string' && entry.title.trim()
+          ? entry.title.trim()
+          : typeof entry.name === 'string' && entry.name.trim()
+            ? entry.name.trim()
+            : path.basename(projPath);
+      const editorVersion =
+        typeof entry.editorVersion === 'string' && entry.editorVersion.trim()
+          ? entry.editorVersion.trim()
+          : typeof entry.version === 'string' && entry.version.trim()
+            ? entry.version.trim()
+            : null;
+
+      rows.push({
+        name: title,
+        path: projPath,
+        editorVersion,
+        lastModified:
+          typeof entry.lastModified === 'number' && Number.isFinite(entry.lastModified)
+            ? entry.lastModified
+            : 0,
+      });
+    }
+
+    rows.sort((a, b) => b.lastModified - a.lastModified);
+    return rows.map(({ lastModified: _lm, ...info }) => info);
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -467,6 +603,37 @@ export function extractCompileErrorsFromLog(logText: string): string[] {
     }
   }
   return errors;
+}
+
+/**
+ * Extracts high-signal failure lines from a Unity batchmode Editor.log when
+ * headless sync fails without C# compile errors (e.g. project lock, license error,
+ * missing UPM package, or UIStudioCliSync error).
+ */
+export function extractFailureSummaryFromLog(logText: string): string | null {
+  const patterns = [
+    /\[Unity UI Studio\]\s+CLI incremental sync failed:/i,
+    /Multiple Unity instances cannot open the same project/i,
+    /Another Unity instance is running with this project/i,
+    /Aborting batchmode due to failure:/i,
+    /executeMethod\s+.*(?:not found|could not|failed|invalid)/i,
+    /No valid Unity Editor license|No valid license|Failed to activate license|License entitlement/i,
+    /An error occurred while resolving packages/i,
+  ];
+  const matches: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of logText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (patterns.some((re) => re.test(line))) {
+      if (!seen.has(line)) {
+        seen.add(line);
+        matches.push(line);
+        if (matches.length >= 3) break;
+      }
+    }
+  }
+  return matches.length > 0 ? matches.join('\n') : null;
 }
 
 /**
@@ -563,35 +730,71 @@ export function parseUnityInstallNdjsonLine(
   return null;
 }
 
-export function normalizeUnityProjectPath(p: string): string {
-  const resolved = path.resolve(p).replace(/[\\/]+$/, '');
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+export function normalizeUnityProjectPath(
+  p: string,
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir()
+): string {
+  const cleaned = sanitizeUserInputPath(p, platform, homeDir);
+  if (!cleaned) return '';
+
+  // Never let POSIX path.resolve() prepend "/" onto a foreign Windows path like "D:\..."
+  if (isForeignOsPath(cleaned, platform)) {
+    return cleaned.replace(/[\\/]+$/, '').toLowerCase();
+  }
+
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
+  let resolved = pathMod.resolve(cleaned);
+
+  // On macOS/Linux, resolve symlinks (e.g. /var -> /private/var) and APFS canonical case
+  if (platform === process.platform) {
+    try {
+      resolved = fsSync.realpathSync.native(resolved);
+    } catch {
+      // Path may not exist on disk (e.g. mocked/remote path); keep path.resolve result
+    }
+  }
+
+  resolved = resolved.replace(/[\\/]+$/, '');
+  return platform === 'win32' || platform === 'darwin'
+    ? resolved.toLowerCase()
+    : resolved;
 }
 
 export function buildNonInteractiveUnityEnv(
   extra: NodeJS.ProcessEnv = {}
 ): NodeJS.ProcessEnv {
+  const home = os.homedir();
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    ...(process.platform !== 'win32' && !process.env.HOME ? { HOME: home } : {}),
     UNITY_NO_BANNER: '1',
     UNITY_NO_PAGER: '1',
     UNITY_NO_CONSENT_PROMPT: '1',
     UNITY_NO_UPDATE_CHECK: '1',
     UNITY_NO_AGENT_HINTS: '1',
     UNITY_NON_INTERACTIVE: '1',
+    NO_COLOR: '1',
     ...extra,
   };
   if (process.platform === 'darwin') {
-    const home = os.homedir();
     const extraBins = [
+      path.join(home, '.unity', 'bin'),
       path.join(home, '.local', 'bin'),
+      path.join(home, 'bin'),
       '/opt/homebrew/bin',
       '/usr/local/bin',
       path.join(home, 'Library', 'Application Support', 'Unity', 'bin'),
     ];
-    const currentPath = env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin';
-    const parts = currentPath.split(':');
-    for (const bin of extraBins) {
+    const requiredSystemBins = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+    const currentPath = env.PATH ?? requiredSystemBins.join(':');
+    const parts = currentPath.split(':').filter(Boolean);
+    for (const sysBin of requiredSystemBins) {
+      if (!parts.includes(sysBin)) {
+        parts.push(sysBin);
+      }
+    }
+    for (const bin of extraBins.slice().reverse()) {
       if (!parts.includes(bin)) {
         parts.unshift(bin);
       }
@@ -633,8 +836,9 @@ export function getCandidateUnityCliPaths(
     );
   } else if (platform === 'darwin') {
     candidates.push(
-      pathMod.join(homeDir, '.local', 'bin', 'unity'),
       pathMod.join(homeDir, '.unity', 'bin', 'unity'),
+      pathMod.join(homeDir, '.local', 'bin', 'unity'),
+      pathMod.join(homeDir, 'bin', 'unity'),
       '/opt/homebrew/bin/unity',
       '/usr/local/bin/unity',
       pathMod.join(homeDir, 'Library', 'Application Support', 'Unity', 'bin', 'unity')
@@ -642,6 +846,7 @@ export function getCandidateUnityCliPaths(
   } else {
     candidates.push(
       pathMod.join(homeDir, '.local', 'bin', 'unity'),
+      pathMod.join(homeDir, '.unity', 'bin', 'unity'),
       '/usr/local/bin/unity',
       '/usr/bin/unity'
     );
@@ -842,17 +1047,27 @@ export class DefaultUnityCliClient implements UnityCliClient {
   }
 
   async resolveCliPath(): Promise<string | null> {
-    for (const candidate of getCandidateUnityCliPaths()) {
+    const isRunnableFile = (candidate: string): boolean => {
       try {
-        if (fsSync.existsSync(candidate) && fsSync.statSync(candidate).isFile()) {
-          return candidate;
+        if (!fsSync.existsSync(candidate) || !fsSync.statSync(candidate).isFile()) {
+          return false;
         }
+        if (process.platform !== 'win32') {
+          fsSync.accessSync(candidate, fsSync.constants.X_OK);
+        }
+        return true;
       } catch {
-        // ignore unreadable candidate
+        return false;
+      }
+    };
+
+    for (const candidate of getCandidateUnityCliPaths()) {
+      if (isRunnableFile(candidate)) {
+        return candidate;
       }
     }
 
-    // Fallback to OS PATH lookup (including login shell on macOS for Finder-launched Electron apps)
+    // Fallback to OS PATH lookup (including login shells on macOS for Finder-launched Electron apps)
     try {
       if (process.platform === 'win32') {
         const res = await runRawProcess('where.exe', ['unity'], { timeoutMs: 5000 });
@@ -860,17 +1075,23 @@ export class DefaultUnityCliClient implements UnityCliClient {
           const first = res.stdout
             .split(/\r?\n/)
             .map((l) => l.trim())
-            .find((l) => l.length > 0 && fsSync.existsSync(l));
+            .find((l) => l.length > 0 && isRunnableFile(l));
           if (first) return first;
         }
       } else {
-        const shell = process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash';
-        const res = await runRawProcess(shell, ['-lc', 'command -v unity'], {
-          timeoutMs: 5000,
-        });
-        if (res.exitCode === 0) {
-          const found = res.stdout.trim().split(/\r?\n/).pop()?.trim();
-          if (found && fsSync.existsSync(found)) return found;
+        const shells =
+          process.platform === 'darwin'
+            ? ['/bin/zsh', '/bin/bash']
+            : ['/bin/bash', '/bin/sh'];
+        for (const shell of shells) {
+          if (!fsSync.existsSync(shell)) continue;
+          const res = await runRawProcess(shell, ['-lc', 'command -v unity'], {
+            timeoutMs: 5000,
+          }).catch(() => null);
+          if (res && res.exitCode === 0) {
+            const found = res.stdout.trim().split(/\r?\n/).pop()?.trim();
+            if (found && isRunnableFile(found)) return found;
+          }
         }
       }
     } catch {
@@ -922,9 +1143,11 @@ export class DefaultUnityCliClient implements UnityCliClient {
       }
     } else {
       onLog?.('Running Unity CLI installer for macOS/Linux (https://unity.com/install.sh)...');
+      // Use non-login `-c` with our enriched env (PATH + HOME) so broken user dotfiles
+      // (~/.bash_profile) or path_helper never hang or abort the automated installer.
       const res = await runRawProcess(
         '/bin/bash',
-        ['-lc', 'curl -fsSL https://unity.com/install.sh | bash'],
+        ['-c', 'curl -fsSL https://unity.com/install.sh | bash'],
         {
           timeoutMs: 180_000,
           signal,
@@ -1010,7 +1233,7 @@ export class DefaultUnityCliClient implements UnityCliClient {
               : '';
         cliEditors.push({
           version: ver,
-          architecture: e.architecture ?? process.arch,
+          architecture: normalizeUnityArchitecture(e.architecture ?? process.arch),
           location: locRaw,
           isDefault: Boolean(e.default),
         });
@@ -1030,8 +1253,16 @@ export class DefaultUnityCliClient implements UnityCliClient {
 
     const normalizeLocKey = (loc: string): string => {
       if (!loc) return '';
-      const resolved = resolveUnityEditorExecutable(loc)?.executablePath ?? path.resolve(loc);
-      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      let resolved =
+        resolveUnityEditorExecutable(loc)?.executablePath ?? path.resolve(loc);
+      try {
+        resolved = fsSync.realpathSync.native(resolved);
+      } catch {
+        // Path may not exist locally
+      }
+      return process.platform === 'win32' || process.platform === 'darwin'
+        ? resolved.toLowerCase()
+        : resolved;
     };
 
     for (const ed of [...cliEditors, ...diskEditors]) {
@@ -1051,16 +1282,30 @@ export class DefaultUnityCliClient implements UnityCliClient {
     cliPath: string,
     editorPath: string
   ): Promise<boolean> {
-    try {
-      const res = await this.runJson<unknown>(
-        cliPath,
-        ['editors', 'add', editorPath],
-        { timeoutMs: 15_000 }
-      );
-      return res.exitCode === 0 && res.envelope?.success !== false;
-    } catch {
-      return false;
+    const candidates: string[] = [];
+    if (process.platform === 'darwin') {
+      const macBundleMatch = editorPath.match(/^(.*\.app)[\\/]Contents[\\/]MacOS[\\/][^\\/]+$/i);
+      if (macBundleMatch?.[1]) {
+        candidates.push(macBundleMatch[1]);
+      }
     }
+    candidates.push(editorPath);
+
+    for (const target of candidates) {
+      try {
+        const res = await this.runJson<unknown>(
+          cliPath,
+          ['editors', 'add', target],
+          { timeoutMs: 15_000 }
+        );
+        if (res.exitCode === 0 && res.envelope?.success !== false) {
+          return true;
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+    return false;
   }
 
   async listRunningEditors(cliPath: string): Promise<UnityRunningEditorInfo[]> {
@@ -1091,25 +1336,58 @@ export class DefaultUnityCliClient implements UnityCliClient {
   async listRegisteredProjects(
     cliPath: string
   ): Promise<UnityRegisteredProjectInfo[]> {
-    const res = await this.runJson<{
-      items?: Array<Record<string, unknown>>;
-    }>(cliPath, ['projects', '--all']);
-    const rows = res.envelope?.data?.items ?? [];
-    return rows
-      .filter((r) => typeof r.path === 'string' && r.path.length > 0)
-      .map((r) => ({
-        name:
-          typeof r.name === 'string' && r.name.trim()
-            ? r.name
-            : path.basename(String(r.path)),
-        path: String(r.path),
-        editorVersion:
-          typeof r.editorVersion === 'string'
-            ? r.editorVersion
-            : typeof r.version === 'string'
-              ? r.version
-              : null,
-      }));
+    const merged: UnityRegisteredProjectInfo[] = [];
+    const seen = new Set<string>();
+
+    const pushIfValid = (item: UnityRegisteredProjectInfo) => {
+      if (!item.path || isForeignOsPath(item.path)) return;
+      try {
+        if (!fsSync.existsSync(path.join(item.path, 'Assets'))) return;
+      } catch {
+        return;
+      }
+      const key = normalizeUnityProjectPath(item.path);
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push(item);
+    };
+
+    try {
+      const res = await this.runJson<{
+        items?: Array<Record<string, unknown>>;
+      }>(cliPath, ['projects', '--all']);
+      const rows = res.envelope?.data?.items ?? [];
+      for (const r of rows) {
+        if (typeof r.path !== 'string' || !r.path.trim()) continue;
+        const projPath = r.path.trim();
+        const rawTitle =
+          typeof r.title === 'string' && r.title.trim()
+            ? r.title.trim()
+            : typeof r.name === 'string' && r.name.trim()
+              ? r.name.trim()
+              : path.basename(projPath);
+        const editorVersion =
+          typeof r.editorVersion === 'string' && r.editorVersion.trim()
+            ? r.editorVersion.trim()
+            : typeof r.version === 'string' && r.version.trim()
+              ? r.version.trim()
+              : null;
+        pushIfValid({
+          name: rawTitle,
+          path: projPath,
+          editorVersion,
+        });
+      }
+    } catch {
+      // fall back to Unity Hub disk discovery below
+    }
+
+    const hubProjects = await discoverUnityHubProjectsOnDisk().catch(() => []);
+    for (const p of hubProjects) {
+      pushIfValid(p);
+    }
+
+    return merged;
   }
 
   async getAuthStatus(cliPath: string): Promise<UnityAuthStatusInfo> {
@@ -1393,12 +1671,20 @@ export class DefaultUnityCliClient implements UnityCliClient {
     }
 
     // If an explicit editor executable was supplied and `unity run --editor-path` failed
-    // before Unity even created the log file (e.g. older Unity CLI without --editor-path
-    // or Hub registry error), invoke the Unity Editor binary directly in batchmode.
+    // before Unity even wrote to the log file (e.g. older Unity CLI without --editor-path,
+    // 0-byte log file, or Hub registry error), invoke the Unity Editor binary directly in batchmode.
+    const logHasContent = (() => {
+      try {
+        return fsSync.existsSync(logFile) && fsSync.statSync(logFile).size > 0;
+      } catch {
+        return false;
+      }
+    })();
+
     if (
       resolvedManualExe &&
       fsSync.existsSync(resolvedManualExe) &&
-      !fsSync.existsSync(logFile)
+      !logHasContent
     ) {
       onLog?.(
         `Unity CLI could not launch "${resolvedManualExe}" directly; retrying with direct Unity batchmode invocation...`
@@ -1431,9 +1717,13 @@ export class DefaultUnityCliClient implements UnityCliClient {
     }
 
     let compileErrors: string[] = [];
+    let logFailureSummary: string | null = null;
     try {
       const logContent = await fs.readFile(logFile, 'utf8');
       compileErrors = extractCompileErrorsFromLog(logContent);
+      if (compileErrors.length === 0) {
+        logFailureSummary = extractFailureSummaryFromLog(logContent);
+      }
     } catch {
       // log file not created
     }
@@ -1441,7 +1731,8 @@ export class DefaultUnityCliClient implements UnityCliClient {
     const combinedErr =
       compileErrors.length > 0
         ? `Unity project has C# compile errors (${compileErrors.length} error(s)).`
-        : res.stderr.trim() ||
+        : logFailureSummary ||
+          res.stderr.trim() ||
           res.stdout.trim() ||
           `Unity headless sync exited with code ${res.exitCode}.`;
 

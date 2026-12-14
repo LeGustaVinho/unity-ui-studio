@@ -40,8 +40,8 @@ export interface ParsedTextureMeta {
 }
 
 export function parseSimpleMetaGuid(metaText: string): string | null {
-  const match = metaText.match(/^guid:\s*([a-f0-9]{32})/m);
-  return match ? match[1] : null;
+  const match = metaText.match(/^guid:\s*([a-f0-9]{32})/im);
+  return match ? match[1].toLowerCase() : null;
 }
 
 /**

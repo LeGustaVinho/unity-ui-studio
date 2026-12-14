@@ -102,7 +102,8 @@ namespace UnityUIStudio.Editor.Sync
 
             try
             {
-                var projectPath = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+                var projectPath = Path.GetFullPath(Path.Combine(Application.dataPath, ".."))
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 var payload = JsonConvert.SerializeObject(new
                 {
                     projectPath = projectPath,

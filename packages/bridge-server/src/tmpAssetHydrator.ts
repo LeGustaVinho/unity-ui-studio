@@ -1,6 +1,11 @@
 import fsSync from 'node:fs';
 import path from 'node:path';
 import type { FontAsset, TmpTextStyleDefinition } from '@unity-ui-studio/schema';
+import {
+  isPathWithinRoot,
+  normalizeRelativeAssetPath,
+  resolveLocalPlatformPath,
+} from './unityPathUtils.js';
 
 const WEB_FONT_EXTS = new Set(['.ttf', '.otf', '.woff2']);
 const TMP_STYLESHEET_SCRIPT_GUID = 'ab2114bdc8544297b417dfefe9f1e410';
@@ -157,7 +162,8 @@ export function hydrateStaticSdfFontsSync(
     }
   }
 
-  const resolvedRoot = unityRoot ? path.resolve(unityRoot) : null;
+  const rootRes = unityRoot ? resolveLocalPlatformPath(unityRoot) : null;
+  const resolvedRoot = rootRes?.ok ? rootRes.resolved : null;
   const dirCache = new Map<string, string[]>();
 
   const readDirSafe = (absDir: string): string[] => {
@@ -201,9 +207,11 @@ export function hydrateStaticSdfFontsSync(
       f.format = matched.format;
       f.url = `/api/unity/asset/${matched.unityFontGuid}`;
       if (resolvedRoot && (matched.unityAssetPath || matched.path)) {
-        const matchedRel = (matched.unityAssetPath || matched.path).replace(/\\/g, '/');
+        const matchedRel = normalizeRelativeAssetPath(
+          matched.unityAssetPath || matched.path
+        );
         const matchedAbs = path.resolve(resolvedRoot, matchedRel);
-        if (matchedAbs.startsWith(resolvedRoot)) {
+        if (isPathWithinRoot(matchedAbs, resolvedRoot)) {
           onRegisterFont?.({
             guid: matched.unityFontGuid,
             absolutePath: matchedAbs,
@@ -219,8 +227,11 @@ export function hydrateStaticSdfFontsSync(
 
     // 2. Fallback: look for a sibling .ttf/.otf/.woff2 file on disk in the same Unity folder
     if (resolvedRoot && rel) {
-      const absAssetPath = path.resolve(resolvedRoot, rel);
-      if (!absAssetPath.startsWith(resolvedRoot)) continue;
+      const absAssetPath = path.resolve(
+        resolvedRoot,
+        normalizeRelativeAssetPath(rel)
+      );
+      if (!isPathWithinRoot(absAssetPath, resolvedRoot)) continue;
       const absDir = path.dirname(absAssetPath);
       const siblings = readDirSafe(absDir);
 
@@ -283,7 +294,9 @@ export function loadTmpStylesFromUnityProjectSync(
   unityRoot?: string
 ): Record<string, TmpTextStyleDefinition> | undefined {
   if (!unityRoot) return undefined;
-  const resolvedRoot = path.resolve(unityRoot);
+  const rootRes = resolveLocalPlatformPath(unityRoot);
+  if (!rootRes.ok) return undefined;
+  const resolvedRoot = rootRes.resolved;
   const assetsDir = path.join(resolvedRoot, 'Assets');
   if (!fsSync.existsSync(assetsDir)) return undefined;
 

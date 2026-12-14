@@ -13,6 +13,10 @@ import {
   validateProject,
 } from '@unity-ui-studio/schema';
 import { readImageDimensions } from './metaParser.js';
+import {
+  isPathWithinRoot,
+  normalizeRelativeAssetPath,
+} from './unityPathUtils.js';
 
 export interface ProjectSummary {
   id: string;
@@ -643,8 +647,9 @@ export class LocalProjectStore {
 
   resolveProjectAssetPath(projectId: string, relPath: string): string | null {
     const projectDir = path.resolve(this.getProjectDir(projectId));
-    const resolved = path.resolve(projectDir, relPath);
-    if (!resolved.startsWith(projectDir)) return null;
+    const normalizedRel = normalizeRelativeAssetPath(relPath);
+    const resolved = path.resolve(projectDir, normalizedRel);
+    if (!isPathWithinRoot(resolved, projectDir)) return null;
     return resolved;
   }
 }

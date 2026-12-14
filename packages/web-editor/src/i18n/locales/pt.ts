@@ -997,6 +997,12 @@ export const pt: Record<TranslationKey, string> = {
   'modal.unitySync.projectFolderLabel': 'Pasta Local do Projeto Unity',
   'modal.unitySync.projectFolderPlaceholder':
     'D:\\caminho\\para\\SeuProjetoUnity (ou /Users/.../SeuProjetoUnity)',
+  'modal.unitySync.projectFolderPlaceholderMac':
+    '/Users/voce/caminho/para/SeuProjetoUnity',
+  'modal.unitySync.foreignOsNotice':
+    'Este projeto foi sincronizado por último em outro sistema ({path}). Selecione a pasta local do projeto Unity nesta máquina.',
+  'modal.unitySync.foreignOsError':
+    '"{path}" pertence a outro sistema operacional. Selecione a pasta local do projeto Unity nesta máquina.',
   'modal.unitySync.pickProjectTitle': 'Selecionar Pasta do Projeto Unity',
   'modal.unitySync.detected': 'Detectados:',
   'modal.unitySync.scanFoldersLabel':

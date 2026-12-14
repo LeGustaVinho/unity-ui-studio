@@ -12,7 +12,9 @@ export const bridgeEn = {
     'Features root folder is not configured yet.',
   'error.workspaceAbsoluteRequired': 'A valid absolute folder path is required.',
   'error.workspaceAbsoluteExample':
-    'Please enter an absolute folder path (e.g. D:\\Projects\\MyUIStudio).',
+    'Please enter an absolute folder path (e.g. D:\\Projects\\MyUIStudio or /Users/you/Projects/MyUIStudio).',
+  'error.foreignOsUnityPath':
+    '"{projectPath}" is a {sourceOs} path and cannot be opened on {currentOs}. Please select your local Unity project folder.',
   'error.workspacePathIsFile':
     'Path "{path}" exists but is a file, not a folder.',
   'error.workspaceFolderMissing': 'Folder does not exist: "{path}"',
@@ -67,6 +69,11 @@ export const bridgeEn = {
     'The folder "{projectPath}" does not contain an Assets/ directory.',
   'sync.project.invalidHint':
     'Select the root Unity project directory that directly contains Assets/ and ProjectSettings/.',
+  'sync.project.foreignOsTitle': 'Unity project path is from another OS',
+  'sync.project.foreignOsMessage':
+    'The configured path "{projectPath}" is a {sourceOs} path and cannot be used on {currentOs}.',
+  'sync.project.foreignOsHint':
+    'Click Browse (or pick a detected local project) to select your local Unity project folder on this machine.',
   'sync.project.missingVersionTitle': 'Missing ProjectVersion.txt',
   'sync.project.missingVersionMessage':
     'Could not read ProjectSettings/ProjectVersion.txt inside "{projectPath}".',
@@ -179,7 +186,9 @@ export const bridgePt: Record<BridgeTranslationKey, string> = {
   'error.workspaceAbsoluteRequired':
     'É obrigatório informar um caminho absoluto de pasta válido.',
   'error.workspaceAbsoluteExample':
-    'Informe um caminho absoluto de pasta (ex.: D:\\Projects\\MyUIStudio).',
+    'Informe um caminho absoluto de pasta (ex.: D:\\Projects\\MyUIStudio ou /Users/voce/Projects/MyUIStudio).',
+  'error.foreignOsUnityPath':
+    '"{projectPath}" é um caminho do {sourceOs} e não pode ser aberto no {currentOs}. Selecione a pasta local do seu projeto Unity.',
   'error.workspacePathIsFile':
     'O caminho "{path}" existe, mas é um arquivo e não uma pasta.',
   'error.workspaceFolderMissing': 'A pasta não existe: "{path}"',
@@ -235,6 +244,11 @@ export const bridgePt: Record<BridgeTranslationKey, string> = {
     'A pasta "{projectPath}" não contém um diretório Assets/.',
   'sync.project.invalidHint':
     'Selecione o diretório raiz do projeto Unity que contém diretamente Assets/ e ProjectSettings/.',
+  'sync.project.foreignOsTitle': 'Caminho do projeto Unity é de outro sistema',
+  'sync.project.foreignOsMessage':
+    'O caminho configurado "{projectPath}" é um caminho do {sourceOs} e não pode ser usado no {currentOs}.',
+  'sync.project.foreignOsHint':
+    'Clique em Procurar (ou selecione um projeto detectado) para escolher a pasta local do projeto Unity nesta máquina.',
   'sync.project.missingVersionTitle': 'ProjectVersion.txt ausente',
   'sync.project.missingVersionMessage':
     'Não foi possível ler ProjectSettings/ProjectVersion.txt dentro de "{projectPath}".',
@@ -349,7 +363,9 @@ export const bridgeEs: Record<BridgeTranslationKey, string> = {
   'error.workspaceAbsoluteRequired':
     'Se requiere una ruta absoluta de carpeta válida.',
   'error.workspaceAbsoluteExample':
-    'Introduce una ruta absoluta de carpeta (ej.: D:\\Projects\\MyUIStudio).',
+    'Introduce una ruta absoluta de carpeta (ej.: D:\\Projects\\MyUIStudio o /Users/tu/Projects/MyUIStudio).',
+  'error.foreignOsUnityPath':
+    '"{projectPath}" es una ruta de {sourceOs} y no se puede abrir en {currentOs}. Selecciona tu carpeta local del proyecto Unity.',
   'error.workspacePathIsFile':
     'La ruta "{path}" existe pero es un archivo, no una carpeta.',
   'error.workspaceFolderMissing': 'La carpeta no existe: "{path}"',
@@ -405,6 +421,11 @@ export const bridgeEs: Record<BridgeTranslationKey, string> = {
     'La carpeta "{projectPath}" no contiene un directorio Assets/.',
   'sync.project.invalidHint':
     'Selecciona la carpeta raíz del proyecto Unity que contiene directamente Assets/ y ProjectSettings/.',
+  'sync.project.foreignOsTitle': 'La ruta del proyecto Unity es de otro sistema',
+  'sync.project.foreignOsMessage':
+    'La ruta configurada "{projectPath}" es una ruta de {sourceOs} y no puede usarse en {currentOs}.',
+  'sync.project.foreignOsHint':
+    'Haz clic en Examinar (o elige un proyecto detectado) para seleccionar la carpeta local de tu proyecto Unity en este equipo.',
   'sync.project.missingVersionTitle': 'Falta ProjectVersion.txt',
   'sync.project.missingVersionMessage':
     'No se pudo leer ProjectSettings/ProjectVersion.txt dentro de "{projectPath}".',

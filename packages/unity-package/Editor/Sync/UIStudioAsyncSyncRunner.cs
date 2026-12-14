@@ -412,7 +412,8 @@ namespace UnityUIStudio.Editor.Sync
         {
             if (_currentJob.fetchStateFromBridge)
             {
-                var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+                var projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."))
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 var url = $"{_currentJob.bridgeUrl}/api/unity/sync/state?projectPath={Uri.EscapeDataString(projectRoot)}";
                 ReportProgress(0.06f, "Fetching incremental sync state from Bridge...", force: true);
                 var req = UnityWebRequest.Get(url);

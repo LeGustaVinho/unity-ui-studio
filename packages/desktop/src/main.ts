@@ -69,7 +69,9 @@ const preloadPath = path.join(desktopRoot, 'preload.cjs');
 // Packaged macOS apps launched from Finder/Dock do not inherit ~/.zshrc PATH; enrich common bin dirs.
 if (process.platform === 'darwin') {
   const extraBins = [
+    path.join(os.homedir(), '.unity', 'bin'),
     path.join(os.homedir(), '.local', 'bin'),
+    path.join(os.homedir(), 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
     path.join(os.homedir(), 'Library', 'Application Support', 'Unity', 'bin'),
