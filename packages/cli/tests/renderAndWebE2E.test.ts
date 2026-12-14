@@ -6,6 +6,7 @@ import { readImageDimensions } from '@unity-ui-studio/bridge-server';
 import { validateProject } from '@unity-ui-studio/schema';
 import {
   auditProjectOp,
+  buildScreenFromDslOp,
   CliError,
   discoverChromiumBrowser,
   exportScreenToWeb,
@@ -37,6 +38,38 @@ describe.skipIf(!hasBrowser)('headless CDP render & Studio <-> Web E2E', () => {
         offline: true,
       });
       const proj = await backend.createProject('Render Test');
+      buildScreenFromDslOp(
+        proj,
+        {
+          name: 'MainScreen',
+          feature: 'Main',
+          kind: 'screen',
+          children: [
+            {
+              name: 'Header',
+              anchor: 'top-stretch',
+              size: [0, 160],
+              components: [{ type: 'Image', color: '#1E293B' }],
+              children: [
+                {
+                  name: 'Title',
+                  anchor: 'stretch-full',
+                  components: [{ type: 'TMP_Text', text: 'MAIN LOBBY', fontSize: 48 }],
+                },
+              ],
+            },
+            {
+              widget: 'Button',
+              name: 'StartBtn',
+              anchor: 'bottom-center',
+              pos: [0, 120],
+              size: [420, 110],
+            },
+          ],
+        },
+        { replace: true }
+      );
+      await backend.saveProject(proj);
 
       const outPng = path.join(tmpRoot, 'out', 'shop.png');
       const outLayout = path.join(tmpRoot, 'out', 'shop.layout.json');
@@ -44,7 +77,7 @@ describe.skipIf(!hasBrowser)('headless CDP render & Studio <-> Web E2E', () => {
       const res = await renderSingleTarget({
         project: proj,
         backend,
-        screenRef: 'ShopMainScreen',
+        screenRef: 'MainScreen',
         deviceRef: '540x960',
         outPath: outPng,
         annotate: true,
@@ -79,9 +112,40 @@ describe.skipIf(!hasBrowser)('headless CDP render & Studio <-> Web E2E', () => {
         offline: true,
       });
       const proj = await backend.createProject('Web Bridge Test');
+      buildScreenFromDslOp(
+        proj,
+        {
+          name: 'MainScreen',
+          feature: 'Main',
+          kind: 'screen',
+          children: [
+            {
+              name: 'Header',
+              anchor: 'top-stretch',
+              size: [0, 160],
+              components: [{ type: 'Image', color: '#1E293B' }],
+              children: [
+                {
+                  name: 'Title',
+                  anchor: 'stretch-full',
+                  components: [{ type: 'TMP_Text', text: 'MAIN LOBBY', fontSize: 48 }],
+                },
+              ],
+            },
+            {
+              widget: 'Button',
+              name: 'PlayBtn',
+              anchor: 'bottom-center',
+              pos: [0, 120],
+              size: [420, 110],
+            },
+          ],
+        },
+        { replace: true }
+      );
 
-      // 1. Export ShopMainScreen -> HTML/CSS + uistudio.meta.json
-      const shop = Object.values(proj.screens).find((s) => s.name === 'ShopMainScreen')!;
+      // 1. Export MainScreen -> HTML/CSS + uistudio.meta.json
+      const shop = Object.values(proj.screens).find((s) => s.name === 'MainScreen')!;
       // Attach custom Unity metadata to verify round-trip preservation on --merge
       const firstChildId = shop.nodes[shop.rootNodeId].childrenIds[0];
       shop.nodes[firstChildId].unityPreservedData = {
@@ -174,7 +238,7 @@ describe.skipIf(!hasBrowser)('headless CDP render & Studio <-> Web E2E', () => {
           project: proj,
           backend,
           htmlPath: customHtmlPath,
-          featureRef: 'Monster Market',
+          featureRef: 'Main',
           name: 'StrictPopup',
           kind: 'popup',
           cssVisuals: 'strict',
@@ -192,7 +256,7 @@ describe.skipIf(!hasBrowser)('headless CDP render & Studio <-> Web E2E', () => {
         project: proj,
         backend,
         htmlPath: customHtmlPath,
-        featureRef: 'Monster Market',
+        featureRef: 'Main',
         name: 'DailyDealsPopup',
         kind: 'popup',
         cssVisuals: 'rasterize',

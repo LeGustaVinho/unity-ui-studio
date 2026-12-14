@@ -10,6 +10,12 @@ contextBridge.exposeInMainWorld('uistudioDesktop', {
   setLocale: (locale) => ipcRenderer.invoke('uistudio:set-locale', locale),
   writeClipboard: (text) =>
     ipcRenderer.invoke('uistudio:write-clipboard', text),
+  revealPath: (targetPath) =>
+    ipcRenderer.invoke('uistudio:reveal-path', targetPath),
+  syncMenuState: (state) =>
+    ipcRenderer.invoke('uistudio:sync-menu-state', state),
+  toggleAlwaysOnTop: () =>
+    ipcRenderer.invoke('uistudio:toggle-always-on-top'),
   getUpdateState: () => ipcRenderer.invoke('uistudio:updater:get-state'),
   checkForUpdates: () => ipcRenderer.invoke('uistudio:updater:check'),
   downloadUpdate: () => ipcRenderer.invoke('uistudio:updater:download'),

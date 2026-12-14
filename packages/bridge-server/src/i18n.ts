@@ -42,6 +42,8 @@ export const bridgeEn = {
   'error.unityAssetMissingOnDisk': 'Unity asset file missing on disk',
   'error.projectAndUnityPathRequired':
     'project and unityProjectPath are required',
+  'error.openPathRequired': 'A valid project folder or .uistudio.json file path is required.',
+  'error.openPathNotFound': 'Path does not exist on disk: "{path}"',
   'project.untitled': 'Untitled UI Project',
 
   // Unity Sync Orchestrator steps
@@ -217,6 +219,9 @@ export const bridgePt: Record<BridgeTranslationKey, string> = {
   'error.unityAssetMissingOnDisk': 'Arquivo de asset da Unity ausente no disco',
   'error.projectAndUnityPathRequired':
     'project e unityProjectPath são obrigatórios',
+  'error.openPathRequired':
+    'É obrigatório informar uma pasta de projeto ou um arquivo .uistudio.json válido.',
+  'error.openPathNotFound': 'O caminho não existe no disco: "{path}"',
   'project.untitled': 'Projeto UI Sem Título',
 
   // Unity Sync Orchestrator steps
@@ -394,6 +399,9 @@ export const bridgeEs: Record<BridgeTranslationKey, string> = {
   'error.unityAssetMissingOnDisk': 'Falta el archivo de asset de Unity en disco',
   'error.projectAndUnityPathRequired':
     'Se requieren project y unityProjectPath',
+  'error.openPathRequired':
+    'Se requiere una carpeta de proyecto o un archivo .uistudio.json válido.',
+  'error.openPathNotFound': 'La ruta no existe en el disco: "{path}"',
   'project.untitled': 'Proyecto UI Sin Título',
 
   // Unity Sync Orchestrator steps

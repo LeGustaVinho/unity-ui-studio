@@ -69,15 +69,19 @@ export async function ensureFontLoaded(font: FontAsset): Promise<void> {
 }
 
 export async function ensureAllFontsLoaded(
-  fonts: Record<string, FontAsset>
+  fonts: Record<string, FontAsset>,
+  onProgress?: (loaded: number, total: number, fontName: string) => void
 ): Promise<void> {
-  const tasks: Promise<void>[] = [];
-  for (const font of Object.values(fonts)) {
-    if (font.url) {
-      tasks.push(ensureFontLoaded(font));
-    }
-  }
-  if (tasks.length > 0) {
-    await Promise.allSettled(tasks);
-  }
+  const entries = Object.values(fonts).filter((font) => Boolean(font.url));
+  if (entries.length === 0) return;
+
+  let loaded = 0;
+  const total = entries.length;
+  const tasks = entries.map((font) =>
+    ensureFontLoaded(font).finally(() => {
+      loaded += 1;
+      onProgress?.(loaded, total, font.name || font.familyName);
+    })
+  );
+  await Promise.allSettled(tasks);
 }

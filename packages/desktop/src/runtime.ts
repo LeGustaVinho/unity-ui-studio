@@ -13,17 +13,18 @@ import {
 import {
   createBridgeServer,
   detectLocalUnityProject,
+  getRecentProjects,
   getStableUnityPackageCacheDir,
   loadWorkspaceConfig,
   resolveLocalPlatformPath,
   saveWorkspaceLocale,
   stageBundledUnityPackage,
   syncInstalledAgentPluginsIfPresent,
+  type RecentProjectEntry,
 } from '@unity-ui-studio/bridge-server';
 import {
-  LOCALE_METADATA,
+  formatAspectRatio,
   normalizeLocale,
-  SUPPORTED_LOCALES,
   type SupportedLocale,
 } from '@unity-ui-studio/schema';
 import { tDesktop } from './i18n.js';
@@ -70,6 +71,21 @@ async function syncStagedUnityPackageIfPresent(
   }
 }
 
+export interface DesktopMenuSyncState {
+  mode?: 'design' | 'flow' | 'play';
+  showAnchors?: boolean;
+  showGrid?: boolean;
+  showComments?: boolean;
+  advancedMode?: boolean;
+  showLeftSidebar?: boolean;
+  showRightInspector?: boolean;
+  leftTab?: 'features' | 'hierarchy' | 'assets' | 'comments';
+  activeDevicePresetId?: string;
+  devicePresets?: Array<{ id: string; name: string; width: number; height: number }>;
+  activeProjectDir?: string | null;
+  recentProjects?: RecentProjectEntry[];
+}
+
 export async function startDesktopRuntime(
   ctx: ShellRuntimeContext
 ): Promise<DesktopRuntimeHandle> {
@@ -78,9 +94,55 @@ export async function startDesktopRuntime(
   let activeUrl = `http://127.0.0.1:${ctx.bridgePort}`;
   let currentLocale: SupportedLocale = 'en';
   let latestUpdateState: UpdateStatusSnapshot = ctx.updater.getSnapshot();
+  let alwaysOnTop = false;
 
   const savedConfig = loadWorkspaceConfig();
   currentLocale = savedConfig.locale ?? normalizeLocale(app.getLocale());
+
+  let menuState: DesktopMenuSyncState = {
+    mode: 'design',
+    showAnchors: true,
+    showGrid: true,
+    showComments: true,
+    advancedMode: false,
+    showLeftSidebar: true,
+    showRightInspector: true,
+    leftTab: 'features',
+    activeDevicePresetId: undefined,
+    devicePresets: [],
+    activeProjectDir: null,
+    recentProjects: savedConfig.recentProjects ?? [],
+  };
+  let lastMenuSignature = '';
+
+  const dispatchRendererCommand = (command: string, payload?: unknown) => {
+    const win = ctx.getMainWindow();
+    if (!win || win.isDestroyed()) return;
+    if (!win.isVisible()) win.show();
+    win.focus();
+    const args =
+      payload === undefined
+        ? JSON.stringify(command)
+        : `${JSON.stringify(command)}, ${JSON.stringify(payload)}`;
+    void win.webContents.executeJavaScript(
+      `window.__uistudioCommands?.run(${args})`
+    );
+  };
+
+  const showAboutDialog = () => {
+    const win = ctx.getMainWindow() ?? BrowserWindow.getFocusedWindow() ?? undefined;
+    const opts: Electron.MessageBoxOptions = {
+      type: 'info',
+      title: tDesktop(currentLocale, 'dialog.aboutTitle'),
+      message: 'Unity UI Studio',
+      detail: tDesktop(currentLocale, 'dialog.aboutDetail', {
+        version: ctx.effectiveVersion,
+        shellVersion: ctx.shellVersion,
+        platform: process.platform,
+      }),
+    };
+    void (win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts));
+  };
 
   const handleManualUpdateCheck = async () => {
     const snap = await ctx.updater.checkForUpdates({
@@ -166,14 +228,78 @@ export async function startDesktopRuntime(
             },
           };
 
+    const recentList =
+      menuState.recentProjects && menuState.recentProjects.length > 0
+        ? menuState.recentProjects
+        : getRecentProjects();
+
+    const recentSubmenu: Electron.MenuItemConstructorOptions[] =
+      recentList.length > 0
+        ? [
+            ...recentList.slice(0, 10).map((entry) => ({
+              label: `${entry.name} — ${entry.dirPath}`,
+              click: () => {
+                dispatchRendererCommand('file.openRecent', {
+                  id: entry.id,
+                  dirPath: entry.dirPath,
+                });
+              },
+            })),
+            { type: 'separator' as const },
+            {
+              label: t('menu.clearRecent'),
+              click: () => {
+                dispatchRendererCommand('file.clearRecent');
+              },
+            },
+          ]
+        : [
+            {
+              label: t('menu.noRecentProjects'),
+              enabled: false,
+            },
+          ];
+
+    const presetSubmenu: Electron.MenuItemConstructorOptions[] = [
+      ...(menuState.devicePresets ?? []).map((preset) => ({
+        label: `${preset.name} [${formatAspectRatio(preset.width, preset.height)}]`,
+        type: 'radio' as const,
+        checked: menuState.activeDevicePresetId === preset.id,
+        click: () => {
+          dispatchRendererCommand('view.selectDevicePreset', { id: preset.id });
+        },
+      })),
+      ...((menuState.devicePresets?.length ?? 0) > 0
+        ? [{ type: 'separator' as const }]
+        : []),
+      {
+        label: t('menu.rotateOrientation'),
+        click: () => dispatchRendererCommand('view.rotateOrientation'),
+      },
+      {
+        label: t('menu.manageScreenSizes'),
+        click: () => dispatchRendererCommand('app.openSettings', { tab: 'screens' }),
+      },
+    ];
+
     const template: Electron.MenuItemConstructorOptions[] = [
       ...(isMac
         ? [
             {
               label: app.name,
               submenu: [
-                { role: 'about' as const, label: t('menu.about') },
+                {
+                  label: t('menu.about'),
+                  click: () => showAboutDialog(),
+                },
                 updateMenuItem,
+                { type: 'separator' as const },
+                {
+                  label: t('menu.settings'),
+                  accelerator: 'Cmd+,',
+                  click: () =>
+                    dispatchRendererCommand('app.openSettings', { tab: 'general' }),
+                },
                 { type: 'separator' as const },
                 { role: 'hide' as const, label: t('menu.hide') },
                 { role: 'hideOthers' as const, label: t('menu.hideOthers') },
@@ -188,9 +314,71 @@ export async function startDesktopRuntime(
         label: t('menu.file'),
         submenu: [
           {
-            label: t('menu.openInBrowser'),
+            label: t('menu.newProject'),
+            accelerator: 'CmdOrCtrl+N',
+            click: () => dispatchRendererCommand('file.newProject'),
+          },
+          {
+            label: t('menu.openProjectFolder'),
+            accelerator: 'CmdOrCtrl+O',
+            click: () => dispatchRendererCommand('file.openProjectFolder'),
+          },
+          {
+            label: t('menu.openProjectFile'),
+            click: () => dispatchRendererCommand('file.openProjectFile'),
+          },
+          {
+            label: t('menu.openRecent'),
+            submenu: recentSubmenu,
+          },
+          { type: 'separator' },
+          {
+            label: t('menu.save'),
+            accelerator: 'CmdOrCtrl+S',
+            click: () => dispatchRendererCommand('file.save'),
+          },
+          {
+            label: t('menu.renameProject'),
+            click: () => dispatchRendererCommand('file.renameProject'),
+          },
+          { type: 'separator' },
+          {
+            label: t('menu.syncUnity'),
+            accelerator: 'CmdOrCtrl+Shift+U',
+            click: () => dispatchRendererCommand('file.openUnitySync'),
+          },
+          {
+            label: t('menu.importUnityPrefab'),
+            click: () => dispatchRendererCommand('file.importUnityPrefab'),
+          },
+          {
+            label: t('menu.exportProject'),
+            accelerator: 'CmdOrCtrl+E',
+            click: () => dispatchRendererCommand('file.openExport'),
+          },
+          { type: 'separator' },
+          {
+            label: t('menu.changeWorkspaceRoot'),
+            click: () => dispatchRendererCommand('file.openWorkspaceRoot'),
+          },
+          {
+            label: t('menu.revealProjectFolder'),
             click: () => {
-              void shell.openExternal(activeUrl);
+              const targetDir = menuState.activeProjectDir;
+              if (targetDir && fs.existsSync(targetDir)) {
+                void shell.openPath(targetDir);
+              } else {
+                const win = ctx.getMainWindow() ?? undefined;
+                const opts: Electron.MessageBoxOptions = {
+                  type: 'info',
+                  title: tDesktop(currentLocale, 'dialog.projectFolderNotFoundTitle'),
+                  message: tDesktop(
+                    currentLocale,
+                    'dialog.projectFolderNotFoundMessage'
+                  ),
+                };
+                void (win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts));
+              }
             },
           },
           {
@@ -211,37 +399,17 @@ export async function startDesktopRuntime(
               }
             },
           },
-          {
-            label: t('menu.openCliDocs'),
-            click: () => {
-              if (fs.existsSync(ctx.cliDocPath)) {
-                void shell.openPath(ctx.cliDocPath);
-              } else {
-                void dialog.showMessageBox({
-                  type: 'info',
-                  title: tDesktop(currentLocale, 'dialog.cliDocNotFoundTitle'),
-                  message: tDesktop(
-                    currentLocale,
-                    'dialog.cliDocNotFoundMessage',
-                    { cliDocPath: ctx.cliDocPath }
-                  ),
-                });
-              }
-            },
-          },
-          {
-            label: t('menu.installAgentPlugins'),
-            click: () => {
-              const win = ctx.getMainWindow();
-              if (!win || win.isDestroyed()) return;
-              if (!win.isVisible()) win.show();
-              win.focus();
-              void win.webContents.executeJavaScript(
-                'window.__uistudioModals?.openAgentPlugins()'
-              );
-            },
-          },
-          ...(isMac ? [] : [{ type: 'separator' as const }, updateMenuItem]),
+          ...(isMac
+            ? []
+            : [
+                { type: 'separator' as const },
+                {
+                  label: t('menu.settings'),
+                  accelerator: 'Ctrl+,',
+                  click: () =>
+                    dispatchRendererCommand('app.openSettings', { tab: 'general' }),
+                },
+              ]),
           { type: 'separator' },
           isMac
             ? { role: 'close', label: t('menu.close') }
@@ -278,14 +446,65 @@ export async function startDesktopRuntime(
           { role: 'copy', label: t('menu.copy') },
           { role: 'paste', label: t('menu.paste') },
           { role: 'selectAll', label: t('menu.selectAll') },
+          { type: 'separator' },
+          {
+            label: t('menu.duplicate'),
+            accelerator: 'CmdOrCtrl+D',
+            click: () => dispatchRendererCommand('edit.duplicate'),
+          },
+          {
+            label: t('menu.deleteSelected'),
+            click: () => dispatchRendererCommand('edit.deleteSelected'),
+          },
+          {
+            label: t('menu.groupAsTemplate'),
+            click: () => dispatchRendererCommand('edit.groupAsTemplate'),
+          },
+          { type: 'separator' },
+          {
+            label: t('menu.newFeature'),
+            click: () => dispatchRendererCommand('edit.newFeature'),
+          },
+          {
+            label: t('menu.newScreen'),
+            click: () => dispatchRendererCommand('edit.newScreen'),
+          },
+          {
+            label: t('menu.newPopup'),
+            click: () => dispatchRendererCommand('edit.newPopup'),
+          },
+          { type: 'separator' },
+          {
+            label: t('menu.findInHierarchy'),
+            accelerator: 'CmdOrCtrl+F',
+            click: () => dispatchRendererCommand('edit.findInHierarchy'),
+          },
         ],
       },
       {
         label: t('menu.view'),
         submenu: [
-          { role: 'reload', label: t('menu.reload') },
-          { role: 'forceReload', label: t('menu.forceReload') },
-          { role: 'toggleDevTools', label: t('menu.toggleDevTools') },
+          {
+            label: t('menu.modeDesign'),
+            type: 'radio',
+            checked: (menuState.mode ?? 'design') === 'design',
+            accelerator: 'CmdOrCtrl+1',
+            click: () => dispatchRendererCommand('view.setMode', { mode: 'design' }),
+          },
+          {
+            label: t('menu.modeFlow'),
+            type: 'radio',
+            checked: menuState.mode === 'flow',
+            accelerator: 'CmdOrCtrl+2',
+            click: () => dispatchRendererCommand('view.setMode', { mode: 'flow' }),
+          },
+          {
+            label: t('menu.modePlay'),
+            type: 'radio',
+            checked: menuState.mode === 'play',
+            accelerator: 'CmdOrCtrl+3',
+            click: () => dispatchRendererCommand('view.setMode', { mode: 'play' }),
+          },
           { type: 'separator' },
           {
             label: t('menu.zoomIn'),
@@ -341,30 +560,170 @@ export async function startDesktopRuntime(
             },
           },
           { type: 'separator' },
-          { role: 'togglefullscreen', label: t('menu.toggleFullscreen') },
+          {
+            label: t('menu.showAnchors'),
+            type: 'checkbox',
+            checked: menuState.showAnchors !== false,
+            click: () => dispatchRendererCommand('view.toggleAnchors'),
+          },
+          {
+            label: t('menu.showGrid'),
+            type: 'checkbox',
+            checked: menuState.showGrid !== false,
+            click: () => dispatchRendererCommand('view.toggleGrid'),
+          },
+          {
+            label: t('menu.showComments'),
+            type: 'checkbox',
+            checked: menuState.showComments !== false,
+            click: () => dispatchRendererCommand('view.toggleComments'),
+          },
+          {
+            label: t('menu.advancedMode'),
+            type: 'checkbox',
+            checked: Boolean(menuState.advancedMode),
+            click: () => dispatchRendererCommand('view.toggleAdvancedMode'),
+          },
           { type: 'separator' },
           {
-            label: t('menu.language'),
-            submenu: SUPPORTED_LOCALES.map((code) => ({
-              label: LOCALE_METADATA[code].nativeName,
-              type: 'radio' as const,
-              checked: locale === code,
-              click: () => applyDesktopLocale(code, true),
-            })),
+            label: t('menu.screenSize'),
+            submenu: presetSubmenu,
           },
+          { type: 'separator' },
+          { role: 'reload', label: t('menu.reload') },
+          { role: 'forceReload', label: t('menu.forceReload') },
+          { role: 'toggleDevTools', label: t('menu.toggleDevTools') },
+          { type: 'separator' },
+          { role: 'togglefullscreen', label: t('menu.toggleFullscreen') },
         ],
       },
       {
         label: t('menu.window'),
         submenu: [
+          {
+            label: t('menu.showLeftSidebar'),
+            type: 'checkbox',
+            checked: menuState.showLeftSidebar !== false,
+            accelerator: 'CmdOrCtrl+B',
+            click: () => dispatchRendererCommand('window.toggleLeftSidebar'),
+          },
+          {
+            label: t('menu.showRightInspector'),
+            type: 'checkbox',
+            checked: menuState.showRightInspector !== false,
+            accelerator: 'CmdOrCtrl+\\',
+            click: () => dispatchRendererCommand('window.toggleRightInspector'),
+          },
+          { type: 'separator' },
+          {
+            label: t('menu.sidebarPanel'),
+            submenu: [
+              {
+                label: t('menu.tabFeatures'),
+                type: 'radio',
+                checked: (menuState.leftTab ?? 'features') === 'features',
+                click: () =>
+                  dispatchRendererCommand('window.setLeftTab', { tab: 'features' }),
+              },
+              {
+                label: t('menu.tabHierarchy'),
+                type: 'radio',
+                checked: menuState.leftTab === 'hierarchy',
+                click: () =>
+                  dispatchRendererCommand('window.setLeftTab', { tab: 'hierarchy' }),
+              },
+              {
+                label: t('menu.tabAssets'),
+                type: 'radio',
+                checked: menuState.leftTab === 'assets',
+                click: () =>
+                  dispatchRendererCommand('window.setLeftTab', { tab: 'assets' }),
+              },
+              {
+                label: t('menu.tabComments'),
+                type: 'radio',
+                checked: menuState.leftTab === 'comments',
+                click: () =>
+                  dispatchRendererCommand('window.setLeftTab', { tab: 'comments' }),
+              },
+            ],
+          },
+          {
+            label: t('menu.resetPanelLayout'),
+            click: () => dispatchRendererCommand('window.resetPanelLayout'),
+          },
+          { type: 'separator' },
           { role: 'minimize', label: t('menu.minimize') },
+          {
+            label: t('menu.maximize'),
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              if (win.isMaximized()) win.unmaximize();
+              else win.maximize();
+            },
+          },
+          {
+            label: t('menu.alwaysOnTop'),
+            type: 'checkbox',
+            checked: alwaysOnTop,
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              alwaysOnTop = !alwaysOnTop;
+              win.setAlwaysOnTop(alwaysOnTop);
+              buildAppMenu(currentLocale);
+            },
+          },
+          { type: 'separator' },
           { role: 'close', label: t('menu.close') },
         ],
       },
       {
         label: t('menu.help'),
         submenu: [
-          updateMenuItem,
+          {
+            label: t('menu.keyboardShortcuts'),
+            accelerator: 'CmdOrCtrl+/',
+            click: () => dispatchRendererCommand('help.openShortcuts'),
+          },
+          {
+            label: t('menu.openCliDocs'),
+            click: () => {
+              if (fs.existsSync(ctx.cliDocPath)) {
+                void shell.openPath(ctx.cliDocPath);
+              } else {
+                void dialog.showMessageBox({
+                  type: 'info',
+                  title: tDesktop(currentLocale, 'dialog.cliDocNotFoundTitle'),
+                  message: tDesktop(
+                    currentLocale,
+                    'dialog.cliDocNotFoundMessage',
+                    { cliDocPath: ctx.cliDocPath }
+                  ),
+                });
+              }
+            },
+          },
+          {
+            label: t('menu.installAgentPlugins'),
+            click: () => {
+              const win = ctx.getMainWindow();
+              if (!win || win.isDestroyed()) return;
+              if (!win.isVisible()) win.show();
+              win.focus();
+              void win.webContents.executeJavaScript(
+                'window.__uistudioModals?.openAgentPlugins()'
+              );
+            },
+          },
+          {
+            label: t('menu.openInBrowser'),
+            click: () => {
+              void shell.openExternal(activeUrl);
+            },
+          },
+          { type: 'separator' },
           {
             label: tDesktop(locale, 'menu.whatsNew', {
               version: ctx.effectiveVersion,
@@ -378,6 +737,12 @@ export async function startDesktopRuntime(
                 'window.__uistudioModals?.openWhatsNew()'
               );
             },
+          },
+          updateMenuItem,
+          { type: 'separator' },
+          {
+            label: t('menu.about'),
+            click: () => showAboutDialog(),
           },
           {
             label: tDesktop(locale, 'menu.versionLabel', {
@@ -501,6 +866,51 @@ export async function startDesktopRuntime(
       return true;
     }
     return false;
+  });
+
+  ipcMain.removeHandler('uistudio:reveal-path');
+  ipcMain.handle('uistudio:reveal-path', async (_event, targetPath: string) => {
+    if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
+    const resolved = resolveLocalPlatformPath(targetPath);
+    if (!resolved.ok || !fs.existsSync(resolved.resolved)) return false;
+    try {
+      const stat = fs.statSync(resolved.resolved);
+      if (stat.isDirectory()) {
+        const errMsg = await shell.openPath(resolved.resolved);
+        return !errMsg;
+      }
+      shell.showItemInFolder(resolved.resolved);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.removeHandler('uistudio:sync-menu-state');
+  ipcMain.handle(
+    'uistudio:sync-menu-state',
+    async (_event, nextState?: DesktopMenuSyncState) => {
+      if (!nextState || typeof nextState !== 'object') return;
+      menuState = {
+        ...menuState,
+        ...nextState,
+      };
+      const sig = JSON.stringify(menuState);
+      if (sig !== lastMenuSignature) {
+        lastMenuSignature = sig;
+        buildAppMenu(currentLocale);
+      }
+    }
+  );
+
+  ipcMain.removeHandler('uistudio:toggle-always-on-top');
+  ipcMain.handle('uistudio:toggle-always-on-top', async () => {
+    const win = ctx.getMainWindow();
+    if (!win || win.isDestroyed()) return alwaysOnTop;
+    alwaysOnTop = !alwaysOnTop;
+    win.setAlwaysOnTop(alwaysOnTop);
+    buildAppMenu(currentLocale);
+    return alwaysOnTop;
   });
 
   buildAppMenu(currentLocale);

@@ -6,11 +6,13 @@ import express from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  createBlankProject,
   createId,
-  createStarterProject,
   detectLocaleFromAcceptLanguage,
+  devicePresetSchema,
   isSupportedLocale,
   normalizeLocale,
+  type DevicePreset,
   type SupportedLocale,
   UIStudioProject,
   unitySyncCatalogSchema,
@@ -35,18 +37,28 @@ import {
   exportDirectToUnityProject,
 } from './bundleExporter.js';
 import {
+  clearRecentProjects,
   getCustomUnityEditorPaths,
   getDefaultWorkspaceConfigPath,
+  getExternalProjectDirs,
+  getRecentProjects,
+  getSavedDevicePresets,
   getSavedWorkspaceUnityLink,
   loadWorkspaceConfig,
+  recordRecentProject,
+  registerExternalProjectDir,
+  removeExternalProjectDir,
+  removeRecentProject,
   resolveInitialProjectsRoot,
   saveCustomUnityEditorPath,
   saveLastSeenAppVersion,
+  saveUserDevicePresets,
   saveWorkspaceConfig,
   saveWorkspaceUnityLink,
 } from './workspaceConfig.js';
 import { compareSemver } from './unityPackageInstaller.js';
 import {
+  isPathWithinRoot,
   resolveLocalPlatformPath,
   sanitizeUserInputPath,
 } from './unityPathUtils.js';
@@ -61,18 +73,30 @@ import {
 } from './agentPluginInstaller.js';
 
 export {
+  clearRecentProjects,
   getDefaultWorkspaceConfigPath,
+  getExternalProjectDirs,
+  getRecentProjects,
+  getSavedDevicePresets,
   getSavedWorkspaceUnityLink,
   loadWorkspaceConfig,
+  recordRecentProject,
+  registerExternalProjectDir,
+  removeExternalProjectDir,
+  removeRecentProject,
   resolveInitialProjectsRoot,
   saveLastSeenAppVersion,
+  saveUserDevicePresets,
   saveWorkspaceConfig,
   saveWorkspaceLocale,
   saveWorkspaceUnityLink,
+  type RecentProjectEntry,
 } from './workspaceConfig.js';
 export { BRIDGE_TRANSLATIONS, tBridge } from './i18n.js';
 export {
   LocalProjectStore,
+  type PathInspectionResult,
+  type ProjectLoadProgress,
   type ProjectSummary,
   type ShardedProjectManifest,
 } from './projectStore.js';
@@ -262,10 +286,32 @@ export function createBridgeServer(options: BridgeServerOptions) {
     }
   };
 
+  const getFallbackCacheRoot = () =>
+    path.join(path.dirname(configFilePath), '_cache');
+
+  const ensureStoreForExternalProjects = (): LocalProjectStore => {
+    if (!activeStore) {
+      const externalDirs = getExternalProjectDirs(configFilePath);
+      activeStore = new LocalProjectStore(activeProjectsRoot, externalDirs);
+      const cacheRoot = activeProjectsRoot ?? getFallbackCacheRoot();
+      activeRasterCache = new PsdRasterCache(
+        path.join(cacheRoot, '_unity-raster-cache')
+      );
+      activeLegacyCatalogCachePath = path.join(
+        cacheRoot,
+        '_unity-catalog-cache.json'
+      );
+      unityCatalog.setRasterCache(activeRasterCache);
+      unityCatalog.setSyncStorageRoot(path.join(cacheRoot, '_unity-sync'));
+    }
+    return activeStore;
+  };
+
   const applyProjectsRoot = async (nextRoot: string | null) => {
     activeProjectsRoot = nextRoot;
     unityCatalog.resetActiveState();
-    if (!nextRoot) {
+    const externalDirs = getExternalProjectDirs(configFilePath);
+    if (!nextRoot && Object.keys(externalDirs).length === 0) {
       activeStore = null;
       activeRasterCache = null;
       activeLegacyCatalogCachePath = null;
@@ -273,11 +319,17 @@ export function createBridgeServer(options: BridgeServerOptions) {
       unityCatalog.setSyncStorageRoot(undefined);
       return;
     }
-    activeStore = new LocalProjectStore(nextRoot);
-    activeRasterCache = new PsdRasterCache(path.join(nextRoot, '_unity-raster-cache'));
-    activeLegacyCatalogCachePath = path.join(nextRoot, '_unity-catalog-cache.json');
+    const cacheRoot = nextRoot ?? getFallbackCacheRoot();
+    activeStore = new LocalProjectStore(nextRoot, externalDirs);
+    activeRasterCache = new PsdRasterCache(
+      path.join(cacheRoot, '_unity-raster-cache')
+    );
+    activeLegacyCatalogCachePath = path.join(
+      cacheRoot,
+      '_unity-catalog-cache.json'
+    );
     unityCatalog.setRasterCache(activeRasterCache);
-    unityCatalog.setSyncStorageRoot(path.join(nextRoot, '_unity-sync'));
+    unityCatalog.setSyncStorageRoot(path.join(cacheRoot, '_unity-sync'));
     await unityCatalog.loadMostRecentCachedCatalog(activeLegacyCatalogCachePath);
     await hydrateAllStoredProjects();
   };
@@ -285,13 +337,21 @@ export function createBridgeServer(options: BridgeServerOptions) {
   let startupHydrationPromise: Promise<void> = Promise.resolve();
 
   const initialRoot = resolveInitialProjectsRoot(options.projectsRoot, configFilePath);
-  if (initialRoot) {
+  const initialExternalDirs =
+    options.projectsRoot === null ? {} : getExternalProjectDirs(configFilePath);
+  if (initialRoot || Object.keys(initialExternalDirs).length > 0) {
     activeProjectsRoot = initialRoot;
-    activeStore = new LocalProjectStore(initialRoot);
-    activeRasterCache = new PsdRasterCache(path.join(initialRoot, '_unity-raster-cache'));
-    activeLegacyCatalogCachePath = path.join(initialRoot, '_unity-catalog-cache.json');
+    const cacheRoot = initialRoot ?? getFallbackCacheRoot();
+    activeStore = new LocalProjectStore(initialRoot, initialExternalDirs);
+    activeRasterCache = new PsdRasterCache(
+      path.join(cacheRoot, '_unity-raster-cache')
+    );
+    activeLegacyCatalogCachePath = path.join(
+      cacheRoot,
+      '_unity-catalog-cache.json'
+    );
     unityCatalog.setRasterCache(activeRasterCache);
-    unityCatalog.setSyncStorageRoot(path.join(initialRoot, '_unity-sync'));
+    unityCatalog.setSyncStorageRoot(path.join(cacheRoot, '_unity-sync'));
     startupHydrationPromise = (async () => {
       await unityCatalog
         .loadMostRecentCachedCatalog(activeLegacyCatalogCachePath!)
@@ -384,11 +444,13 @@ export function createBridgeServer(options: BridgeServerOptions) {
     res.json({
       ok: true,
       service: 'unity-ui-studio-bridge',
-      workspaceConfigured: Boolean(activeProjectsRoot),
+      workspaceConfigured: Boolean(activeProjectsRoot || activeStore),
       projectsRoot: activeProjectsRoot,
       unityEditorConnected: unityCatalog.isUnityEditorConnected(),
       defaultUnityProjectPath: unityDefaults.projectPath,
       defaultUnityScanFolders: unityDefaults.scanFolders,
+      recentProjects: getRecentProjects(configFilePath),
+      savedDevicePresets: getSavedDevicePresets(configFilePath),
       webDistServed,
     });
   });
@@ -398,11 +460,52 @@ export function createBridgeServer(options: BridgeServerOptions) {
     await startupHydrationPromise;
     const unityDefaults = getEffectiveUnityDefaults();
     res.json({
-      configured: Boolean(activeProjectsRoot),
+      configured: Boolean(activeProjectsRoot || activeStore),
       projectsRoot: activeProjectsRoot,
       defaultUnityProjectPath: unityDefaults.projectPath,
       defaultUnityScanFolders: unityDefaults.scanFolders,
+      recentProjects: getRecentProjects(configFilePath),
+      savedDevicePresets: getSavedDevicePresets(configFilePath),
     });
+  });
+
+  app.get('/api/workspace/recent', (_req, res) => {
+    res.json({ recentProjects: getRecentProjects(configFilePath) });
+  });
+
+  app.delete('/api/workspace/recent', async (_req, res) => {
+    await clearRecentProjects(configFilePath);
+    res.json({ ok: true, recentProjects: [] });
+  });
+
+  app.get('/api/workspace/device-presets', (_req, res) => {
+    res.json({ savedDevicePresets: getSavedDevicePresets(configFilePath) });
+  });
+
+  app.put('/api/workspace/device-presets', async (req, res) => {
+    try {
+      const raw = req.body?.presets;
+      if (!Array.isArray(raw)) {
+        res.status(400).json({ error: 'presets array is required' });
+        return;
+      }
+      const valid: DevicePreset[] = [];
+      for (const item of raw) {
+        const parsed = devicePresetSchema.safeParse(item);
+        if (!parsed.success) {
+          res.status(400).json({
+            error: 'Invalid device preset',
+            issues: parsed.error.issues,
+          });
+          return;
+        }
+        valid.push(parsed.data);
+      }
+      const saved = await saveUserDevicePresets(valid, configFilePath);
+      res.json({ ok: true, savedDevicePresets: saved });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
   });
 
   app.put('/api/workspace/unity-link', async (req, res) => {
@@ -549,24 +652,249 @@ export function createBridgeServer(options: BridgeServerOptions) {
     }
   });
 
-  app.post('/api/projects', async (req, res) => {
-    const store = requireStore(req, res);
-    if (!store) return;
+  // Open a Unity UI Studio project from ANY folder or .uistudio.json file on disk
+  app.post('/api/projects/open-path', async (req, res) => {
     const locale = getRequestLocale(req);
     try {
-      const name =
-        typeof req.body?.name === 'string' && req.body.name.trim()
-          ? req.body.name.trim()
-          : tBridge(locale, 'project.untitled');
-      const project = req.body?.project ?? createStarterProject(name);
-      const saved = await store.saveProject(project);
+      const rawPath = req.body?.path;
+      const loadId =
+        typeof req.body?.loadId === 'string' && req.body.loadId.trim()
+          ? req.body.loadId.trim()
+          : null;
+      const createIfEmpty = Boolean(req.body?.createIfEmpty);
+      const projectName =
+        typeof req.body?.projectName === 'string' && req.body.projectName.trim()
+          ? req.body.projectName.trim()
+          : undefined;
+
+      if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        res
+          .status(400)
+          .json({ error: tBridge(locale, 'error.openPathRequired') });
+        return;
+      }
+
+      const pathRes = resolveLocalPlatformPath(rawPath);
+      if (!pathRes.ok) {
+        res.status(400).json({
+          error:
+            pathRes.reason === 'foreign-os'
+              ? tBridge(locale, 'error.foreignOsUnityPath', {
+                  projectPath: pathRes.original,
+                  sourceOs:
+                    pathRes.sourceOs === 'windows' ? 'Windows' : 'macOS/Linux',
+                  currentOs:
+                    process.platform === 'win32'
+                      ? 'Windows'
+                      : process.platform === 'darwin'
+                        ? 'macOS'
+                        : 'Linux',
+                })
+              : tBridge(locale, 'error.workspaceAbsoluteExample'),
+        });
+        return;
+      }
+      const resolved = pathRes.resolved;
+
+      try {
+        await fs.stat(resolved);
+      } catch {
+        res.status(404).json({
+          error: tBridge(locale, 'error.openPathNotFound', { path: resolved }),
+        });
+        return;
+      }
+
+      const store = ensureStoreForExternalProjects();
+      const emitProgress = (progress: {
+        stage: string;
+        completed: number;
+        total: number;
+        percent: number;
+        currentItem?: string;
+        screenCount?: number;
+        templateCount?: number;
+      }) => {
+        if (!loadId) return;
+        broadcast('project:load-progress', {
+          loadId,
+          ...progress,
+        });
+      };
+
+      const inspection = await store.inspectPath(resolved);
+
+      if (inspection.kind === 'single-project') {
+        const isOutsideRoot =
+          !activeProjectsRoot ||
+          !isPathWithinRoot(inspection.dirPath, path.resolve(activeProjectsRoot));
+        if (isOutsideRoot) {
+          store.registerExternalProject(inspection.summary.id, inspection.dirPath);
+          await registerExternalProjectDir(
+            inspection.summary.id,
+            inspection.dirPath,
+            configFilePath
+          );
+        }
+        const loaded = await store.loadProject(inspection.summary.id, emitProgress);
+        if (!loaded) {
+          res
+            .status(404)
+            .json({ error: tBridge(locale, 'error.projectNotFound') });
+          return;
+        }
+        const recentProjects = await recordRecentProject(
+          {
+            id: loaded.id,
+            name: loaded.name,
+            dirPath: inspection.dirPath,
+          },
+          configFilePath
+        );
+        const projects = await store.listProjects();
+        res.json({
+          kind: 'opened',
+          project: hydrateProjectAssets(loaded),
+          projectDir: inspection.dirPath,
+          projects,
+          recentProjects,
+        });
+        return;
+      }
+
+      if (inspection.kind === 'manifest-file') {
+        const targetDir = inspection.dirPath;
+        const proj = inspection.project;
+        store.registerExternalProject(proj.id, targetDir);
+        await registerExternalProjectDir(proj.id, targetDir, configFilePath);
+        const saved = await store.saveProjectAtDir(proj, targetDir);
+        const recentProjects = await recordRecentProject(
+          { id: saved.id, name: saved.name, dirPath: targetDir },
+          configFilePath
+        );
+        const projects = await store.listProjects();
+        res.json({
+          kind: 'opened',
+          project: hydrateProjectAssets(saved),
+          projectDir: targetDir,
+          projects,
+          recentProjects,
+        });
+        return;
+      }
+
+      if (inspection.kind === 'multi-project') {
+        res.json({
+          kind: 'multi-project',
+          dirPath: inspection.dirPath,
+          projects: inspection.projects,
+        });
+        return;
+      }
+
+      // empty-folder
+      if (!createIfEmpty) {
+        res.json({
+          kind: 'empty-folder',
+          dirPath: inspection.dirPath,
+        });
+        return;
+      }
+
+      const folderFallbackName =
+        projectName ||
+        path.basename(inspection.dirPath) ||
+        tBridge(locale, 'project.untitled');
+      const fresh = createBlankProject(folderFallbackName);
+      const saved = await store.saveProjectAtDir(fresh, inspection.dirPath);
+      const isOutsideRoot =
+        !activeProjectsRoot ||
+        !isPathWithinRoot(inspection.dirPath, path.resolve(activeProjectsRoot));
+      if (isOutsideRoot) {
+        await registerExternalProjectDir(saved.id, inspection.dirPath, configFilePath);
+      }
+      const recentProjects = await recordRecentProject(
+        { id: saved.id, name: saved.name, dirPath: inspection.dirPath },
+        configFilePath
+      );
+      const projects = await store.listProjects();
       broadcast('project:created', {
         projectId: saved.id,
         name: saved.name,
         updatedAt: saved.updatedAt,
         originClientId: getOriginClientId(req),
       });
-      res.status(201).json({ project: hydrateProjectAssets(saved) });
+      res.status(201).json({
+        kind: 'opened',
+        project: hydrateProjectAssets(saved),
+        projectDir: inspection.dirPath,
+        projects,
+        recentProjects,
+      });
+    } catch (err) {
+      res.status(400).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/projects', async (req, res) => {
+    const locale = getRequestLocale(req);
+    const rawTargetDir =
+      typeof req.body?.targetDir === 'string' && req.body.targetDir.trim()
+        ? req.body.targetDir.trim()
+        : null;
+
+    const store = rawTargetDir
+      ? ensureStoreForExternalProjects()
+      : requireStore(req, res);
+    if (!store) return;
+
+    try {
+      const name =
+        typeof req.body?.name === 'string' && req.body.name.trim()
+          ? req.body.name.trim()
+          : tBridge(locale, 'project.untitled');
+      const project = req.body?.project ?? createBlankProject(name);
+
+      let saved: UIStudioProject;
+      let projectDir: string;
+
+      if (rawTargetDir) {
+        const pathRes = resolveLocalPlatformPath(rawTargetDir);
+        if (!pathRes.ok) {
+          res.status(400).json({
+            error: tBridge(locale, 'error.workspaceAbsoluteExample'),
+          });
+          return;
+        }
+        projectDir = pathRes.resolved;
+        saved = await store.saveProjectAtDir(project, projectDir);
+        const isOutsideRoot =
+          !activeProjectsRoot ||
+          !isPathWithinRoot(projectDir, path.resolve(activeProjectsRoot));
+        if (isOutsideRoot) {
+          await registerExternalProjectDir(saved.id, projectDir, configFilePath);
+        }
+      } else {
+        saved = await store.saveProject(project);
+        projectDir = store.getProjectDir(saved.id);
+      }
+
+      const recentProjects = await recordRecentProject(
+        { id: saved.id, name: saved.name, dirPath: projectDir },
+        configFilePath
+      );
+
+      broadcast('project:created', {
+        projectId: saved.id,
+        name: saved.name,
+        updatedAt: saved.updatedAt,
+        originClientId: getOriginClientId(req),
+      });
+      res.status(201).json({
+        project: hydrateProjectAssets(saved),
+        projectDir,
+        recentProjects,
+      });
     } catch (err) {
       res.status(400).json({ error: String(err) });
     }
@@ -575,14 +903,37 @@ export function createBridgeServer(options: BridgeServerOptions) {
   app.get('/api/projects/:id', async (req, res) => {
     const store = requireStore(req, res);
     if (!store) return;
-    const project = await store.loadProject(req.params.id);
+    const loadId =
+      typeof req.query?.loadId === 'string' && req.query.loadId.trim()
+        ? req.query.loadId.trim()
+        : null;
+    const project = await store.loadProject(req.params.id, (progress) => {
+      if (!loadId) return;
+      broadcast('project:load-progress', {
+        loadId,
+        projectId: req.params.id,
+        ...progress,
+      });
+    });
     if (!project) {
       res
         .status(404)
         .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
       return;
     }
-    res.json({ project: hydrateProjectAssets(project) });
+    const projectDir = store.getProjectDirIfKnown(project.id) ?? undefined;
+    let recentProjects = getRecentProjects(configFilePath);
+    if (projectDir) {
+      recentProjects = await recordRecentProject(
+        { id: project.id, name: project.name, dirPath: projectDir },
+        configFilePath
+      );
+    }
+    res.json({
+      project: hydrateProjectAssets(project),
+      projectDir,
+      recentProjects,
+    });
   });
 
   app.get('/api/projects/:id/screens/:screenId', async (req, res) => {
@@ -630,6 +981,13 @@ export function createBridgeServer(options: BridgeServerOptions) {
         ...project,
         id: req.params.id,
       });
+      const projectDir = store.getProjectDirIfKnown(saved.id);
+      if (projectDir) {
+        await recordRecentProject(
+          { id: saved.id, name: saved.name, dirPath: projectDir },
+          configFilePath
+        ).catch(() => undefined);
+      }
       broadcast('project:saved', {
         projectId: saved.id,
         updatedAt: saved.updatedAt,
@@ -706,7 +1064,11 @@ export function createBridgeServer(options: BridgeServerOptions) {
   app.delete('/api/projects/:id', async (req, res) => {
     const store = requireStore(req, res);
     if (!store) return;
-    await store.deleteProject(req.params.id);
+    const unlinkOnly =
+      req.query?.unlinkOnly === '1' || req.query?.unlinkOnly === 'true';
+    await store.deleteProject(req.params.id, unlinkOnly);
+    await removeExternalProjectDir(req.params.id, configFilePath);
+    await removeRecentProject(req.params.id, configFilePath);
     broadcast('project:deleted', {
       projectId: req.params.id,
       originClientId: getOriginClientId(req),

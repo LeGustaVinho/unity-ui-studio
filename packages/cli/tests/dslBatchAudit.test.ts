@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createStarterProject, validateProject } from '@unity-ui-studio/schema';
+import { createBlankProject, validateProject } from '@unity-ui-studio/schema';
 import {
   auditProjectOp,
   buildScreenFromDslOp,
@@ -10,16 +10,16 @@ import {
 
 describe('declarative DSL, transactional batch, and multi-device audit', () => {
   it('builds a complete popup from declarative DSL with hex colors, widgets, @refs, and transitions', () => {
-    const proj = createStarterProject('DSL Test');
+    const proj = createBlankProject('DSL Test');
 
     const res = buildScreenFromDslOp(proj, {
       name: 'RewardPopup',
-      feature: 'Monster Market',
+      feature: 'Main',
       kind: 'popup',
       popupOptions: {
         backdropColor: '#000000B3',
         closeOnBackdropClick: true,
-        previewBackdropScreen: 'ShopMainScreen',
+        previewBackdropScreen: 'MainScreen',
       },
       children: [
         {
@@ -76,11 +76,11 @@ describe('declarative DSL, transactional batch, and multi-device audit', () => {
   });
 
   it('executes batch operations atomically and rolls back on failure', () => {
-    const proj = createStarterProject('Batch Test');
+    const proj = createBlankProject('Batch Test');
     const beforeCount = Object.keys(proj.screens).length;
 
     const okRes = executeBatchOps(proj, [
-      { op: 'screen.create', feature: 'Monster Market', name: 'BatchScreen', kind: 'screen' },
+      { op: 'screen.create', feature: 'Main', name: 'BatchScreen', kind: 'screen' },
       { op: 'node.add', screen: 'BatchScreen', widget: 'Button', name: 'GoBtn', size: [300, 80] },
       { op: 'flow.connect', screen: 'BatchScreen', button: 'GoBtn', action: 'goBack' },
     ]);
@@ -90,7 +90,7 @@ describe('declarative DSL, transactional batch, and multi-device audit', () => {
     // Failing step must NOT mutate source project
     expect(() =>
       executeBatchOps(proj, [
-        { op: 'screen.create', feature: 'Monster Market', name: 'TempScreen' },
+        { op: 'screen.create', feature: 'Main', name: 'TempScreen' },
         { op: 'node.delete', screen: 'TempScreen', node: 'NonExistentNode' },
       ])
     ).toThrow(/rolled back/i);
@@ -98,10 +98,10 @@ describe('declarative DSL, transactional batch, and multi-device audit', () => {
   });
 
   it('audits broken refs, out-of-bounds nodes, and overlapping sibling buttons across multiple devices', () => {
-    const proj = createStarterProject('Audit Test');
+    const proj = createBlankProject('Audit Test');
     buildScreenFromDslOp(proj, {
       name: 'BuggyScreen',
-      feature: 'Monster Market',
+      feature: 'Main',
       kind: 'screen',
       children: [
         {

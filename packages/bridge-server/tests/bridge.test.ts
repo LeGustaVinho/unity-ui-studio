@@ -3,7 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { createStarterProject } from '@unity-ui-studio/schema';
+import {
+  createBlankProject,
+  createScreenDocument,
+} from '@unity-ui-studio/schema';
 import {
   parseMultiSpriteSheetMeta,
   parseSimpleUnityPrefabYaml,
@@ -200,7 +203,7 @@ MonoBehaviour:
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-test-'));
     try {
       const store = new LocalProjectStore(tmpDir);
-      const project = createStarterProject('Export Test');
+      const project = createBlankProject('Export Test');
       await store.saveProject(project);
       const loaded = await store.loadProject(project.id);
       expect(loaded?.name).toBe('Export Test');
@@ -240,7 +243,7 @@ MonoBehaviour:
         source: 'unity-sync' as const,
       };
 
-      const project = createStarterProject('Hydrate Test');
+      const project = createBlankProject('Hydrate Test');
       project.unityLink = {
         projectPath: tmpUnity,
         scanFolders: ['Assets/UI'],
@@ -523,7 +526,8 @@ ScriptedImporter:
       expect(setJson.ok).toBe(true);
       expect(setJson.configured).toBe(true);
       expect(setJson.projectsRoot).toBe(path.resolve(declaredRoot));
-      expect(setJson.projects.length).toBeGreaterThanOrEqual(1);
+      // Empty workspace folder must remain clean (no Monster Market auto-creation)
+      expect(setJson.projects).toEqual([]);
       expect(fs.existsSync(configPath)).toBe(true);
 
       const healthAfter = (await (
@@ -553,7 +557,7 @@ ScriptedImporter:
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-sharded-'));
     try {
       const store = new LocalProjectStore(tmpRoot);
-      const project = createStarterProject('Sharded UI');
+      const project = createBlankProject('Sharded UI');
       await store.saveProject(project);
 
       const projDir = store.getProjectDir(project.id);
@@ -626,7 +630,7 @@ ScriptedImporter:
       }
 
       // Legacy monolithic project.uistudio.json loads cleanly & migrates to sharded on save
-      const legacy = createStarterProject('Legacy Monolithic');
+      const legacy = createBlankProject('Legacy Monolithic');
       const legacyDir = store.getProjectDir(legacy.id);
       fs.mkdirSync(legacyDir, { recursive: true });
       fs.writeFileSync(
@@ -651,22 +655,28 @@ ScriptedImporter:
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-link-exp-'));
     try {
       const store = new LocalProjectStore(tmpRoot);
-      const project = createStarterProject('Linked Export Warnings');
-      project.screens['screen_shop_main'].unityPrefabLink = {
+      const project = createBlankProject('Linked Export Warnings');
+      const featId = project.featureOrder[0];
+      const mainScreenId = project.features[featId].screenIds[0];
+      const popup = createScreenDocument(featId, 'ConfirmPopup', 'popup');
+      project.screens[popup.id] = popup;
+      project.features[featId].screenIds.push(popup.id);
+
+      project.screens[mainScreenId].unityPrefabLink = {
         mode: 'direct',
         unityPrefabGuid: 'deadbeef000011112222333344445555',
         unityAssetPath: 'Assets/UI/Screens/ShopMain.prefab',
         sourcePrefabName: 'ShopMain',
         importedAt: new Date().toISOString(),
         originalNodeMap: {
-          [project.screens['screen_shop_main'].rootNodeId]: {
+          [project.screens[mainScreenId].rootNodeId]: {
             hierarchyPath: '',
             siblingIndices: [],
             originalName: 'ShopMain',
           },
         },
       };
-      project.screens['popup_confirm_purchase'].unityPrefabLink = {
+      project.screens[popup.id].unityPrefabLink = {
         mode: 'variant',
         unityPrefabGuid: 'cafebabe000011112222333344445555',
         unityAssetPath: 'Assets/UI/Popups/ConfirmPopup.prefab',
@@ -679,14 +689,14 @@ ScriptedImporter:
       const parsedManifest = JSON.parse(bundle.manifestJson);
 
       expect(
-        parsedManifest.screens['screen_shop_main'].unityPrefabLink.unityPrefabGuid
+        parsedManifest.screens[mainScreenId].unityPrefabLink.unityPrefabGuid
       ).toBe('deadbeef000011112222333344445555');
-      expect(
-        parsedManifest.screens['screen_shop_main'].unityPrefabLink.mode
-      ).toBe('direct');
-      expect(
-        parsedManifest.screens['popup_confirm_purchase'].unityPrefabLink.mode
-      ).toBe('variant');
+      expect(parsedManifest.screens[mainScreenId].unityPrefabLink.mode).toBe(
+        'direct'
+      );
+      expect(parsedManifest.screens[popup.id].unityPrefabLink.mode).toBe(
+        'variant'
+      );
 
       expect(
         bundle.warnings.some(
@@ -711,12 +721,13 @@ ScriptedImporter:
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-comments-'));
     try {
       const store = new LocalProjectStore(tmpRoot);
-      const project = createStarterProject('Comments Persist Test');
+      const project = createBlankProject('Comments Persist Test');
+      const mainScreenId = Object.keys(project.screens)[0];
       await store.saveProject(project);
 
       const now = new Date().toISOString();
       const targetScreen = {
-        ...project.screens['screen_shop_main'],
+        ...project.screens[mainScreenId],
         comments: [
           {
             id: 'cmt_persist_1',
@@ -747,20 +758,137 @@ ScriptedImporter:
 
       const reloaded = await store.loadProject(project.id);
       expect(reloaded).not.toBeNull();
-      expect(reloaded!.screens['screen_shop_main'].comments).toHaveLength(1);
-      expect(reloaded!.screens['screen_shop_main'].comments![0].body).toBe(
+      expect(reloaded!.screens[mainScreenId].comments).toHaveLength(1);
+      expect(reloaded!.screens[mainScreenId].comments![0].body).toBe(
         'Increase contrast on subtitle'
       );
-      expect(reloaded!.screens['screen_shop_main'].comments![0].replies).toHaveLength(1);
+      expect(reloaded!.screens[mainScreenId].comments![0].replies).toHaveLength(1);
 
       // Unity export bundle must omit comments cleanly
       const bundle = await buildUnityExportBundle(reloaded!, store);
       const parsedManifest = JSON.parse(bundle.manifestJson);
-      expect(parsedManifest.screens['screen_shop_main'].comments).toBeUndefined();
+      expect(parsedManifest.screens[mainScreenId].comments).toBeUndefined();
       // Original reloaded object remains untouched
-      expect(reloaded!.screens['screen_shop_main'].comments).toHaveLength(1);
+      expect(reloaded!.screens[mainScreenId].comments).toHaveLength(1);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('opens, edits, and saves projects located in any arbitrary folder on disk and tracks recent projects + saved device presets', async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-anyfolder-'));
+    const workspaceRoot = path.join(tmpBase, 'DefaultWorkspace');
+    const externalFolder = path.join(tmpBase, 'ArbitraryExternalLocation', 'CustomUIProject');
+    const emptyFolder = path.join(tmpBase, 'EmptyTargetFolder');
+    const configPath = path.join(tmpBase, 'workspace.json');
+    fs.mkdirSync(workspaceRoot, { recursive: true });
+    fs.mkdirSync(externalFolder, { recursive: true });
+    fs.mkdirSync(emptyFolder, { recursive: true });
+
+    // Seed an existing Unity UI Studio project directly inside externalFolder (outside workspaceRoot)
+    const extStore = new LocalProjectStore(null);
+    const externalProject = createBlankProject('Standalone External UI');
+    await extStore.saveProjectAtDir(externalProject, externalFolder);
+
+    const { server } = createBridgeServer({
+      port: 0,
+      projectsRoot: workspaceRoot,
+      configFilePath: configPath,
+    });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    try {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+      // 1. Open arbitrary external project folder
+      const openRes = await fetch(`http://127.0.0.1:${port}/api/projects/open-path`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: externalFolder }),
+      });
+      expect(openRes.status).toBe(200);
+      const openJson = (await openRes.json()) as {
+        kind: string;
+        project: { id: string; name: string };
+        projectDir: string;
+        recentProjects: Array<{ id: string; dirPath: string }>;
+      };
+      expect(openJson.kind).toBe('opened');
+      expect(openJson.project.id).toBe(externalProject.id);
+      expect(openJson.project.name).toBe('Standalone External UI');
+      expect(openJson.projectDir).toBe(path.resolve(externalFolder));
+      expect(openJson.recentProjects[0]?.id).toBe(externalProject.id);
+
+      // 2. Saving changes writes directly in-place inside externalFolder
+      const renamed = { ...externalProject, name: 'External UI Updated' };
+      const saveRes = await fetch(
+        `http://127.0.0.1:${port}/api/projects/${encodeURIComponent(externalProject.id)}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project: renamed }),
+        }
+      );
+      expect(saveRes.status).toBe(200);
+      const diskManifest = JSON.parse(
+        fs.readFileSync(path.join(externalFolder, 'project.uistudio.json'), 'utf8')
+      ) as { name: string };
+      expect(diskManifest.name).toBe('External UI Updated');
+
+      // 3. Opening an empty folder reports empty-folder, and createIfEmpty creates a clean blank project there
+      const emptyRes = await fetch(`http://127.0.0.1:${port}/api/projects/open-path`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: emptyFolder }),
+      });
+      expect(emptyRes.status).toBe(200);
+      const emptyJson = (await emptyRes.json()) as { kind: string };
+      expect(emptyJson.kind).toBe('empty-folder');
+
+      const createEmptyRes = await fetch(
+        `http://127.0.0.1:${port}/api/projects/open-path`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path: emptyFolder,
+            createIfEmpty: true,
+            projectName: 'InPlaceNewProject',
+          }),
+        }
+      );
+      expect(createEmptyRes.status).toBe(201);
+      expect(fs.existsSync(path.join(emptyFolder, 'project.uistudio.json'))).toBe(true);
+
+      // 4. Persisting global custom device presets works via /api/workspace/device-presets
+      const putPresets = await fetch(
+        `http://127.0.0.1:${port}/api/workspace/device-presets`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            presets: [
+              {
+                id: 'custom-ultrawide',
+                name: 'Ultrawide 21:9',
+                width: 2560,
+                height: 1080,
+                dpi: 96,
+                category: 'desktop',
+              },
+            ],
+          }),
+        }
+      );
+      expect(putPresets.status).toBe(200);
+      const getPresets = (await (
+        await fetch(`http://127.0.0.1:${port}/api/workspace/device-presets`)
+      ).json()) as { savedDevicePresets: Array<{ id: string; width: number }> };
+      expect(getPresets.savedDevicePresets).toHaveLength(1);
+      expect(getPresets.savedDevicePresets[0].width).toBe(2560);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpBase, { recursive: true, force: true });
     }
   });
 });

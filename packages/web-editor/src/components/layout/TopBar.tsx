@@ -1,15 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Anchor,
   Box,
+  Check,
   CheckSquare,
+  ChevronDown,
   ChevronDownSquare,
+  Clock,
   Columns3,
   Crop,
   Download,
+  ExternalLink,
+  FileJson,
   FolderOpen,
+  FolderPlus,
   GitBranch,
-  Globe,
   Grid,
   Hand,
   Image as ImageIcon,
@@ -19,36 +24,44 @@ import {
   ListChecks,
   MessageSquare,
   MessageSquarePlus,
+  Monitor,
   MousePointer2,
+  Pencil,
   Play,
   Plus,
   Redo2,
   RefreshCw,
+  RotateCw,
   Rows3,
   ScrollText,
+  Settings,
+  Sliders,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
   Square,
   SquareStack,
+  Tablet,
   TextCursorInput,
   Trash2,
   Type,
   Undo2,
+  Unlink,
   Wrench,
 } from 'lucide-react';
+import { DevicePreset, formatAspectRatio } from '@unity-ui-studio/schema';
 import { CanvasTool, useStudioStore, WorkspaceMode } from '../../store/useStudioStore';
-import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
+import { openConfirmDialog } from '../../store/useDialogStore';
 import { CanvasSettingsFields } from '../inspector/CanvasSettingsFields';
 import { UpdateStatusBadge } from './UpdateStatusBadge';
 import { countOpenComments } from '../../utils/comments';
 import {
-  LOCALE_METADATA,
-  SUPPORTED_LOCALES,
-  type SupportedLocale,
-  type TranslationKey,
-  useI18n,
-} from '../../i18n';
+  runNewProjectFlow,
+  runOpenProjectFileFlow,
+  runOpenProjectFolderFlow,
+  runRenameProjectFlow,
+} from '../../utils/projectOpenFlow';
+import { type TranslationKey, useI18n } from '../../i18n';
 
 const CREATION_TOOLS: {
   id: CanvasTool;
@@ -104,8 +117,21 @@ const LOCALIZED_DEVICE_PRESET_KEYS: Record<string, TranslationKey> = {
   'hd-landscape': 'topBar.devicePreset.hd-landscape',
 };
 
+function DeviceCategoryIcon({
+  category,
+  className = 'w-3.5 h-3.5',
+}: {
+  category: DevicePreset['category'];
+  className?: string;
+}) {
+  if (category === 'mobile') return <Smartphone className={className} />;
+  if (category === 'tablet') return <Tablet className={className} />;
+  if (category === 'desktop') return <Monitor className={className} />;
+  return <Sliders className={className} />;
+}
+
 export const TopBar: React.FC = () => {
-  const { locale, setLocale, t } = useI18n();
+  const { t } = useI18n();
   const project = useStudioStore((s) => s.project);
   const mode = useStudioStore((s) => s.mode);
   const advancedMode = useStudioStore((s) => s.advancedMode);
@@ -121,6 +147,8 @@ export const TopBar: React.FC = () => {
   const saveStatus = useStudioStore((s) => s.saveStatus);
   const bridgeOnline = useStudioStore((s) => s.bridgeOnline);
   const workspaceRootPath = useStudioStore((s) => s.workspaceRootPath);
+  const activeProjectDir = useStudioStore((s) => s.activeProjectDir);
+  const recentProjects = useStudioStore((s) => s.recentProjects);
   const unityEditorConnected = useStudioStore((s) => s.unityEditorConnected);
   const activeUnitySyncJob = useStudioStore((s) => s.activeUnitySyncJob);
   const projectList = useStudioStore((s) => s.projectList);
@@ -134,46 +162,95 @@ export const TopBar: React.FC = () => {
   const undo = useStudioStore((s) => s.undo);
   const redo = useStudioStore((s) => s.redo);
   const setActiveDevicePreset = useStudioStore((s) => s.setActiveDevicePreset);
+  const flipActiveDeviceOrientation = useStudioStore(
+    (s) => s.flipActiveDeviceOrientation
+  );
   const updateCanvasConfig = useStudioStore((s) => s.updateCanvasConfig);
   const setUnitySyncModalOpen = useStudioStore((s) => s.setUnitySyncModalOpen);
   const setAgentPluginModalOpen = useStudioStore((s) => s.setAgentPluginModalOpen);
   const setExportModalOpen = useStudioStore((s) => s.setExportModalOpen);
   const setWorkspaceModalOpen = useStudioStore((s) => s.setWorkspaceModalOpen);
-  const createNewProject = useStudioStore((s) => s.createNewProject);
+  const openSettingsModal = useStudioStore((s) => s.openSettingsModal);
   const openProjectById = useStudioStore((s) => s.openProjectById);
+  const openProjectFromPath = useStudioStore((s) => s.openProjectFromPath);
+  const clearRecentProjects = useStudioStore((s) => s.clearRecentProjects);
   const deleteProjectById = useStudioStore((s) => s.deleteProjectById);
 
   const [projectsMenuOpen, setProjectsMenuOpen] = useState(false);
+  const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
   const [scalerMenuOpen, setScalerMenuOpen] = useState(false);
+
+  const projectsMenuRef = useRef<HTMLDivElement>(null);
+  const deviceMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!projectsMenuOpen && !deviceMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        projectsMenuOpen &&
+        projectsMenuRef.current &&
+        !projectsMenuRef.current.contains(target)
+      ) {
+        setProjectsMenuOpen(false);
+      }
+      if (
+        deviceMenuOpen &&
+        deviceMenuRef.current &&
+        !deviceMenuRef.current.contains(target)
+      ) {
+        setDeviceMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [projectsMenuOpen, deviceMenuOpen]);
 
   const activeScreen = activeScreenId ? project.screens[activeScreenId] : null;
   const activeViewOpenComments = editingPrefabId
     ? 0
     : countOpenComments(activeScreen, activeAlternativeId);
 
-  const handleNewProject = async () => {
-    setProjectsMenuOpen(false);
-    const name = await openPromptDialog({
-      title: t('dialog.newProjectTitle'),
-      message: t('topBar.newProjectPrompt'),
-      defaultValue: t('topBar.newProjectDefault'),
-      confirmLabel: t('common.create'),
-    });
-    if (name) await createNewProject(name);
-  };
+  const activePreset =
+    project.devicePresets.find((d) => d.id === project.activeDevicePresetId) ??
+    project.devicePresets[0];
+  const activePresetLabel = activePreset
+    ? LOCALIZED_DEVICE_PRESET_KEYS[activePreset.id]
+      ? t(LOCALIZED_DEVICE_PRESET_KEYS[activePreset.id])
+      : activePreset.name
+    : '';
+  const activeRatioLabel = activePreset
+    ? formatAspectRatio(activePreset.width, activePreset.height)
+    : '';
+
+  const groupedPresets: Array<{
+    category: DevicePreset['category'];
+    label: string;
+    items: DevicePreset[];
+  }> = (['mobile', 'tablet', 'desktop', 'custom'] as const)
+    .map((cat) => ({
+      category: cat,
+      label: t(`screens.category.${cat}` as TranslationKey),
+      items: project.devicePresets.filter((p) => p.category === cat),
+    }))
+    .filter((g) => g.items.length > 0);
 
   return (
     <header className="h-12 bg-[#1c1d23] border-b border-zinc-800 px-2 flex items-center justify-between gap-1.5 shrink-0 z-30">
       {/* Left: Brand & Project Picker */}
-      <div className="flex items-center gap-1.5 relative shrink-0">
+      <div ref={projectsMenuRef} className="flex items-center gap-1.5 relative shrink-0">
         <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center font-bold text-xs text-white shadow shrink-0">
           UI
         </div>
         <button
-          onClick={() => setProjectsMenuOpen((v) => !v)}
+          data-testid="projects-menu-btn"
+          onClick={() => {
+            setProjectsMenuOpen((v) => !v);
+            setDeviceMenuOpen(false);
+          }}
           className="flex items-center gap-1 px-1.5 py-1 rounded hover:bg-zinc-800 text-xs font-medium text-zinc-100 cursor-pointer"
         >
-          <span className="max-w-[120px] truncate">{project.name}</span>
+          <span className="max-w-[130px] truncate">{project.name}</span>
           <FolderOpen className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
         </button>
 
@@ -194,74 +271,228 @@ export const TopBar: React.FC = () => {
         </span>
 
         {projectsMenuOpen && (
-          <div className="absolute left-0 top-10 w-72 bg-[#22242c] border border-zinc-700 rounded-lg shadow-2xl p-2 z-50">
-            <div className="flex items-center justify-between px-2 py-1 mb-1">
-              <span className="text-[11px] font-semibold text-zinc-400 uppercase">
-                {t('topBar.projects')}
-              </span>
+          <div className="absolute left-0 top-10 w-80 bg-[#22242c] border border-zinc-700 rounded-lg shadow-2xl p-2 z-50 space-y-1.5 max-h-[82vh] overflow-y-auto">
+            {/* Quick File Actions */}
+            <div className="space-y-1 pb-2 border-b border-zinc-700/80">
               <button
                 type="button"
-                data-testid="new-project-btn"
-                onClick={() => void handleNewProject()}
-                className="flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
+                data-testid="open-project-folder-btn"
+                onClick={() => {
+                  setProjectsMenuOpen(false);
+                  void runOpenProjectFolderFlow();
+                }}
+                className="w-full text-left px-2 py-1.5 rounded text-xs font-medium text-blue-300 hover:bg-blue-600/20 flex items-center gap-2 cursor-pointer"
               >
-                <Plus className="w-3 h-3" /> {t('topBar.new')}
+                <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('topBar.openProjectFolder')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="open-project-file-btn"
+                onClick={() => {
+                  setProjectsMenuOpen(false);
+                  void runOpenProjectFileFlow();
+                }}
+                className="w-full text-left px-2 py-1.5 rounded text-xs text-zinc-200 hover:bg-zinc-700/70 flex items-center gap-2 cursor-pointer"
+              >
+                <FileJson className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                <span>{t('topBar.openProjectFile')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="new-project-in-folder-btn"
+                onClick={() => {
+                  setProjectsMenuOpen(false);
+                  void runNewProjectFlow({ chooseFolder: true });
+                }}
+                className="w-full text-left px-2 py-1.5 rounded text-xs text-zinc-200 hover:bg-zinc-700/70 flex items-center gap-2 cursor-pointer"
+              >
+                <FolderPlus className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                <span>{t('topBar.newProjectInFolder')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="rename-current-project-btn"
+                onClick={() => {
+                  setProjectsMenuOpen(false);
+                  void runRenameProjectFlow();
+                }}
+                className="w-full text-left px-2 py-1.5 rounded text-xs text-zinc-200 hover:bg-zinc-700/70 flex items-center gap-2 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                <span>{t('topBar.renameProject')}</span>
               </button>
             </div>
-            {projectList.length === 0 ? (
-              <div className="px-2 py-2 text-xs text-zinc-400">
-                {t('topBar.currentProject', { name: project.name })}
-              </div>
-            ) : (
-              projectList.map((p) => (
-                <div
-                  key={p.id}
-                  className={`group flex items-center gap-1 rounded hover:bg-zinc-700/70 ${
-                    p.id === project.id ? 'bg-blue-600/20 text-blue-300' : 'text-zinc-200'
-                  }`}
+
+            {/* Workspace & External Projects */}
+            <div>
+              <div className="flex items-center justify-between px-2 py-1">
+                <span className="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider">
+                  {t('topBar.projects')}
+                </span>
+                <button
+                  type="button"
+                  data-testid="new-project-btn"
+                  onClick={() => {
+                    setProjectsMenuOpen(false);
+                    void runNewProjectFlow();
+                  }}
+                  className="flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void openProjectById(p.id);
-                      setProjectsMenuOpen(false);
-                    }}
-                    className="flex-1 min-w-0 text-left px-2 py-1.5 text-xs flex items-center justify-between gap-2 cursor-pointer"
-                  >
-                    <span className="truncate">{p.name}</span>
-                    <span className="text-[10px] text-zinc-400 shrink-0">
-                      {t('topBar.screenCountShort', { count: p.screenCount })}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid={`delete-project-${p.id}`}
-                    title={t('topBar.deleteProjectTitle', { name: p.name })}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void (async () => {
-                        const ok = await openConfirmDialog({
-                          title: t('dialog.deleteProjectTitle'),
-                          message: t('topBar.deleteProjectConfirm', {
-                            name: p.name,
-                            count: p.screenCount,
-                          }),
-                          confirmLabel: t('common.delete'),
-                          tone: 'danger',
-                        });
-                        if (ok) {
-                          await deleteProjectById(p.id);
+                  <Plus className="w-3 h-3" /> {t('topBar.new')}
+                </button>
+              </div>
+              {projectList.length === 0 ? (
+                <div className="px-2 py-1.5 text-xs text-zinc-400">
+                  {t('topBar.currentProject', { name: project.name })}
+                </div>
+              ) : (
+                <div className="space-y-0.5 max-h-48 overflow-y-auto">
+                  {projectList.map((p) => (
+                    <div
+                      key={p.id}
+                      className={`group flex items-center gap-1 rounded hover:bg-zinc-700/70 ${
+                        p.id === project.id ? 'bg-blue-600/20 text-blue-300' : 'text-zinc-200'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void openProjectById(p.id);
+                          setProjectsMenuOpen(false);
+                        }}
+                        className="flex-1 min-w-0 text-left px-2 py-1.5 text-xs cursor-pointer"
+                        title={p.projectDir ?? p.name}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="truncate font-medium">{p.name}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {p.isExternal && (
+                              <span className="text-[9px] px-1 py-0.5 rounded bg-zinc-800 text-zinc-400 border border-zinc-700">
+                                {t('topBar.externalBadge')}
+                              </span>
+                            )}
+                            <span className="text-[10px] text-zinc-400">
+                              {t('topBar.screenCountShort', { count: p.screenCount })}
+                            </span>
+                          </div>
+                        </div>
+                        {p.isExternal && p.projectDir && (
+                          <div className="text-[9px] text-zinc-500 font-mono truncate mt-0.5">
+                            {p.projectDir}
+                          </div>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`rename-project-${p.id}`}
+                        title={t('topBar.renameProjectTitle', { name: p.name })}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setProjectsMenuOpen(false);
+                          void runRenameProjectFlow(p.id);
+                        }}
+                        className="p-1.5 rounded text-zinc-500 hover:text-blue-300 hover:bg-blue-500/15 transition cursor-pointer shrink-0"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`delete-project-${p.id}`}
+                        title={
+                          p.isExternal
+                            ? t('topBar.unlinkProjectTitle', { name: p.name })
+                            : t('topBar.deleteProjectTitle', { name: p.name })
                         }
-                      })();
-                    }}
-                    className="p-1.5 mr-1 rounded text-zinc-500 hover:text-red-400 hover:bg-red-500/15 transition cursor-pointer shrink-0"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void (async () => {
+                            const ok = await openConfirmDialog({
+                              title: t('dialog.deleteProjectTitle'),
+                              message: p.isExternal
+                                ? t('topBar.unlinkProjectConfirm', { name: p.name })
+                                : t('topBar.deleteProjectConfirm', {
+                                    name: p.name,
+                                    count: p.screenCount,
+                                  }),
+                              confirmLabel: p.isExternal
+                                ? t('common.remove')
+                                : t('common.delete'),
+                              tone: p.isExternal ? 'default' : 'danger',
+                            });
+                            if (ok) {
+                              await deleteProjectById(p.id, Boolean(p.isExternal));
+                            }
+                          })();
+                        }}
+                        className="p-1.5 mr-1 rounded text-zinc-500 hover:text-red-400 hover:bg-red-500/15 transition cursor-pointer shrink-0"
+                      >
+                        {p.isExternal ? (
+                          <Unlink className="w-3.5 h-3.5" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Recent Projects */}
+            {recentProjects.length > 0 && (
+              <div className="pt-2 border-t border-zinc-700/80 space-y-1">
+                <div className="flex items-center justify-between px-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center gap-1">
+                    <Clock className="w-3 h-3" />
+                    {t('topBar.recentProjects')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void clearRecentProjects()}
+                    className="text-[10px] text-zinc-500 hover:text-zinc-300 cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {t('topBar.clearRecent')}
                   </button>
                 </div>
-              ))
+                <div className="space-y-0.5 max-h-36 overflow-y-auto">
+                  {recentProjects.slice(0, 6).map((entry) => (
+                    <button
+                      key={`${entry.id}-${entry.dirPath}`}
+                      type="button"
+                      onClick={() => {
+                        setProjectsMenuOpen(false);
+                        void openProjectFromPath(entry.dirPath);
+                      }}
+                      title={entry.dirPath}
+                      className="w-full text-left px-2 py-1.5 rounded hover:bg-zinc-700/70 text-xs cursor-pointer"
+                    >
+                      <div className="text-zinc-200 truncate">{entry.name}</div>
+                      <div className="text-[9.5px] text-zinc-500 font-mono truncate">
+                        {entry.dirPath}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
-            <div className="mt-2 pt-2 border-t border-zinc-700/80 space-y-1.5">
+
+            {/* Active Project Folder + Default Workspace Root */}
+            <div className="pt-2 border-t border-zinc-700/80 space-y-1.5">
+              {activeProjectDir && window.uistudioDesktop?.revealPath && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProjectsMenuOpen(false);
+                    void window.uistudioDesktop?.revealPath?.(activeProjectDir);
+                  }}
+                  className="w-full text-left px-2 py-1.5 rounded text-xs text-zinc-300 hover:bg-zinc-700/70 flex items-center gap-1.5 cursor-pointer"
+                  title={activeProjectDir}
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                  <span className="truncate">{t('topBar.revealProjectFolder')}</span>
+                </button>
+              )}
               <div className="px-2">
                 <div className="text-[10px] font-semibold uppercase text-zinc-400">
                   {t('topBar.featuresRootFolder')}
@@ -431,34 +662,128 @@ export const TopBar: React.FC = () => {
         )}
       </div>
 
-      {/* Right: Device & CanvasScaler + Language + Unity Sync + Export */}
+      {/* Right: Device & Aspect Ratio + Advanced + AI Agents + Sync + Export + Settings */}
       <div className="flex items-center gap-1.5 relative shrink-0">
-        {/* Device Resolution Selector */}
-        <div className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-lg px-1.5 py-1 gap-1">
-          <Smartphone className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-          <select
-            value={project.activeDevicePresetId}
-            onChange={(e) => setActiveDevicePreset(e.target.value)}
-            className="bg-transparent text-xs text-zinc-200 max-w-[140px] focus:outline-none cursor-pointer"
-          >
-            {project.devicePresets.map((d) => {
-              const presetKey = LOCALIZED_DEVICE_PRESET_KEYS[d.id];
-              return (
-                <option key={d.id} value={d.id} className="bg-zinc-900">
-                  {presetKey ? t(presetKey) : d.name}
-                </option>
-              );
-            })}
-          </select>
-          {advancedMode && (
+        {/* Device & Aspect Ratio Popover Selector + Quick Rotate */}
+        <div ref={deviceMenuRef} className="relative flex items-center">
+          <div className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-lg px-1.5 py-1 gap-1">
             <button
-              onClick={() => setScalerMenuOpen((v) => !v)}
-              title={t('topBar.configureCanvasTooltip')}
-              className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-400/40 text-indigo-200 font-medium cursor-pointer whitespace-nowrap"
+              type="button"
+              data-testid="device-preset-trigger"
+              onClick={() => {
+                setDeviceMenuOpen((v) => !v);
+                setProjectsMenuOpen(false);
+              }}
+              className="flex items-center gap-1.5 text-xs text-zinc-200 hover:text-white cursor-pointer"
+              title={
+                activePreset
+                  ? `${activePresetLabel} • ${activePreset.width}×${activePreset.height} (${activeRatioLabel})`
+                  : undefined
+              }
             >
-              {project.canvasConfig.referenceResolution.x}×
-              {project.canvasConfig.referenceResolution.y}
+              {activePreset && (
+                <DeviceCategoryIcon
+                  category={activePreset.category}
+                  className="w-3.5 h-3.5 text-zinc-400 shrink-0"
+                />
+              )}
+              <span className="max-w-[132px] truncate">{activePresetLabel}</span>
+              {activeRatioLabel && (
+                <span className="text-[10px] font-mono px-1 py-0.2 rounded bg-zinc-800 text-indigo-300 shrink-0">
+                  {activeRatioLabel}
+                </span>
+              )}
+              <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
             </button>
+
+            <button
+              type="button"
+              data-testid="rotate-orientation-btn"
+              onClick={flipActiveDeviceOrientation}
+              title={t('topBar.rotateOrientationTooltip')}
+              className="p-0.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer shrink-0"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+            </button>
+
+            {advancedMode && (
+              <button
+                onClick={() => setScalerMenuOpen((v) => !v)}
+                title={t('topBar.configureCanvasTooltip')}
+                className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-400/40 text-indigo-200 font-medium cursor-pointer whitespace-nowrap"
+              >
+                {project.canvasConfig.referenceResolution.x}×
+                {project.canvasConfig.referenceResolution.y}
+              </button>
+            )}
+          </div>
+
+          {deviceMenuOpen && (
+            <div className="absolute right-0 top-10 w-80 bg-[#22242c] border border-zinc-700 rounded-lg shadow-2xl p-2 z-50 space-y-2 max-h-[75vh] overflow-y-auto">
+              {groupedPresets.map((group) => (
+                <div key={group.category} className="space-y-0.5">
+                  <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    {group.label}
+                  </div>
+                  {group.items.map((d) => {
+                    const presetKey = LOCALIZED_DEVICE_PRESET_KEYS[d.id];
+                    const label = presetKey ? t(presetKey) : d.name;
+                    const ratio = formatAspectRatio(d.width, d.height);
+                    const isActive = d.id === project.activeDevicePresetId;
+                    return (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveDevicePreset(d.id);
+                          setDeviceMenuOpen(false);
+                        }}
+                        className={`w-full text-left px-2 py-1.5 rounded text-xs flex items-center justify-between gap-2 cursor-pointer ${
+                          isActive
+                            ? 'bg-blue-600/20 text-blue-200'
+                            : 'text-zinc-200 hover:bg-zinc-700/70'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {isActive ? (
+                            <Check className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                          ) : (
+                            <DeviceCategoryIcon
+                              category={d.category}
+                              className="w-3.5 h-3.5 text-zinc-500 shrink-0"
+                            />
+                          )}
+                          <span className="truncate">{label}</span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0 font-mono text-[10px]">
+                          <span className="text-zinc-400">
+                            {d.width}×{d.height}
+                          </span>
+                          <span className="px-1 rounded bg-zinc-800 text-indigo-300">
+                            {ratio}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+
+              <div className="pt-2 border-t border-zinc-700/80">
+                <button
+                  type="button"
+                  data-testid="configure-screen-sizes-btn"
+                  onClick={() => {
+                    setDeviceMenuOpen(false);
+                    openSettingsModal('screens');
+                  }}
+                  className="w-full text-left px-2 py-1.5 rounded text-xs font-medium text-blue-300 hover:bg-blue-600/20 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sliders className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('topBar.configureScreenSizes')}</span>
+                </button>
+              </div>
+            </div>
           )}
         </div>
 
@@ -487,28 +812,7 @@ export const TopBar: React.FC = () => {
         {/* Desktop Auto-Update Status Badge */}
         <UpdateStatusBadge />
 
-        {/* Language Switcher (EN / PT / ES) */}
-        <div
-          title={t('app.languageTooltip')}
-          className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-lg px-1.5 py-1 gap-1"
-        >
-          <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-          <select
-            aria-label={t('app.language')}
-            data-testid="locale-selector"
-            value={locale}
-            onChange={(e) => setLocale(e.target.value as SupportedLocale)}
-            className="bg-transparent text-xs text-zinc-200 font-medium focus:outline-none cursor-pointer"
-          >
-            {SUPPORTED_LOCALES.map((code) => (
-              <option key={code} value={code} className="bg-zinc-900">
-                {LOCALE_METADATA[code].shortLabel} — {LOCALE_METADATA[code].nativeName}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Advanced Mode Toggle (Unlocks Unity Layouts, Canvas & CanvasScaler, Sub-Canvas Override Sorting) */}
+        {/* Advanced Mode Toggle */}
         <button
           onClick={() => {
             const next = !advancedMode;
@@ -598,6 +902,17 @@ export const TopBar: React.FC = () => {
         >
           <Download className="w-3.5 h-3.5" />
           <span>{t('topBar.export')}</span>
+        </button>
+
+        {/* Settings Button (houses Language, Editor prefs, Screen Sizes & About) */}
+        <button
+          type="button"
+          data-testid="open-settings-btn"
+          onClick={() => openSettingsModal('general')}
+          title={t('topBar.settingsTooltip')}
+          className="p-1.5 rounded-lg border bg-zinc-800/80 hover:bg-zinc-700 border-zinc-700 text-zinc-300 hover:text-white transition cursor-pointer shrink-0"
+        >
+          <Settings className="w-4 h-4" />
         </button>
       </div>
     </header>

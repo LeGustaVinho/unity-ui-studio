@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   buildOriginalNodeMapFromPrefab,
   collectUnityPrefabExportImpact,
+  createBlankProject,
   createDefaultComponent,
   createRectTransform,
-  createStarterProject,
+  createScreenDocument,
   createWidgetSubtree,
+  EXTENDED_DEVICE_PRESETS,
   filterProjectByFeatures,
+  formatAspectRatio,
   isAdvancedComponent,
   isAdvancedLayoutComponent,
   isLayoutGroupComponent,
@@ -15,14 +18,30 @@ import {
 } from '../src/index.js';
 
 describe('@unity-ui-studio/schema', () => {
-  it('validates the default starter project cleanly', () => {
-    const project = createStarterProject('Test Project');
+  it('validates the default blank project cleanly with no demo content', () => {
+    const project = createBlankProject('Test Project');
     const result = validateProject(project);
     expect(result.success).toBe(true);
     expect(Object.keys(project.features)).toHaveLength(1);
-    expect(Object.keys(project.screens)).toHaveLength(3);
-    expect(project.screens['screen_shop_main'].kind).toBe('screen');
-    expect(project.screens['popup_confirm_purchase'].kind).toBe('popup');
+    expect(Object.keys(project.screens)).toHaveLength(1);
+    const feat = project.features[project.featureOrder[0]];
+    expect(feat.name).toBe('Main');
+    const mainScreen = project.screens[feat.screenIds[0]];
+    expect(mainScreen.name).toBe('MainScreen');
+    expect(mainScreen.kind).toBe('screen');
+    expect(Object.keys(project.prefabs)).toHaveLength(0);
+    expect(JSON.stringify(project)).not.toContain('Monster Market');
+  });
+
+  it('provides extended device presets and accurate aspect ratio formatting', () => {
+    expect(EXTENDED_DEVICE_PRESETS.length).toBeGreaterThanOrEqual(20);
+    expect(formatAspectRatio(1920, 1080)).toBe('16:9');
+    expect(formatAspectRatio(1080, 1920)).toBe('9:16');
+    expect(formatAspectRatio(1080, 2160)).toBe('9:18');
+    expect(formatAspectRatio(2560, 1080)).toBe('21:9');
+    expect(formatAspectRatio(1536, 2048)).toBe('3:4');
+    expect(formatAspectRatio(1080, 1080)).toBe('1:1');
+    expect(formatAspectRatio(1280, 800)).toBe('16:10');
   });
 
   it('classifies all 6 Unity Layout components as Advanced Mode components', () => {
@@ -42,8 +61,9 @@ describe('@unity-ui-studio/schema', () => {
   });
 
   it('validates a project containing all 6 Advanced Unity Layout components', () => {
-    const project = createStarterProject();
-    const screen = project.screens['screen_shop_main'];
+    const project = createBlankProject();
+    const firstScreenId = Object.keys(project.screens)[0];
+    const screen = project.screens[firstScreenId];
     const root = screen.nodes[screen.rootNodeId];
     root.components.push(
       createDefaultComponent('VerticalLayoutGroup'),
@@ -91,7 +111,7 @@ describe('@unity-ui-studio/schema', () => {
   });
 
   it('validates RawImage, TMP_Dropdown, ToggleGroup, Canvas override sorting, CanvasConfig, and unityPreservedData', () => {
-    const project = createStarterProject('New Components & Lossless Test');
+    const project = createBlankProject('New Components & Lossless Test');
     project.canvasConfig = {
       ...project.canvasConfig,
       renderMode: 'ScreenSpaceCamera',
@@ -102,7 +122,7 @@ describe('@unity-ui-studio/schema', () => {
       referenceResolution: { x: 1170, y: 2532 },
     };
 
-    const screen = project.screens['screen_shop_main'];
+    const screen = Object.values(project.screens)[0];
     const root = screen.nodes[screen.rootNodeId];
     root.components.push(
       createDefaultComponent('RawImage'),
@@ -147,8 +167,9 @@ describe('@unity-ui-studio/schema', () => {
   });
 
   it('validates screens and popups with visual alternatives and UI states', () => {
-    const project = createStarterProject('Alternatives Test');
-    const shop = project.screens['screen_shop_main'];
+    const project = createBlankProject('Alternatives Test');
+    const firstScreenId = Object.keys(project.screens)[0];
+    const shop = project.screens[firstScreenId];
     shop.alternatives = {
       alt_empty: {
         id: 'alt_empty',
@@ -171,7 +192,7 @@ describe('@unity-ui-studio/schema', () => {
   });
 
   it('filters a project by selected features with transitive template/sprite/font tree-shaking', () => {
-    const project = createStarterProject('Multi-Feature Export Test');
+    const project = createBlankProject('Multi-Feature Export Test');
 
     // Add an unused sprite, font, template, and second feature
     project.assets.sprites['spr_used'] = {
@@ -282,7 +303,7 @@ describe('@unity-ui-studio/schema', () => {
   });
 
   it('validates project assets.favorites tagged keys across all asset kinds', () => {
-    const project = createStarterProject('Favorites Test');
+    const project = createBlankProject('Favorites Test');
     project.assets.favorites = [
       'template:prefab_primary_button',
       'sprite:unity_spr_icon',
@@ -361,9 +382,13 @@ describe('@unity-ui-studio/schema', () => {
       originalName: 'Title',
     });
 
-    const project = createStarterProject('Unity Link Test');
-    const mainScreen = project.screens['screen_shop_main'];
-    const popup = project.screens['popup_confirm_purchase'];
+    const project = createBlankProject('Unity Link Test');
+    const featId = project.featureOrder[0];
+    const mainScreenId = project.features[featId].screenIds[0];
+    const mainScreen = project.screens[mainScreenId];
+    const popup = createScreenDocument(featId, 'ConfirmPopup', 'popup');
+    project.screens[popup.id] = popup;
+    project.features[featId].screenIds.push(popup.id);
 
     mainScreen.unityPrefabLink = {
       mode: 'direct',
@@ -387,13 +412,11 @@ describe('@unity-ui-studio/schema', () => {
     expect(validation.success).toBe(true);
 
     const filtered = filterProjectByFeatures(project, [project.featureOrder[0]]);
-    expect(filtered.screens['screen_shop_main'].unityPrefabLink?.mode).toBe('direct');
-    expect(filtered.screens['screen_shop_main'].unityPrefabLink?.unityPrefabGuid).toBe(
+    expect(filtered.screens[mainScreenId].unityPrefabLink?.mode).toBe('direct');
+    expect(filtered.screens[mainScreenId].unityPrefabLink?.unityPrefabGuid).toBe(
       '11112222333344445555666677778888'
     );
-    expect(filtered.screens['popup_confirm_purchase'].unityPrefabLink?.mode).toBe(
-      'variant'
-    );
+    expect(filtered.screens[popup.id].unityPrefabLink?.mode).toBe('variant');
 
     const impact = collectUnityPrefabExportImpact(filtered);
     expect(impact.directScreens).toHaveLength(1);
@@ -401,7 +424,7 @@ describe('@unity-ui-studio/schema', () => {
     expect(impact.duplicateDirectGuids).toEqual([]);
 
     // Adding a second direct screen targeting the same GUID triggers duplicateDirectGuids
-    project.screens['popup_confirm_purchase'].unityPrefabLink = {
+    project.screens[popup.id].unityPrefabLink = {
       ...mainScreen.unityPrefabLink,
     };
     const conflictImpact = collectUnityPrefabExportImpact(project);
@@ -412,8 +435,9 @@ describe('@unity-ui-studio/schema', () => {
   });
 
   it('validates ScreenComments & CommentReplies and strips them cleanly for Unity export', () => {
-    const project = createStarterProject('Comments Schema Test');
-    const screen = project.screens['screen_shop_main'];
+    const project = createBlankProject('Comments Schema Test');
+    const mainScreenId = Object.keys(project.screens)[0];
+    const screen = project.screens[mainScreenId];
     const now = new Date().toISOString();
 
     screen.comments = [
@@ -458,13 +482,13 @@ describe('@unity-ui-studio/schema', () => {
 
     // Invalid category must fail validation
     const invalidProject = JSON.parse(JSON.stringify(project));
-    invalidProject.screens['screen_shop_main'].comments[0].category = 'invalid_cat';
+    invalidProject.screens[mainScreenId].comments[0].category = 'invalid_cat';
     expect(validateProject(invalidProject).success).toBe(false);
 
     // stripCommentsFromProject removes comments from all screens without mutating original
     const stripped = stripCommentsFromProject(project);
-    expect(stripped.screens['screen_shop_main'].comments).toBeUndefined();
-    expect(project.screens['screen_shop_main'].comments).toHaveLength(2);
+    expect(stripped.screens[mainScreenId].comments).toBeUndefined();
+    expect(project.screens[mainScreenId].comments).toHaveLength(2);
     expect(validateProject(stripped).success).toBe(true);
   });
 });

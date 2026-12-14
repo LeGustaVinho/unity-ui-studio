@@ -5,7 +5,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createStarterProject, validateProject } from '@unity-ui-studio/schema';
+import {
+  ButtonComponent,
+  createBlankProject,
+  createDefaultComponent,
+  createNode,
+  createStretchFullRectTransform,
+  ImageComponent,
+  TmpTextComponent,
+  validateProject,
+} from '@unity-ui-studio/schema';
 import {
   addCommentOp,
   addCommentReplyOp,
@@ -86,8 +95,55 @@ describe('AI discoverability & full app parity', () => {
   });
 
   it('supports node find, node reorder, template override list/meta, comment reply edit/delete, favorites, and Unity catalog merge', () => {
-    const proj = createStarterProject('Parity Ops');
-    const c = resolveEditableContainer(proj, { screenRef: 'ShopMainScreen' });
+    const proj = createBlankProject('Parity Ops');
+    const mainScreen = Object.values(proj.screens)[0];
+    const header = createNode('Header', mainScreen.rootNodeId, { sizeDelta: { x: 1080, y: 160 } }, [createDefaultComponent('Image')], 'node_header');
+
+    const prefBg = createDefaultComponent('Image') as ImageComponent;
+    const prefBtn = createDefaultComponent('Button') as ButtonComponent;
+    prefBtn.targetGraphicNodeId = 'pbtn_root';
+    const prefRoot = createNode(
+      'PrimaryActionButton',
+      null,
+      { sizeDelta: { x: 460, y: 120 } },
+      [prefBg, prefBtn],
+      'pbtn_root'
+    );
+    prefRoot.childrenIds = ['pbtn_label'];
+    const prefTxt = createDefaultComponent('TMP_Text') as TmpTextComponent;
+    prefTxt.text = 'Action';
+    const prefLbl = createNode(
+      'Label',
+      'pbtn_root',
+      createStretchFullRectTransform(),
+      [prefTxt],
+      'pbtn_label'
+    );
+    proj.prefabs['prefab_primary_btn'] = {
+      id: 'prefab_primary_btn',
+      name: 'PrimaryActionButton',
+      category: 'Buttons',
+      source: 'local',
+      rootNodeId: 'pbtn_root',
+      nodes: { pbtn_root: prefRoot, pbtn_label: prefLbl },
+    };
+
+    const btn1 = createNode('Btn_Details', mainScreen.rootNodeId, { sizeDelta: { x: 400, y: 100 } }, [], 'btn_details');
+    btn1.prefabInstance = {
+      prefabId: 'prefab_primary_btn',
+      overrides: [{ targetSourceNodeId: 'pbtn_label', propertyPath: 'component:TMP_Text.text', value: '500 Tokens Info' }],
+    };
+    const btn2 = createNode('Btn_QuickBuy', mainScreen.rootNodeId, { sizeDelta: { x: 400, y: 100 } }, [], 'btn_quick_buy');
+    btn2.prefabInstance = {
+      prefabId: 'prefab_primary_btn',
+      overrides: [{ targetSourceNodeId: 'pbtn_label', propertyPath: 'component:TMP_Text.text', value: 'Buy Now — 500 Tokens' }],
+    };
+    mainScreen.nodes['node_header'] = header;
+    mainScreen.nodes['btn_details'] = btn1;
+    mainScreen.nodes['btn_quick_buy'] = btn2;
+    mainScreen.nodes[mainScreen.rootNodeId].childrenIds.push('node_header', 'btn_details', 'btn_quick_buy');
+
+    const c = resolveEditableContainer(proj, { screenRef: 'MainScreen' });
 
     // node find across expanded prefab children
     const buttons = findNodesOp(proj, c, { component: 'Button' });
@@ -114,23 +170,23 @@ describe('AI discoverability & full app parity', () => {
     expect(tpl.category).toBe('Buttons');
 
     // comment update (--node) + reply update/delete
-    const cmt = addCommentOp(proj, 'ShopMainScreen', {
+    const cmt = addCommentOp(proj, 'MainScreen', {
       body: 'Initial note',
       category: 'note',
     });
-    updateCommentOp(proj, 'ShopMainScreen', cmt.id, {
+    updateCommentOp(proj, 'MainScreen', cmt.id, {
       body: 'Updated note',
       nodeRef: 'Header',
       position: { x: 0.25, y: 0.75 },
     });
     expect(cmt.nodeNameSnapshot).toBe('Header');
-    const rep = addCommentReplyOp(proj, 'ShopMainScreen', cmt.id, {
+    const rep = addCommentReplyOp(proj, 'MainScreen', cmt.id, {
       body: 'First reply',
       author: 'AI',
     });
-    updateCommentReplyOp(proj, 'ShopMainScreen', cmt.id, rep.id, 'Edited reply');
+    updateCommentReplyOp(proj, 'MainScreen', cmt.id, rep.id, 'Edited reply');
     expect(cmt.replies[0].body).toBe('Edited reply');
-    deleteCommentReplyOp(proj, 'ShopMainScreen', cmt.id, rep.id);
+    deleteCommentReplyOp(proj, 'MainScreen', cmt.id, rep.id);
     expect(cmt.replies).toHaveLength(0);
 
     // favorites
@@ -219,10 +275,36 @@ describe('AI discoverability & full app parity', () => {
 
     await run(['--root', tmpRoot, '--json', 'project', 'create', 'DiscDemo']);
 
-    // Edit an expanded prefab child directly via comp set (writes a PropertyOverride!)
+    // Add a button, group it as template, then edit its expanded child via comp set (writes PropertyOverride)
+    const btnAdd = await run([
+      '--root', tmpRoot, '-p', 'DiscDemo', '--json',
+      'node', 'add', 'MainScreen', '--widget', 'Button', '--name', 'ActionBtn',
+    ]);
+    expect(btnAdd.ok).toBe(true);
+    const btnId = btnAdd.data.rootNodeId as string;
+
+    const grp = await run([
+      '--root', tmpRoot, '-p', 'DiscDemo', '--json',
+      'template', 'group', 'MainScreen', btnId, '--name', 'ActionBtnTpl',
+    ]);
+    expect(grp.ok).toBe(true);
+    const tplId = grp.data.templateId as string;
+    const tplGet = await run([
+      '--root', tmpRoot, '-p', 'DiscDemo', '--json',
+      'template', 'get', tplId,
+    ]);
+    expect(tplGet.ok).toBe(true);
+    const tplNodes = tplGet.data.nodes as Record<
+      string,
+      { id: string; name: string; components?: Array<{ type: string }> }
+    >;
+    const labelSrcId = Object.values(tplNodes).find((n) =>
+      n.components?.some((c) => c.type === 'TMP_Text')
+    )!.id;
+
     const ovSet = await run([
       '--root', tmpRoot, '-p', 'DiscDemo', '--json',
-      'comp', 'set', 'ShopMainScreen', 'shop_btn_buy_popup::pbtn_label', 'TMP_Text',
+      'comp', 'set', 'MainScreen', `${btnId}::${labelSrcId}`, 'TMP_Text',
       '--set', 'text=Instant Buy!',
     ]);
     expect(ovSet.ok).toBe(true);
@@ -230,7 +312,7 @@ describe('AI discoverability & full app parity', () => {
 
     const ovList = await run([
       '--root', tmpRoot, '-p', 'DiscDemo', '--json',
-      'template', 'override', 'list', 'ShopMainScreen', 'shop_btn_buy_popup',
+      'template', 'override', 'list', 'MainScreen', btnId,
     ]);
     expect(ovList.ok).toBe(true);
     const ovs = ovList.data.overrides as { propertyPath: string; value: unknown }[];
@@ -244,7 +326,7 @@ describe('AI discoverability & full app parity', () => {
       specFile,
       JSON.stringify({
         name: 'DryScreen',
-        feature: 'Monster Market',
+        feature: 'Main',
         kind: 'screen',
         children: [
           {

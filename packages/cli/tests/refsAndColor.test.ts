@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createNode, createStarterProject } from '@unity-ui-studio/schema';
+import { createBlankProject, createNode } from '@unity-ui-studio/schema';
 import {
   CliError,
   parseColor,
@@ -57,12 +57,12 @@ describe('color, vec2, and padding parsers', () => {
 
 describe('flexible reference resolver', () => {
   it('resolves feature, screen by name or Feature/Screen path, and nodes by path/index', () => {
-    const project = createStarterProject('Test');
-    const feat = resolveFeatureRef(project, 'Monster Market');
-    expect(feat.name).toBe('Monster Market');
+    const project = createBlankProject('Test');
+    const feat = resolveFeatureRef(project, 'Main');
+    expect(feat.name).toBe('Main');
 
-    const shop = resolveScreenRef(project, 'Monster Market/ShopMainScreen');
-    expect(shop.name).toBe('ShopMainScreen');
+    const shop = resolveScreenRef(project, 'Main/MainScreen');
+    expect(shop.name).toBe('MainScreen');
     expect(resolveScreenRef(project, shop.id).id).toBe(shop.id);
 
     // Add duplicate sibling names to verify disambiguation and [index] syntax

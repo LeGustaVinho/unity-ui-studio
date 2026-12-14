@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   createDefaultComponent,
   createRectTransform,
-  createStarterProject,
+  createBlankProject,
   PrefabAsset,
 } from '@unity-ui-studio/schema';
 import { useStudioStore } from '../src/store/useStudioStore';
@@ -58,7 +58,7 @@ function makeSyncedUnityPrefab(guid: string, name: string): PrefabAsset {
 
 describe('Unity Prefab screen/popup import (Direct & Variant)', () => {
   beforeEach(() => {
-    const project = createStarterProject('Unity Import Store Test');
+    const project = createBlankProject('Unity Import Store Test');
     const featureId = project.featureOrder[0];
     const screenId = project.features[featureId].screenIds[0];
     const unityPrefab = makeSyncedUnityPrefab(

@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   createRectTransform,
-  createStarterProject,
+  createBlankProject,
   type UnitySyncCatalogSummary,
 } from '@unity-ui-studio/schema';
 import { applyUnityCatalogSummaryToDraft } from '../src/store/useStudioStore';
 
 describe('applyUnityCatalogSummaryToDraft (incremental merge & pruning)', () => {
   it('prunes removed unity-sync assets, preserves local uploads, and invalidates modified cached prefabs', () => {
-    const draft = createStarterProject('Incremental Store Test');
+    const draft = createBlankProject('Incremental Store Test');
 
     // Seed 1 local sprite + 2 unity-sync sprites
     draft.assets.sprites['local_spr_1'] = {

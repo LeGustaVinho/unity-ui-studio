@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  createStarterProject,
+  createBlankProject,
   UNITY_SYNC_PROTOCOL_VERSION,
   type UnitySyncJobSnapshot,
 } from '@unity-ui-studio/schema';
@@ -303,7 +303,7 @@ describe('macOS Unity Sync compatibility & cross-OS safety', () => {
       const imgRel = 'Assets/UI/Icon.png';
       fs.writeFileSync(path.join(localUnityDir, imgRel), 'png-data');
 
-      const proj = createStarterProject('Shared Team Project');
+      const proj = createBlankProject('Shared Team Project');
       proj.unityLink = {
         // Opposite OS path relative to whichever OS runs this test
         projectPath:
@@ -673,7 +673,7 @@ describe('macOS Unity Sync compatibility & cross-OS safety', () => {
       const addr = server.address();
       const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
       try {
-        const proj = createStarterProject('DotPath Project');
+        const proj = createBlankProject('DotPath Project');
         proj.unityLink = { projectPath: dotUnityProj, scanFolders: ['Assets'] };
         proj.assets.sprites[`unity_spr_${sprGuid}`] = {
           id: `unity_spr_${sprGuid}`,

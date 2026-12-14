@@ -2,13 +2,25 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isSupportedLocale, type SupportedLocale } from '@unity-ui-studio/schema';
+import {
+  devicePresetSchema,
+  isSupportedLocale,
+  type DevicePreset,
+  type SupportedLocale,
+} from '@unity-ui-studio/schema';
 import { resolveLocalPlatformPath } from './unityPathUtils.js';
 
 export interface SavedWorkspaceUnityLink {
   projectPath: string;
   scanFolders?: string[];
   updatedAt?: string;
+}
+
+export interface RecentProjectEntry {
+  id: string;
+  name: string;
+  dirPath: string;
+  lastOpenedAt: string;
 }
 
 export interface WorkspaceConfigData {
@@ -19,6 +31,9 @@ export interface WorkspaceConfigData {
   lastUnityScanFolders?: string[];
   unityLinksByRoot?: Record<string, SavedWorkspaceUnityLink>;
   customUnityEditorPaths?: string[];
+  externalProjectDirs?: Record<string, string>;
+  recentProjects?: RecentProjectEntry[];
+  savedDevicePresets?: DevicePreset[];
   updatedAt?: string;
 }
 
@@ -88,6 +103,76 @@ function sanitizeUnityLinksByRoot(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function sanitizeExternalProjectDirs(
+  raw: unknown
+): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, string> = {};
+  for (const [projectId, dirPath] of Object.entries(raw as Record<string, unknown>)) {
+    if (!projectId.trim() || typeof dirPath !== 'string' || !dirPath.trim()) {
+      continue;
+    }
+    const resolved = resolveLocalPlatformPath(dirPath);
+    if (!resolved.ok) continue;
+    out[projectId.trim()] = resolved.resolved;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeRecentProjects(
+  raw: unknown
+): RecentProjectEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: RecentProjectEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<RecentProjectEntry>;
+    if (
+      typeof obj.id !== 'string' ||
+      !obj.id.trim() ||
+      typeof obj.name !== 'string' ||
+      !obj.name.trim() ||
+      typeof obj.dirPath !== 'string' ||
+      !obj.dirPath.trim()
+    ) {
+      continue;
+    }
+    const resolved = resolveLocalPlatformPath(obj.dirPath);
+    if (!resolved.ok) continue;
+    const dedupKey = normalizeRootKey(resolved.resolved);
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    out.push({
+      id: obj.id.trim(),
+      name: obj.name.trim(),
+      dirPath: resolved.resolved,
+      lastOpenedAt:
+        typeof obj.lastOpenedAt === 'string' && obj.lastOpenedAt.trim()
+          ? obj.lastOpenedAt.trim()
+          : new Date().toISOString(),
+    });
+    if (out.length >= 12) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeSavedDevicePresets(
+  raw: unknown
+): DevicePreset[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: DevicePreset[] = [];
+  for (const item of raw) {
+    const parsed = devicePresetSchema.safeParse(item);
+    if (!parsed.success) continue;
+    if (seen.has(parsed.data.id)) continue;
+    seen.add(parsed.data.id);
+    out.push(parsed.data);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /**
  * Returns the OS user-level config file path for Unity UI Studio (stored outside
  * any repository/tool folder so no default data is ever written inside the repo).
@@ -140,6 +225,13 @@ export function loadWorkspaceConfig(
     const savedCustomEditorPaths = sanitizeCustomUnityEditorPaths(
       parsed?.customUnityEditorPaths
     );
+    const savedExternalProjectDirs = sanitizeExternalProjectDirs(
+      parsed?.externalProjectDirs
+    );
+    const savedRecentProjects = sanitizeRecentProjects(parsed?.recentProjects);
+    const savedDevicePresets = sanitizeSavedDevicePresets(
+      parsed?.savedDevicePresets
+    );
     const extra: Partial<WorkspaceConfigData> = {
       ...(savedLocale ? { locale: savedLocale } : {}),
       ...(savedLastSeenAppVersion
@@ -153,6 +245,11 @@ export function loadWorkspaceConfig(
       ...(savedCustomEditorPaths
         ? { customUnityEditorPaths: savedCustomEditorPaths }
         : {}),
+      ...(savedExternalProjectDirs
+        ? { externalProjectDirs: savedExternalProjectDirs }
+        : {}),
+      ...(savedRecentProjects ? { recentProjects: savedRecentProjects } : {}),
+      ...(savedDevicePresets ? { savedDevicePresets } : {}),
       ...(parsed.updatedAt ? { updatedAt: parsed.updatedAt } : {}),
     };
     const projectsRootRes =
@@ -321,6 +418,172 @@ export async function saveCustomUnityEditorPath(
   await fs.mkdir(path.dirname(configFilePath), { recursive: true });
   await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
   return data;
+}
+
+export function getExternalProjectDirs(
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Record<string, string> {
+  return loadWorkspaceConfig(configFilePath).externalProjectDirs ?? {};
+}
+
+export async function registerExternalProjectDir(
+  projectId: string,
+  dirPath: string,
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Promise<WorkspaceConfigData> {
+  const existing = loadWorkspaceConfig(configFilePath);
+  const resolvedRes = resolveLocalPlatformPath(dirPath);
+  if (!resolvedRes.ok || !projectId.trim()) {
+    return existing;
+  }
+  const nextDirs: Record<string, string> = {
+    ...(existing.externalProjectDirs ?? {}),
+    [projectId.trim()]: resolvedRes.resolved,
+  };
+  const data: WorkspaceConfigData = {
+    ...existing,
+    projectsRoot: existing.projectsRoot,
+    externalProjectDirs: nextDirs,
+    updatedAt: new Date().toISOString(),
+  };
+  await fs.mkdir(path.dirname(configFilePath), { recursive: true });
+  await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
+  return data;
+}
+
+export async function removeExternalProjectDir(
+  projectId: string,
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Promise<WorkspaceConfigData> {
+  const existing = loadWorkspaceConfig(configFilePath);
+  const prev = existing.externalProjectDirs ?? {};
+  if (!Object.prototype.hasOwnProperty.call(prev, projectId)) {
+    return existing;
+  }
+  const nextDirs = { ...prev };
+  delete nextDirs[projectId];
+  const data: WorkspaceConfigData = {
+    ...existing,
+    projectsRoot: existing.projectsRoot,
+    updatedAt: new Date().toISOString(),
+  };
+  if (Object.keys(nextDirs).length > 0) {
+    data.externalProjectDirs = nextDirs;
+  } else {
+    delete data.externalProjectDirs;
+  }
+  await fs.mkdir(path.dirname(configFilePath), { recursive: true });
+  await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
+  return data;
+}
+
+export function getRecentProjects(
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): RecentProjectEntry[] {
+  return loadWorkspaceConfig(configFilePath).recentProjects ?? [];
+}
+
+export async function recordRecentProject(
+  entry: { id: string; name: string; dirPath: string },
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Promise<RecentProjectEntry[]> {
+  const existing = loadWorkspaceConfig(configFilePath);
+  const resolvedRes = resolveLocalPlatformPath(entry.dirPath);
+  if (!resolvedRes.ok || !entry.id.trim()) {
+    return existing.recentProjects ?? [];
+  }
+  const resolvedDir = resolvedRes.resolved;
+  const targetKey = normalizeRootKey(resolvedDir);
+  const prev = existing.recentProjects ?? [];
+  const filtered = prev.filter(
+    (item) =>
+      normalizeRootKey(item.dirPath) !== targetKey && item.id !== entry.id.trim()
+  );
+  const nextRecent: RecentProjectEntry[] = [
+    {
+      id: entry.id.trim(),
+      name: entry.name.trim() || entry.id.trim(),
+      dirPath: resolvedDir,
+      lastOpenedAt: new Date().toISOString(),
+    },
+    ...filtered,
+  ].slice(0, 12);
+
+  const data: WorkspaceConfigData = {
+    ...existing,
+    projectsRoot: existing.projectsRoot,
+    recentProjects: nextRecent,
+    updatedAt: new Date().toISOString(),
+  };
+  await fs.mkdir(path.dirname(configFilePath), { recursive: true });
+  await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
+  return nextRecent;
+}
+
+export async function removeRecentProject(
+  projectIdOrDir: string,
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Promise<RecentProjectEntry[]> {
+  const existing = loadWorkspaceConfig(configFilePath);
+  const prev = existing.recentProjects ?? [];
+  const norm = normalizeRootKey(projectIdOrDir);
+  const nextRecent = prev.filter(
+    (item) => item.id !== projectIdOrDir && normalizeRootKey(item.dirPath) !== norm
+  );
+  const data: WorkspaceConfigData = {
+    ...existing,
+    projectsRoot: existing.projectsRoot,
+    updatedAt: new Date().toISOString(),
+  };
+  if (nextRecent.length > 0) {
+    data.recentProjects = nextRecent;
+  } else {
+    delete data.recentProjects;
+  }
+  await fs.mkdir(path.dirname(configFilePath), { recursive: true });
+  await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
+  return nextRecent;
+}
+
+export async function clearRecentProjects(
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Promise<void> {
+  const existing = loadWorkspaceConfig(configFilePath);
+  const data: WorkspaceConfigData = {
+    ...existing,
+    projectsRoot: existing.projectsRoot,
+    updatedAt: new Date().toISOString(),
+  };
+  delete data.recentProjects;
+  await fs.mkdir(path.dirname(configFilePath), { recursive: true });
+  await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
+}
+
+export function getSavedDevicePresets(
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): DevicePreset[] {
+  return loadWorkspaceConfig(configFilePath).savedDevicePresets ?? [];
+}
+
+export async function saveUserDevicePresets(
+  presets: DevicePreset[],
+  configFilePath: string = getDefaultWorkspaceConfigPath()
+): Promise<DevicePreset[]> {
+  const existing = loadWorkspaceConfig(configFilePath);
+  const sanitized = sanitizeSavedDevicePresets(presets) ?? [];
+  const data: WorkspaceConfigData = {
+    ...existing,
+    projectsRoot: existing.projectsRoot,
+    updatedAt: new Date().toISOString(),
+  };
+  if (sanitized.length > 0) {
+    data.savedDevicePresets = sanitized;
+  } else {
+    delete data.savedDevicePresets;
+  }
+  await fs.mkdir(path.dirname(configFilePath), { recursive: true });
+  await fs.writeFile(configFilePath, JSON.stringify(data, null, 2), 'utf8');
+  return sanitized;
 }
 
 /**

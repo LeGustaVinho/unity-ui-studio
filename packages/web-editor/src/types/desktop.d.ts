@@ -56,6 +56,26 @@ export interface DesktopUpdateSnapshot {
   rollbackNotice: DesktopUpdateRollbackNotice | null;
 }
 
+export interface DesktopMenuSyncState {
+  mode?: 'design' | 'flow' | 'play';
+  showAnchors?: boolean;
+  showGrid?: boolean;
+  showComments?: boolean;
+  advancedMode?: boolean;
+  showLeftSidebar?: boolean;
+  showRightInspector?: boolean;
+  leftTab?: 'features' | 'hierarchy' | 'assets' | 'comments';
+  activeDevicePresetId?: string;
+  devicePresets?: Array<{ id: string; name: string; width: number; height: number }>;
+  activeProjectDir?: string | null;
+  recentProjects?: Array<{
+    id: string;
+    name: string;
+    dirPath: string;
+    lastOpenedAt: string;
+  }>;
+}
+
 export interface UIStudioDesktopBridge {
   isDesktop: boolean;
   platform: string;
@@ -68,6 +88,9 @@ export interface UIStudioDesktopBridge {
   }) => Promise<string | null>;
   setLocale?: (locale: SupportedLocale) => Promise<void>;
   writeClipboard?: (text: string) => Promise<boolean>;
+  revealPath?: (targetPath: string) => Promise<boolean>;
+  syncMenuState?: (state: DesktopMenuSyncState) => Promise<void>;
+  toggleAlwaysOnTop?: () => Promise<boolean>;
   getUpdateState?: () => Promise<DesktopUpdateSnapshot>;
   checkForUpdates?: () => Promise<DesktopUpdateSnapshot>;
   downloadUpdate?: () => Promise<DesktopUpdateSnapshot>;
@@ -97,6 +120,9 @@ declare global {
     __uistudioModals?: {
       openAgentPlugins: () => void;
       openWhatsNew: () => void;
+    };
+    __uistudioCommands?: {
+      run: (command: string, payload?: unknown) => void;
     };
   }
 }

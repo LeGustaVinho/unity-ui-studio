@@ -8,15 +8,18 @@ import {
   CanvasScalerConfig,
   CommentCategory,
   CommentReply,
+  createBlankProject,
   createDefaultComponent,
   createId,
   createNode,
   createScreenDocument,
-  createStarterProject,
   createStretchFullRectTransform,
   createWidgetSubtree,
+  DEFAULT_DEVICE_PRESETS,
+  DevicePreset,
   FeatureGroup,
   FontAsset,
+  formatAspectRatio,
   ImageComponent,
   isLayoutGroupComponent,
   makeAssetFavoriteKey,
@@ -61,6 +64,8 @@ import {
   BRIDGE_CLIENT_ID,
   bridgeApi,
   BridgeProjectSummary,
+  OpenProjectPathResponse,
+  RecentProjectEntry,
   UnityPrefabSummary,
   UnitySyncCatalogSummary,
   UnitySyncJobSnapshot,
@@ -200,6 +205,19 @@ import { resolveCommentCanvasPoint } from '../utils/comments';
 
 export type WorkspaceMode = 'design' | 'flow' | 'play';
 export type LeftTab = 'features' | 'hierarchy' | 'assets' | 'comments';
+export type SettingsTab = 'general' | 'editor' | 'screens' | 'about';
+
+export interface ProjectLoadingState {
+  active: boolean;
+  title: string;
+  subtitle?: string;
+  stage: string;
+  detail?: string;
+  percent: number;
+  startedAt: number;
+  error?: string | null;
+  retryAction?: (() => void) | null;
+}
 export type CanvasTool =
   | 'select'
   | 'hand'
@@ -384,6 +402,8 @@ export interface StudioState {
   mode: WorkspaceMode;
   leftTab: LeftTab;
   advancedMode: boolean;
+  showLeftSidebar: boolean;
+  showRightInspector: boolean;
   leftPanelWidth: number;
   rightPanelWidth: number;
   playPanelWidth: number;
@@ -417,6 +437,17 @@ export interface StudioState {
   defaultUnityScanFolders: string[] | null;
   saveStatus: 'saved' | 'saving' | 'offline-saved' | 'error';
   projectList: BridgeProjectSummary[];
+  activeProjectDir: string | null;
+  recentProjects: RecentProjectEntry[];
+  hasLoadedWorkspaceProjects: boolean;
+  savedDevicePresets: DevicePreset[];
+  projectLoading: ProjectLoadingState | null;
+  settingsModal: {
+    open: boolean;
+    initialTab: SettingsTab;
+  };
+  shortcutsModalOpen: boolean;
+  hierarchySearchFocusTrigger: number;
   unityCatalogPrefabs: UnityPrefabSummary[];
   unityPrefabContentHashes: Record<string, string>;
   activeUnitySyncJob: UnitySyncJobSnapshot | null;
@@ -438,9 +469,19 @@ export interface StudioState {
   setWorkspaceRoot: (
     projectsRoot: string
   ) => Promise<{ ok: true; projectsRoot: string } | { ok: false; error: string }>;
-  createNewProject: (name: string) => Promise<void>;
+  createNewProject: (name: string, targetDir?: string) => Promise<void>;
   openProjectById: (id: string) => Promise<void>;
-  deleteProjectById: (id: string) => Promise<void>;
+  openProjectFromPath: (
+    targetPath: string,
+    options?: { createIfEmpty?: boolean; projectName?: string }
+  ) => Promise<
+    | { ok: true; response: OpenProjectPathResponse }
+    | { ok: false; error: string }
+  >;
+  clearRecentProjects: () => Promise<void>;
+  dismissProjectLoading: () => void;
+  renameProject: (newName: string, projectId?: string) => Promise<void>;
+  deleteProjectById: (id: string, unlinkOnly?: boolean) => Promise<void>;
   importProjectJson: (jsonText: string) =>
     | { ok: true; projectName: string; screenCount: number; prefabCount: number }
     | { ok: false; error: string; details?: string[] };
@@ -459,6 +500,13 @@ export interface StudioState {
   setMode: (mode: WorkspaceMode) => void;
   setLeftTab: (tab: LeftTab) => void;
   setAdvancedMode: (enabled: boolean) => void;
+  setShowLeftSidebar: (show: boolean) => void;
+  setShowRightInspector: (show: boolean) => void;
+  resetPanelLayout: () => void;
+  openSettingsModal: (tab?: SettingsTab) => void;
+  closeSettingsModal: () => void;
+  setShortcutsModalOpen: (open: boolean) => void;
+  triggerHierarchySearchFocus: () => void;
   setLeftPanelWidth: (width: number) => void;
   setRightPanelWidth: (width: number) => void;
   setPlayPanelWidth: (width: number) => void;
@@ -476,6 +524,19 @@ export interface StudioState {
   setCommentAuthor: (author: string) => void;
   setFlowFilterFeatureId: (id: string | null) => void;
   setActiveDevicePreset: (presetId: string) => void;
+  addDevicePreset: (
+    preset: Omit<DevicePreset, 'id'> & { id?: string },
+    options?: { setActive?: boolean; saveGlobally?: boolean }
+  ) => DevicePreset;
+  updateDevicePreset: (
+    presetId: string,
+    patch: Partial<Omit<DevicePreset, 'id'>>
+  ) => void;
+  removeDevicePreset: (presetId: string) => boolean;
+  resetDevicePresetsToDefault: () => void;
+  flipActiveDeviceOrientation: () => void;
+  saveDevicePresetGlobally: (preset: DevicePreset) => Promise<void>;
+  removeSavedDevicePreset: (presetId: string) => Promise<void>;
   updateCanvasConfig: (partial: Partial<CanvasScalerConfig>) => void;
   selectNodes: (ids: string[]) => void;
   toggleEditorNodeHidden: (nodeId: string) => void;
@@ -699,6 +760,37 @@ export interface StudioState {
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSavedProjectRef: UIStudioProject | null = null;
+let activeLoadId: string | null = null;
+let loadingDismissTimer: ReturnType<typeof setTimeout> | null = null;
+
+function readStoredDevicePresets(): DevicePreset[] {
+  try {
+    const raw = window.localStorage.getItem('uistudio_saved_device_presets');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DevicePreset[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredDevicePresets(presets: DevicePreset[]): void {
+  try {
+    window.localStorage.setItem(
+      'uistudio_saved_device_presets',
+      JSON.stringify(presets)
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function formatBytesShort(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(0)} KB`;
+  return `${(kb / 1024).toFixed(1)} MB`;
+}
 
 /**
  * Leverages Immer's structural sharing to detect if only a single Screen/Popup
@@ -784,7 +876,7 @@ function readImageDimsFromDataUrl(
   });
 }
 
-const initialProject = createStarterProject('UI Prototype');
+const initialProject = createBlankProject('Untitled Project');
 const initialFeatureId = initialProject.featureOrder[0] ?? null;
 const initialScreenId = initialFeatureId
   ? initialProject.features[initialFeatureId]?.screenIds[0] ?? null
@@ -852,6 +944,175 @@ export const useStudioStore = create<StudioState>((set, get) => {
     return { metrics, editable, expanded, layout };
   };
 
+  const beginProjectLoading = (title: string, subtitle?: string) => {
+    if (loadingDismissTimer) {
+      clearTimeout(loadingDismissTimer);
+      loadingDismissTimer = null;
+    }
+    const loadId = createId('load');
+    activeLoadId = loadId;
+    set({
+      projectLoading: {
+        active: true,
+        title,
+        subtitle,
+        stage: t('loading.stage.readingManifest'),
+        percent: 8,
+        startedAt: Date.now(),
+        error: null,
+        retryAction: null,
+      },
+    });
+    return loadId;
+  };
+
+  const updateProjectLoading = (
+    loadId: string,
+    patch: Partial<ProjectLoadingState>
+  ) => {
+    if (activeLoadId !== loadId) return;
+    set((s) =>
+      s.projectLoading
+        ? {
+            projectLoading: {
+              ...s.projectLoading,
+              ...patch,
+              percent:
+                patch.percent !== undefined
+                  ? Math.max(s.projectLoading.percent, Math.min(100, patch.percent))
+                  : s.projectLoading.percent,
+            },
+          }
+        : s
+    );
+  };
+
+  const finishProjectLoading = (loadId: string, detail?: string) => {
+    if (activeLoadId !== loadId) return;
+    set((s) =>
+      s.projectLoading
+        ? {
+            projectLoading: {
+              ...s.projectLoading,
+              stage: t('loading.stage.ready'),
+              detail: detail ?? s.projectLoading.detail,
+              percent: 100,
+              error: null,
+            },
+          }
+        : s
+    );
+    loadingDismissTimer = setTimeout(() => {
+      if (activeLoadId === loadId) {
+        activeLoadId = null;
+        set({ projectLoading: null });
+      }
+      loadingDismissTimer = null;
+    }, 240);
+  };
+
+  const failProjectLoading = (
+    loadId: string,
+    error: string,
+    retryAction?: () => void
+  ) => {
+    if (activeLoadId !== loadId) return;
+    set((s) =>
+      s.projectLoading
+        ? {
+            projectLoading: {
+              ...s.projectLoading,
+              error,
+              retryAction: retryAction ?? null,
+            },
+          }
+        : s
+    );
+  };
+
+  const hydrateLoadedProjectIntoStore = async (
+    loaded: UIStudioProject,
+    loadId: string,
+    options?: {
+      projectDir?: string | null;
+      recentProjects?: RecentProjectEntry[];
+      projectList?: BridgeProjectSummary[];
+      saveStatus?: StudioState['saveStatus'];
+    }
+  ) => {
+    const screenCount = Object.keys(loaded.screens ?? {}).length;
+    const templateCount = Object.keys(loaded.prefabs ?? {}).length;
+    const spriteCount = Object.keys(loaded.assets?.sprites ?? {}).length;
+    const fontList = Object.values(loaded.assets?.fonts ?? {}).filter((f) =>
+      Boolean(f.url)
+    );
+    const summaryDetail = t('loading.detail.counts', {
+      screens: screenCount,
+      templates: templateCount,
+      sprites: spriteCount,
+    });
+
+    updateProjectLoading(loadId, {
+      title: loaded.name,
+      subtitle: options?.projectDir ?? undefined,
+      stage:
+        fontList.length > 0
+          ? t('loading.stage.loadingFonts', { loaded: 0, total: fontList.length })
+          : t('loading.stage.preparingWorkspace'),
+      detail: summaryDetail,
+      percent: 76,
+    });
+
+    if (fontList.length > 0) {
+      await ensureAllFontsLoaded(loaded.assets.fonts, (done, total, fontName) => {
+        const pct = 76 + Math.round((done / Math.max(1, total)) * 16);
+        updateProjectLoading(loadId, {
+          stage: t('loading.stage.loadingFonts', { loaded: done, total }),
+          detail: `${fontName} • ${summaryDetail}`,
+          percent: pct,
+        });
+      });
+    }
+
+    updateProjectLoading(loadId, {
+      stage: t('loading.stage.preparingWorkspace'),
+      detail: summaryDetail,
+      percent: 94,
+    });
+
+    const featId =
+      loaded.featureOrder[0] ?? Object.keys(loaded.features)[0] ?? null;
+    const scrId = featId
+      ? loaded.features[featId]?.screenIds[0] ??
+        Object.keys(loaded.screens)[0] ??
+        null
+      : Object.keys(loaded.screens)[0] ?? null;
+
+    set((s) => ({
+      project: loaded,
+      past: [],
+      future: [],
+      activeFeatureId: featId,
+      activeScreenId: scrId,
+      activeAlternativeId: null,
+      editingPrefabId: null,
+      activeCommentId: null,
+      hoveredCommentId: null,
+      selectedNodeIds: scrId ? [loaded.screens[scrId].rootNodeId] : [],
+      saveStatus: options?.saveStatus ?? 'saved',
+      hasLoadedWorkspaceProjects: true,
+      ...(options?.projectDir !== undefined
+        ? { activeProjectDir: options.projectDir }
+        : {}),
+      ...(options?.recentProjects ? { recentProjects: options.recentProjects } : {}),
+      ...(options?.projectList ? { projectList: options.projectList } : {}),
+      workspaceConfigured: true,
+      workspaceModalOpen: false,
+    }));
+    lastSavedProjectRef = loaded;
+    finishProjectLoading(loadId, summaryDetail);
+  };
+
   return {
     project: initialProject,
     past: [],
@@ -860,6 +1121,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
     mode: 'design',
     leftTab: 'features',
     advancedMode: readStoredBool('uistudio_advanced_mode', false),
+    showLeftSidebar: readStoredBool('uistudio_show_left_sidebar', true),
+    showRightInspector: readStoredBool('uistudio_show_right_inspector', true),
     leftPanelWidth: readStoredWidth('uistudio_left_w', 292, 220, 580),
     rightPanelWidth: readStoredWidth('uistudio_right_w', 312, 250, 520),
     playPanelWidth: readStoredWidth('uistudio_play_w', 312, 240, 480),
@@ -895,6 +1158,17 @@ export const useStudioStore = create<StudioState>((set, get) => {
     defaultUnityScanFolders: null,
     saveStatus: 'saved',
     projectList: [],
+    activeProjectDir: null,
+    recentProjects: [],
+    hasLoadedWorkspaceProjects: false,
+    savedDevicePresets: readStoredDevicePresets(),
+    projectLoading: null,
+    settingsModal: {
+      open: false,
+      initialTab: 'general',
+    },
+    shortcutsModalOpen: false,
+    hierarchySearchFocusTrigger: 0,
     unityCatalogPrefabs: [],
     unityPrefabContentHashes: {},
     activeUnitySyncJob: null,
@@ -963,16 +1237,33 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set({ editorHiddenNodesByView: nextAll });
     },
 
+    dismissProjectLoading: () => {
+      if (loadingDismissTimer) {
+        clearTimeout(loadingDismissTimer);
+        loadingDismissTimer = null;
+      }
+      activeLoadId = null;
+      set({ projectLoading: null });
+    },
+
     setWorkspaceModalOpen: (open) => {
       const { bridgeOnline, workspaceConfigured } = get();
       if (!open && bridgeOnline && !workspaceConfigured) {
-        return; // Mandatory until user declares a root folder
+        return; // Mandatory until user declares a root folder or opens a project
       }
       set({ workspaceModalOpen: open });
     },
 
     setWorkspaceRoot: async (projectsRoot) => {
+      const loadId = beginProjectLoading(
+        t('loading.title.openingWorkspace'),
+        projectsRoot
+      );
       try {
+        updateProjectLoading(loadId, {
+          stage: t('loading.stage.scanningWorkspace'),
+          percent: 20,
+        });
         const res = await bridgeApi.setWorkspaceRoot(projectsRoot, true);
         const list = res.projects ?? (await bridgeApi.listProjects());
         set({
@@ -980,31 +1271,39 @@ export const useStudioStore = create<StudioState>((set, get) => {
           workspaceRootPath: res.projectsRoot,
           workspaceModalOpen: false,
           projectList: list,
+          hasLoadedWorkspaceProjects: true,
         });
 
         if (list.length > 0) {
-          const loaded = await bridgeApi.loadProject(list[0].id);
-          const featId =
-            loaded.featureOrder[0] ?? Object.keys(loaded.features)[0] ?? null;
-          const scrId = featId
-            ? loaded.features[featId]?.screenIds[0] ??
-              Object.keys(loaded.screens)[0] ??
-              null
-            : Object.keys(loaded.screens)[0] ?? null;
-          set({
-            project: loaded,
-            past: [],
-            future: [],
-            activeFeatureId: featId,
-            activeScreenId: scrId,
-            activeAlternativeId: null,
-            editingPrefabId: null,
-            activeCommentId: null,
-            hoveredCommentId: null,
-            selectedNodeIds: scrId ? [loaded.screens[scrId].rootNodeId] : [],
-            saveStatus: 'saved',
+          const target = list[0];
+          updateProjectLoading(loadId, {
+            title: target.name,
+            subtitle: target.projectDir ?? res.projectsRoot ?? projectsRoot,
+            stage: t('loading.stage.readingManifest'),
+            percent: 32,
           });
-          ensureAllFontsLoaded(loaded.assets.fonts);
+          const loadedRes = await bridgeApi.loadProjectWithProgress(target.id, {
+            loadId,
+            onDownloadProgress: (received, total) => {
+              const pct =
+                total > 0 ? 58 + Math.round((received / total) * 16) : 64;
+              updateProjectLoading(loadId, {
+                stage: t('loading.stage.transferring'),
+                detail:
+                  total > 0
+                    ? `${formatBytesShort(received)} / ${formatBytesShort(total)}`
+                    : formatBytesShort(received),
+                percent: pct,
+              });
+            },
+          });
+          await hydrateLoadedProjectIntoStore(loadedRes.project, loadId, {
+            projectDir: loadedRes.projectDir ?? target.projectDir ?? null,
+            recentProjects: loadedRes.recentProjects,
+          });
+        } else {
+          set({ activeProjectDir: null });
+          finishProjectLoading(loadId);
         }
 
         // Hydrate any cached Unity catalog & workspace defaults inside the newly selected root folder
@@ -1017,6 +1316,10 @@ export const useStudioStore = create<StudioState>((set, get) => {
             set({
               defaultUnityProjectPath: wsRes.defaultUnityProjectPath ?? null,
               defaultUnityScanFolders: wsRes.defaultUnityScanFolders ?? null,
+              ...(wsRes.recentProjects ? { recentProjects: wsRes.recentProjects } : {}),
+              ...(wsRes.savedDevicePresets
+                ? { savedDevicePresets: wsRes.savedDevicePresets }
+                : {}),
             });
           }
           const clientPlatform = detectClientPlatform(
@@ -1041,9 +1344,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
         );
         return { ok: true, projectsRoot: res.projectsRoot ?? projectsRoot };
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        failProjectLoading(loadId, message);
         return {
           ok: false,
-          error: err instanceof Error ? err.message : String(err),
+          error: message,
         };
       }
     },
@@ -1059,6 +1364,10 @@ export const useStudioStore = create<StudioState>((set, get) => {
           unityEditorConnected: health.unityEditorConnected,
           defaultUnityProjectPath: health.defaultUnityProjectPath,
           defaultUnityScanFolders: health.defaultUnityScanFolders ?? null,
+          ...(health.recentProjects ? { recentProjects: health.recentProjects } : {}),
+          ...(health.savedDevicePresets
+            ? { savedDevicePresets: health.savedDevicePresets }
+            : {}),
         });
 
         // Connect WebSocket for live Unity Editor & workspace notifications
@@ -1072,7 +1381,45 @@ export const useStudioStore = create<StudioState>((set, get) => {
                 event: string;
                 payload?: Record<string, unknown>;
               };
-              if (msg.event === 'unity:editor-status') {
+              if (msg.event === 'project:load-progress') {
+                const payloadLoadId =
+                  typeof msg.payload?.loadId === 'string'
+                    ? msg.payload.loadId
+                    : null;
+                if (payloadLoadId && payloadLoadId === activeLoadId) {
+                  const stageRaw = String(msg.payload?.stage ?? 'manifest');
+                  const completed = Number(msg.payload?.completed ?? 0);
+                  const total = Number(msg.payload?.total ?? 0);
+                  const rawPct = Number(msg.payload?.percent ?? 0);
+                  const currentItem =
+                    typeof msg.payload?.currentItem === 'string'
+                      ? msg.payload.currentItem
+                      : undefined;
+                  const mappedPercent = Math.min(
+                    58,
+                    Math.max(12, Math.round(12 + (rawPct / 100) * 46))
+                  );
+                  let stageLabel = t('loading.stage.readingManifest');
+                  if (stageRaw === 'assets') {
+                    stageLabel = t('loading.stage.readingAssets');
+                  } else if (stageRaw === 'screens') {
+                    stageLabel = t('loading.stage.readingScreens', {
+                      completed,
+                      total,
+                    });
+                  } else if (stageRaw === 'templates') {
+                    stageLabel = t('loading.stage.readingTemplates', {
+                      completed,
+                      total,
+                    });
+                  }
+                  updateProjectLoading(payloadLoadId, {
+                    stage: stageLabel,
+                    detail: currentItem,
+                    percent: mappedPercent,
+                  });
+                }
+              } else if (msg.event === 'unity:editor-status') {
                 set({
                   unityEditorConnected: Boolean(msg.payload?.connected),
                 });
@@ -1240,33 +1587,51 @@ export const useStudioStore = create<StudioState>((set, get) => {
           // WS optional
         }
 
-        // Block loading/saving until the user explicitly declares a root folder
+        // Block loading/saving until the user explicitly declares a root folder or opens a project
         if (!health.workspaceConfigured) {
           return;
         }
 
+        const loadId = beginProjectLoading(
+          t('loading.title.openingWorkspace'),
+          health.projectsRoot ?? undefined
+        );
         try {
+          updateProjectLoading(loadId, {
+            stage: t('loading.stage.scanningWorkspace'),
+            percent: 16,
+          });
           const list = await bridgeApi.listProjects();
-          set({ projectList: list });
+          set({ projectList: list, hasLoadedWorkspaceProjects: true });
           if (list.length > 0) {
-            const loaded = await bridgeApi.loadProject(list[0].id);
-            const featId = loaded.featureOrder[0] ?? Object.keys(loaded.features)[0] ?? null;
-            const scrId = featId
-              ? loaded.features[featId]?.screenIds[0] ?? Object.keys(loaded.screens)[0] ?? null
-              : Object.keys(loaded.screens)[0] ?? null;
-            set({
-              project: loaded,
-              past: [],
-              future: [],
-              activeFeatureId: featId,
-              activeScreenId: scrId,
-              activeAlternativeId: null,
-              editingPrefabId: null,
-              selectedNodeIds: scrId ? [loaded.screens[scrId].rootNodeId] : [],
-              saveStatus: 'saved',
+            const target = list[0];
+            updateProjectLoading(loadId, {
+              title: target.name,
+              subtitle: target.projectDir ?? health.projectsRoot ?? undefined,
+              stage: t('loading.stage.readingManifest'),
+              percent: 24,
             });
-            lastSavedProjectRef = loaded;
-            ensureAllFontsLoaded(loaded.assets.fonts);
+            const loadedRes = await bridgeApi.loadProjectWithProgress(target.id, {
+              loadId,
+              onDownloadProgress: (received, total) => {
+                const pct =
+                  total > 0 ? 58 + Math.round((received / total) * 16) : 64;
+                updateProjectLoading(loadId, {
+                  stage: t('loading.stage.transferring'),
+                  detail:
+                    total > 0
+                      ? `${formatBytesShort(received)} / ${formatBytesShort(total)}`
+                      : formatBytesShort(received),
+                  percent: pct,
+                });
+              },
+            });
+            await hydrateLoadedProjectIntoStore(loadedRes.project, loadId, {
+              projectDir: loadedRes.projectDir ?? target.projectDir ?? null,
+              recentProjects: loadedRes.recentProjects,
+            });
+          } else {
+            finishProjectLoading(loadId);
           }
 
           // Auto-hydrate any already-synced Unity catalog summary & active sync job from Bridge
@@ -1310,6 +1675,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
           return;
         } catch {
+          get().dismissProjectLoading();
           // fall through to IndexedDB
         }
       }
@@ -1332,103 +1698,253 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }
     },
 
-    createNewProject: async (name) => {
-      const fresh = createStarterProject(name.trim() || 'New Unity UI Project');
-      const { defaultUnityProjectPath, defaultUnityScanFolders } = get();
-      if (defaultUnityProjectPath) {
-        fresh.unityLink = {
-          projectPath: defaultUnityProjectPath,
-          scanFolders:
-            defaultUnityScanFolders && defaultUnityScanFolders.length > 0
-              ? [...defaultUnityScanFolders]
-              : ['Assets'],
-        };
-      }
-      const featId = fresh.featureOrder[0] ?? null;
-      const scrId = featId ? fresh.features[featId]?.screenIds[0] ?? null : null;
-      set({
-        project: fresh,
-        past: [],
-        future: [],
-        activeFeatureId: featId,
-        activeScreenId: scrId,
-        activeAlternativeId: null,
-        editingPrefabId: null,
-        activeCommentId: null,
-        hoveredCommentId: null,
-        selectedNodeIds: scrId ? [fresh.screens[scrId].rootNodeId] : [],
-      });
-      await idbSaveProject(fresh);
-      if (get().bridgeOnline) {
-        try {
-          await bridgeApi.createProject(fresh.name, fresh);
-          lastSavedProjectRef = fresh;
-          const list = await bridgeApi.listProjects();
-          set({ projectList: list, saveStatus: 'saved' });
-        } catch {
-          set({ saveStatus: 'offline-saved' });
+    createNewProject: async (name, targetDir) => {
+      const cleanName = name.trim() || 'Untitled Project';
+      const loadId = beginProjectLoading(cleanName, targetDir);
+      try {
+        updateProjectLoading(loadId, {
+          stage: t('loading.stage.creatingProject'),
+          percent: 30,
+        });
+        const fresh = createBlankProject(cleanName);
+        const { defaultUnityProjectPath, defaultUnityScanFolders } = get();
+        if (defaultUnityProjectPath) {
+          fresh.unityLink = {
+            projectPath: defaultUnityProjectPath,
+            scanFolders:
+              defaultUnityScanFolders && defaultUnityScanFolders.length > 0
+                ? [...defaultUnityScanFolders]
+                : ['Assets'],
+          };
         }
+
+        let createdProject = fresh;
+        let projectDir: string | null = targetDir ?? null;
+        let recentProjects: RecentProjectEntry[] | undefined;
+        let nextList: BridgeProjectSummary[] | undefined;
+        let saveStatus: StudioState['saveStatus'] = 'offline-saved';
+
+        await idbSaveProject(fresh);
+        if (get().bridgeOnline) {
+          try {
+            updateProjectLoading(loadId, {
+              stage: t('loading.stage.savingProject'),
+              percent: 62,
+            });
+            const res = await bridgeApi.createProject(fresh.name, fresh, targetDir);
+            createdProject = res.project;
+            projectDir = res.projectDir ?? projectDir;
+            recentProjects = res.recentProjects;
+            nextList = await bridgeApi.listProjects();
+            saveStatus = 'saved';
+          } catch {
+            saveStatus = 'offline-saved';
+          }
+        }
+
+        await hydrateLoadedProjectIntoStore(createdProject, loadId, {
+          projectDir,
+          recentProjects,
+          projectList: nextList,
+          saveStatus,
+        });
+        get().showToast(t('toast.createdProject', { name: createdProject.name }));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        failProjectLoading(loadId, msg, () => void get().createNewProject(name, targetDir));
       }
-      get().showToast(t('toast.createdProject', { name: fresh.name }));
     },
 
     openProjectById: async (id) => {
       if (!get().bridgeOnline) return;
-      const loaded = await bridgeApi.loadProject(id);
-      const featId = loaded.featureOrder[0] ?? Object.keys(loaded.features)[0] ?? null;
-      const scrId = featId
-        ? loaded.features[featId]?.screenIds[0] ?? Object.keys(loaded.screens)[0] ?? null
-        : null;
-      set({
-        project: loaded,
-        past: [],
-        future: [],
-        activeFeatureId: featId,
-        activeScreenId: scrId,
-        activeAlternativeId: null,
-        editingPrefabId: null,
-        activeCommentId: null,
-        hoveredCommentId: null,
-        selectedNodeIds: scrId ? [loaded.screens[scrId].rootNodeId] : [],
-      });
-      lastSavedProjectRef = loaded;
-      ensureAllFontsLoaded(loaded.assets.fonts);
-      get().showToast(t('toast.openedProject', { name: loaded.name }));
+      const summary = get().projectList.find((p) => p.id === id);
+      const loadId = beginProjectLoading(
+        summary?.name ?? id,
+        summary?.projectDir
+      );
+      try {
+        const res = await bridgeApi.loadProjectWithProgress(id, {
+          loadId,
+          onDownloadProgress: (received, total) => {
+            const pct =
+              total > 0 ? 58 + Math.round((received / total) * 16) : 64;
+            updateProjectLoading(loadId, {
+              stage: t('loading.stage.transferring'),
+              detail:
+                total > 0
+                  ? `${formatBytesShort(received)} / ${formatBytesShort(total)}`
+                  : formatBytesShort(received),
+              percent: pct,
+            });
+          },
+        });
+        await hydrateLoadedProjectIntoStore(res.project, loadId, {
+          projectDir: res.projectDir ?? summary?.projectDir ?? null,
+          recentProjects: res.recentProjects,
+        });
+        get().showToast(t('toast.openedProject', { name: res.project.name }));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        failProjectLoading(loadId, msg, () => void get().openProjectById(id));
+      }
     },
 
-    deleteProjectById: async (id) => {
+    openProjectFromPath: async (targetPath, options) => {
+      const trimmed = targetPath.trim();
+      if (!trimmed) {
+        return { ok: false, error: t('modal.workspace.emptyError') };
+      }
+      const loadId = beginProjectLoading(
+        options?.projectName ||
+          trimmed.split(/[\\/]/).filter(Boolean).pop() ||
+          t('loading.title.openingProject'),
+        trimmed
+      );
+      try {
+        updateProjectLoading(loadId, {
+          stage: t('loading.stage.inspectingFolder'),
+          percent: 14,
+        });
+        const response = await bridgeApi.openProjectAtPath(trimmed, {
+          loadId,
+          createIfEmpty: options?.createIfEmpty,
+          projectName: options?.projectName,
+          onDownloadProgress: (received, total) => {
+            const pct =
+              total > 0 ? 58 + Math.round((received / total) * 16) : 64;
+            updateProjectLoading(loadId, {
+              stage: t('loading.stage.transferring'),
+              detail:
+                total > 0
+                  ? `${formatBytesShort(received)} / ${formatBytesShort(total)}`
+                  : formatBytesShort(received),
+              percent: pct,
+            });
+          },
+        });
+
+        if (response.kind === 'opened') {
+          await hydrateLoadedProjectIntoStore(response.project, loadId, {
+            projectDir: response.projectDir,
+            recentProjects: response.recentProjects,
+            projectList: response.projects,
+          });
+          get().showToast(
+            t('toast.openedProject', { name: response.project.name })
+          );
+          return { ok: true, response };
+        }
+
+        // multi-project or empty-folder: dismiss loading cleanly so UI can prompt user
+        get().dismissProjectLoading();
+        return { ok: true, response };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        failProjectLoading(loadId, msg, () =>
+          void get().openProjectFromPath(targetPath, options)
+        );
+        return { ok: false, error: msg };
+      }
+    },
+
+    clearRecentProjects: async () => {
+      if (get().bridgeOnline) {
+        await bridgeApi.clearRecentProjects().catch(() => undefined);
+      }
+      set({ recentProjects: [] });
+    },
+
+    renameProject: async (newName, projectId) => {
+      const cleaned = newName.trim();
+      if (!cleaned) return;
+      const state = get();
+      const targetId = projectId ?? state.project.id;
+
+      if (targetId === state.project.id) {
+        if (state.project.name === cleaned) return;
+        state.commitProject((draft) => {
+          draft.name = cleaned;
+        });
+        set((s) => ({
+          projectList: s.projectList.map((p) =>
+            p.id === targetId ? { ...p, name: cleaned } : p
+          ),
+          recentProjects: s.recentProjects.map((r) =>
+            r.id === targetId ? { ...r, name: cleaned } : r
+          ),
+        }));
+        await get().saveNow();
+        if (get().bridgeOnline) {
+          const [list, recent] = await Promise.all([
+            bridgeApi.listProjects().catch(() => null),
+            bridgeApi.getRecentProjects().catch(() => null),
+          ]);
+          set((s) => ({
+            ...(list ? { projectList: list } : {}),
+            ...(recent ? { recentProjects: recent } : {}),
+            project: s.project,
+          }));
+        }
+        get().showToast(t('toast.renamedProject', { name: cleaned }));
+        return;
+      }
+
+      // Renaming another non-active project in the list via Bridge
+      if (!state.bridgeOnline) return;
+      try {
+        const loaded = await bridgeApi.loadProject(targetId);
+        if (loaded.name === cleaned) return;
+        await bridgeApi.saveProject({
+          ...loaded,
+          name: cleaned,
+          updatedAt: new Date().toISOString(),
+        });
+        const [list, recent] = await Promise.all([
+          bridgeApi.listProjects(),
+          bridgeApi.getRecentProjects().catch(() => get().recentProjects),
+        ]);
+        set({ projectList: list, recentProjects: recent });
+        get().showToast(t('toast.renamedProject', { name: cleaned }));
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err));
+      }
+    },
+
+    deleteProjectById: async (id, unlinkOnly = false) => {
       const { bridgeOnline, projectList, project } = get();
       if (!bridgeOnline) return;
       const targetName =
         projectList.find((p) => p.id === id)?.name ??
         (project.id === id ? project.name : id);
       try {
-        await bridgeApi.deleteProject(id);
-        const list = await bridgeApi.listProjects();
-        set({ projectList: list });
+        await bridgeApi.deleteProject(id, unlinkOnly);
+        const [list, recent] = await Promise.all([
+          bridgeApi.listProjects(),
+          bridgeApi.getRecentProjects().catch(() => get().recentProjects),
+        ]);
+        set({ projectList: list, recentProjects: recent });
 
-        if (project.id === id && list.length > 0) {
-          const next = await bridgeApi.loadProject(list[0].id);
-          const featId =
-            next.featureOrder[0] ?? Object.keys(next.features)[0] ?? null;
-          const scrId = featId
-            ? next.features[featId]?.screenIds[0] ??
-              Object.keys(next.screens)[0] ??
-              null
-            : Object.keys(next.screens)[0] ?? null;
-          set({
-            project: next,
-            past: [],
-            future: [],
-            activeFeatureId: featId,
-            activeScreenId: scrId,
-            activeAlternativeId: null,
-            editingPrefabId: null,
-            selectedNodeIds: scrId ? [next.screens[scrId].rootNodeId] : [],
-            saveStatus: 'saved',
-          });
-          lastSavedProjectRef = next;
-          ensureAllFontsLoaded(next.assets.fonts);
+        if (project.id === id) {
+          if (list.length > 0) {
+            await get().openProjectById(list[0].id);
+          } else {
+            const blank = createBlankProject('Untitled Project');
+            const featId = blank.featureOrder[0] ?? null;
+            const scrId = featId ? blank.features[featId]?.screenIds[0] ?? null : null;
+            set({
+              project: blank,
+              past: [],
+              future: [],
+              activeFeatureId: featId,
+              activeScreenId: scrId,
+              activeAlternativeId: null,
+              editingPrefabId: null,
+              activeProjectDir: null,
+              selectedNodeIds: scrId ? [blank.screens[scrId].rootNodeId] : [],
+              saveStatus: 'saved',
+            });
+            lastSavedProjectRef = null;
+          }
         }
         get().showToast(t('toast.deletedProject', { name: targetName }));
       } catch (err) {
@@ -1630,6 +2146,44 @@ export const useStudioStore = create<StudioState>((set, get) => {
         enabled ? t('toast.advancedModeOn') : t('toast.advancedModeOff')
       );
     },
+    setShowLeftSidebar: (show) => {
+      try {
+        window.localStorage.setItem('uistudio_show_left_sidebar', String(show));
+      } catch {}
+      set({ showLeftSidebar: show });
+    },
+    setShowRightInspector: (show) => {
+      try {
+        window.localStorage.setItem('uistudio_show_right_inspector', String(show));
+      } catch {}
+      set({ showRightInspector: show });
+    },
+    resetPanelLayout: () => {
+      try {
+        window.localStorage.setItem('uistudio_show_left_sidebar', 'true');
+        window.localStorage.setItem('uistudio_show_right_inspector', 'true');
+        window.localStorage.setItem('uistudio_left_w', '292');
+        window.localStorage.setItem('uistudio_right_w', '312');
+      } catch {}
+      set({
+        showLeftSidebar: true,
+        showRightInspector: true,
+        leftPanelWidth: 292,
+        rightPanelWidth: 312,
+      });
+    },
+    openSettingsModal: (tab = 'general') =>
+      set({ settingsModal: { open: true, initialTab: tab } }),
+    closeSettingsModal: () =>
+      set((s) => ({ settingsModal: { ...s.settingsModal, open: false } })),
+    setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen }),
+    triggerHierarchySearchFocus: () =>
+      set((s) => ({
+        mode: 'design',
+        showLeftSidebar: true,
+        leftTab: 'hierarchy',
+        hierarchySearchFocusTrigger: s.hierarchySearchFocusTrigger + 1,
+      })),
     setLeftPanelWidth: (width) => {
       const clamped = Math.round(Math.min(580, Math.max(220, width)));
       try { window.localStorage.setItem('uistudio_left_w', String(clamped)); } catch {}
@@ -1701,6 +2255,187 @@ export const useStudioStore = create<StudioState>((set, get) => {
         },
         { skipHistory: true }
       );
+    },
+
+    addDevicePreset: (input, options) => {
+      const width = Math.max(100, Math.round(input.width));
+      const height = Math.max(100, Math.round(input.height));
+      const cleanName =
+        input.name.trim() ||
+        `${formatAspectRatio(width, height)} (${width}×${height})`;
+      const baseId =
+        input.id?.trim() ||
+        cleanName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') ||
+        createId('dev');
+
+      const existingIds = new Set(get().project.devicePresets.map((p) => p.id));
+      let finalId = baseId;
+      if (existingIds.has(finalId) && !input.id) {
+        finalId = `${baseId}-${Date.now().toString(36).slice(-4)}`;
+      }
+
+      const preset: DevicePreset = {
+        id: finalId,
+        name: cleanName,
+        width,
+        height,
+        dpi: input.dpi && input.dpi > 0 ? Math.round(input.dpi) : 96,
+        category: input.category ?? 'custom',
+      };
+
+      get().commitProject(
+        (draft) => {
+          const idx = draft.devicePresets.findIndex((p) => p.id === preset.id);
+          if (idx >= 0) {
+            draft.devicePresets[idx] = preset;
+          } else {
+            draft.devicePresets.push(preset);
+          }
+          if (options?.setActive !== false) {
+            draft.activeDevicePresetId = preset.id;
+          }
+        },
+        { skipHistory: true }
+      );
+
+      if (options?.saveGlobally) {
+        void get().saveDevicePresetGlobally(preset);
+      }
+
+      return preset;
+    },
+
+    updateDevicePreset: (presetId, patch) => {
+      get().commitProject(
+        (draft) => {
+          const target = draft.devicePresets.find((p) => p.id === presetId);
+          if (!target) return;
+          if (patch.name !== undefined && patch.name.trim()) {
+            target.name = patch.name.trim();
+          }
+          if (patch.width !== undefined && Number.isFinite(patch.width) && patch.width >= 100) {
+            target.width = Math.round(patch.width);
+          }
+          if (patch.height !== undefined && Number.isFinite(patch.height) && patch.height >= 100) {
+            target.height = Math.round(patch.height);
+          }
+          if (patch.dpi !== undefined && Number.isFinite(patch.dpi) && patch.dpi > 0) {
+            target.dpi = Math.round(patch.dpi);
+          }
+          if (patch.category !== undefined) {
+            target.category = patch.category;
+          }
+        },
+        { skipHistory: true }
+      );
+    },
+
+    removeDevicePreset: (presetId) => {
+      const current = get().project.devicePresets;
+      if (current.length <= 1) return false;
+      if (!current.some((p) => p.id === presetId)) return false;
+      get().commitProject(
+        (draft) => {
+          draft.devicePresets = draft.devicePresets.filter((p) => p.id !== presetId);
+          if (
+            draft.activeDevicePresetId === presetId &&
+            draft.devicePresets.length > 0
+          ) {
+            draft.activeDevicePresetId = draft.devicePresets[0].id;
+          }
+        },
+        { skipHistory: true }
+      );
+      return true;
+    },
+
+    resetDevicePresetsToDefault: () => {
+      get().commitProject(
+        (draft) => {
+          draft.devicePresets = DEFAULT_DEVICE_PRESETS.map((p) => ({ ...p }));
+          draft.activeDevicePresetId = DEFAULT_DEVICE_PRESETS[0].id;
+        },
+        { skipHistory: true }
+      );
+    },
+
+    flipActiveDeviceOrientation: () => {
+      const { project } = get();
+      const active =
+        project.devicePresets.find((p) => p.id === project.activeDevicePresetId) ??
+        project.devicePresets[0];
+      if (!active || active.width === active.height) return;
+
+      const nextW = active.height;
+      const nextH = active.width;
+      const existingSwapped = project.devicePresets.find(
+        (p) => p.width === nextW && p.height === nextH
+      );
+      if (existingSwapped) {
+        get().setActiveDevicePreset(existingSwapped.id);
+        return;
+      }
+
+      // Swap dimensions in-place on the active preset if it's already a rotated variant,
+      // otherwise create/switch to a clean rotated twin so the original preset stays intact.
+      if (active.id.endsWith('-rotated')) {
+        const baseId = active.id.slice(0, -'-rotated'.length);
+        const basePreset = project.devicePresets.find((p) => p.id === baseId);
+        if (basePreset) {
+          get().setActiveDevicePreset(basePreset.id);
+          return;
+        }
+      }
+
+      const cleanBaseName = active.name.replace(/\s*\(\d+\s*[×x]\s*\d+\)\s*$/, '').trim();
+      get().addDevicePreset(
+        {
+          id: `${active.id}-rotated`,
+          name: `${cleanBaseName} (${nextW}×${nextH})`,
+          width: nextW,
+          height: nextH,
+          dpi: active.dpi,
+          category: active.category,
+        },
+        { setActive: true }
+      );
+    },
+
+    saveDevicePresetGlobally: async (preset) => {
+      const prev = get().savedDevicePresets;
+      const next = [
+        ...prev.filter((p) => p.id !== preset.id),
+        preset,
+      ];
+      writeStoredDevicePresets(next);
+      set({ savedDevicePresets: next });
+      if (get().bridgeOnline) {
+        try {
+          const persisted = await bridgeApi.saveUserDevicePresets(next);
+          writeStoredDevicePresets(persisted);
+          set({ savedDevicePresets: persisted });
+        } catch {
+          // localStorage fallback already saved
+        }
+      }
+    },
+
+    removeSavedDevicePreset: async (presetId) => {
+      const next = get().savedDevicePresets.filter((p) => p.id !== presetId);
+      writeStoredDevicePresets(next);
+      set({ savedDevicePresets: next });
+      if (get().bridgeOnline) {
+        try {
+          const persisted = await bridgeApi.saveUserDevicePresets(next);
+          writeStoredDevicePresets(persisted);
+          set({ savedDevicePresets: persisted });
+        } catch {
+          // localStorage fallback already saved
+        }
+      }
     },
 
     updateCanvasConfig: (partial) => {

@@ -226,6 +226,20 @@ export const LeftSidebar: React.FC = () => {
 
   const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
   const [hierarchySearch, setHierarchySearch] = useState('');
+  const hierarchySearchInputRef = useRef<HTMLInputElement>(null);
+  const hierarchySearchFocusTrigger = useStudioStore(
+    (s) => s.hierarchySearchFocusTrigger
+  );
+
+  React.useEffect(() => {
+    if (hierarchySearchFocusTrigger > 0 && leftTab === 'hierarchy') {
+      const id = window.setTimeout(() => {
+        hierarchySearchInputRef.current?.focus();
+        hierarchySearchInputRef.current?.select();
+      }, 30);
+      return () => window.clearTimeout(id);
+    }
+  }, [hierarchySearchFocusTrigger, leftTab]);
   const [collapsedFeatures, setCollapsedFeatures] = useState<Record<string, boolean>>({});
   const [collapsedScreenAlts, setCollapsedScreenAlts] = useState<
     Record<string, boolean>
@@ -1990,6 +2004,7 @@ export const LeftSidebar: React.FC = () => {
 
           <div className="px-2 py-1.5 border-b border-zinc-800/70 shrink-0 flex items-center gap-1.5">
             <input
+              ref={hierarchySearchInputRef}
               type="text"
               placeholder={
                 hierarchyNodeCount > 0

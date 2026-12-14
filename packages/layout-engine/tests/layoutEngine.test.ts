@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ButtonComponent,
+  createBlankProject,
+  createDefaultComponent,
+  createNode,
   createRectTransform,
-  createStarterProject,
+  createStretchFullRectTransform,
   DEFAULT_CANVAS_CONFIG,
+  ImageComponent,
+  TmpTextComponent,
 } from '@unity-ui-studio/schema';
 import {
   applyAnchorPreset,
@@ -251,36 +257,83 @@ describe('9-Slice exact Unity border math & clamping', () => {
 
 describe('Prefab expansion, overrides, and tree layout resolution', () => {
   it('expands prefab instances with overrides and resolves complete screen layout', () => {
-    const project = createStarterProject();
-    const shop = project.screens['screen_shop_main'];
+    const project = createBlankProject('Prefab Expansion Test');
+    const screen = Object.values(project.screens)[0];
+
+    const prefBg = createDefaultComponent('Image') as ImageComponent;
+    const prefBtn = createDefaultComponent('Button') as ButtonComponent;
+    prefBtn.targetGraphicNodeId = 'pbtn_root';
+    const prefRoot = createNode(
+      'PrimaryActionButton',
+      null,
+      { sizeDelta: { x: 460, y: 120 } },
+      [prefBg, prefBtn],
+      'pbtn_root'
+    );
+    prefRoot.childrenIds = ['pbtn_label'];
+    const prefTxt = createDefaultComponent('TMP_Text') as TmpTextComponent;
+    prefTxt.text = 'Action';
+    const prefLbl = createNode(
+      'Label',
+      'pbtn_root',
+      createStretchFullRectTransform(),
+      [prefTxt],
+      'pbtn_label'
+    );
+    project.prefabs['prefab_btn'] = {
+      id: 'prefab_btn',
+      name: 'PrimaryActionButton',
+      category: 'Buttons',
+      source: 'local',
+      rootNodeId: 'pbtn_root',
+      nodes: { pbtn_root: prefRoot, pbtn_label: prefLbl },
+    };
+
+    const instNode = createNode(
+      'Btn_Details',
+      screen.rootNodeId,
+      { sizeDelta: { x: 460, y: 120 } },
+      [],
+      'btn_details'
+    );
+    instNode.prefabInstance = {
+      prefabId: 'prefab_btn',
+      overrides: [
+        {
+          targetSourceNodeId: 'pbtn_label',
+          propertyPath: 'component:TMP_Text.text',
+          value: 'Inspect Details',
+        },
+      ],
+    };
+    screen.nodes['btn_details'] = instNode;
+    screen.nodes[screen.rootNodeId].childrenIds.push('btn_details');
+
     const expanded = expandNodeTreeWithPrefabs(
-      shop.rootNodeId,
-      shop.nodes,
+      screen.rootNodeId,
+      screen.nodes,
       project.prefabs
     );
 
-    // Instance root exists and inherits Button & Image components
-    const detailsBtn = expanded.nodes['shop_btn_details'];
+    const detailsBtn = expanded.nodes['btn_details'];
     expect(detailsBtn).toBeDefined();
     expect(detailsBtn.components.some((c) => c.type === 'Button')).toBe(true);
 
-    // Expanded child receives text override from prefab instance
-    const detailsLabel = expanded.nodes['shop_btn_details::pbtn_label'];
+    const detailsLabel = expanded.nodes['btn_details::pbtn_label'];
     expect(detailsLabel).toBeDefined();
     const tmpText = detailsLabel.components.find((c) => c.type === 'TMP_Text');
     expect(tmpText && tmpText.type === 'TMP_Text' && tmpText.text).toBe(
-      'Inspect Bundle'
+      'Inspect Details'
     );
 
-    // Full tree layout resolves cleanly on 1080x2160
-    const rects = resolveTreeLayout(shop.rootNodeId, expanded.nodes, {
+    const rects = resolveTreeLayout(screen.rootNodeId, expanded.nodes, {
       x: 1080,
       y: 2160,
     });
-    expect(rects[shop.rootNodeId].width).toBeCloseTo(1080, 4);
-    expect(rects[shop.rootNodeId].height).toBeCloseTo(2160, 4);
-    expect(rects['shop_btn_details::pbtn_label'].width).toBeCloseTo(460, 4);
-    expect(rects['shop_btn_details::pbtn_label'].height).toBeCloseTo(120, 4);
+    expect(rects[screen.rootNodeId].width).toBeCloseTo(1080, 4);
+    expect(rects[screen.rootNodeId].height).toBeCloseTo(2160, 4);
+    expect(rects['btn_details::pbtn_label'].width).toBeCloseTo(460, 4);
+    expect(rects['btn_details::pbtn_label'].height).toBeCloseTo(120, 4);
   });
 });
 

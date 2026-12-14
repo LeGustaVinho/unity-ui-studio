@@ -1,4 +1,5 @@
 import {
+  DevicePreset,
   FontAsset,
   PrefabAsset,
   ScreenDocument,
@@ -21,6 +22,13 @@ export type {
   UnitySyncJobSnapshot,
 };
 
+export interface RecentProjectEntry {
+  id: string;
+  name: string;
+  dirPath: string;
+  lastOpenedAt: string;
+}
+
 export interface BridgeHealth {
   ok: boolean;
   workspaceConfigured: boolean;
@@ -28,6 +36,8 @@ export interface BridgeHealth {
   unityEditorConnected: boolean;
   defaultUnityProjectPath: string | null;
   defaultUnityScanFolders?: string[] | null;
+  recentProjects?: RecentProjectEntry[];
+  savedDevicePresets?: DevicePreset[];
 }
 
 export interface WorkspaceConfigResponse {
@@ -37,6 +47,8 @@ export interface WorkspaceConfigResponse {
   defaultUnityProjectPath?: string | null;
   defaultUnityScanFolders?: string[] | null;
   projects?: BridgeProjectSummary[];
+  recentProjects?: RecentProjectEntry[];
+  savedDevicePresets?: DevicePreset[];
 }
 
 export interface BridgeProjectSummary {
@@ -46,6 +58,32 @@ export interface BridgeProjectSummary {
   featureCount: number;
   screenCount: number;
   prefabCount: number;
+  projectDir?: string;
+  isExternal?: boolean;
+}
+
+export type OpenProjectPathResponse =
+  | {
+      kind: 'opened';
+      project: UIStudioProject;
+      projectDir: string;
+      projects: BridgeProjectSummary[];
+      recentProjects: RecentProjectEntry[];
+    }
+  | {
+      kind: 'multi-project';
+      dirPath: string;
+      projects: BridgeProjectSummary[];
+    }
+  | {
+      kind: 'empty-folder';
+      dirPath: string;
+    };
+
+export interface LoadProjectResponse {
+  project: UIStudioProject;
+  projectDir?: string;
+  recentProjects?: RecentProjectEntry[];
 }
 
 export class BridgeApiError extends Error {
@@ -121,6 +159,52 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+async function fetchJsonWithProgress<T>(
+  url: string,
+  init?: RequestInit,
+  onDownloadProgress?: (receivedBytes: number, totalBytes: number) => void
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept-Language': getLocale(),
+        'X-UIStudio-Client-Id': BRIDGE_CLIENT_ID,
+        ...(init?.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    throw new BridgeApiError(t('bridge.cannotReach'), 0, [
+      err instanceof Error ? err.message : String(err),
+    ]);
+  }
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  const totalBytes = Number(res.headers.get('Content-Length') ?? 0);
+  if (!onDownloadProgress || !res.body) {
+    return (await res.json()) as T;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let received = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      received += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+      onDownloadProgress(received, totalBytes);
+    }
+  }
+  text += decoder.decode();
+  return JSON.parse(text) as T;
+}
+
 export const bridgeApi = {
   async checkHealth(): Promise<BridgeHealth | null> {
     try {
@@ -162,10 +246,80 @@ export const bridgeApi = {
   },
 
   async loadProject(id: string): Promise<UIStudioProject> {
-    const res = await fetchJson<{ project: UIStudioProject }>(
+    const res = await fetchJson<LoadProjectResponse>(
       `/api/projects/${encodeURIComponent(id)}`
     );
     return res.project;
+  },
+
+  async loadProjectWithProgress(
+    id: string,
+    opts?: {
+      loadId?: string;
+      onDownloadProgress?: (receivedBytes: number, totalBytes: number) => void;
+    }
+  ): Promise<LoadProjectResponse> {
+    const qs = opts?.loadId ? `?loadId=${encodeURIComponent(opts.loadId)}` : '';
+    return await fetchJsonWithProgress<LoadProjectResponse>(
+      `/api/projects/${encodeURIComponent(id)}${qs}`,
+      undefined,
+      opts?.onDownloadProgress
+    );
+  },
+
+  async openProjectAtPath(
+    targetPath: string,
+    opts?: {
+      loadId?: string;
+      createIfEmpty?: boolean;
+      projectName?: string;
+      onDownloadProgress?: (receivedBytes: number, totalBytes: number) => void;
+    }
+  ): Promise<OpenProjectPathResponse> {
+    return await fetchJsonWithProgress<OpenProjectPathResponse>(
+      '/api/projects/open-path',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          path: targetPath,
+          loadId: opts?.loadId,
+          createIfEmpty: Boolean(opts?.createIfEmpty),
+          projectName: opts?.projectName,
+        }),
+      },
+      opts?.onDownloadProgress
+    );
+  },
+
+  async getRecentProjects(): Promise<RecentProjectEntry[]> {
+    const res = await fetchJson<{ recentProjects: RecentProjectEntry[] }>(
+      '/api/workspace/recent'
+    );
+    return res.recentProjects ?? [];
+  },
+
+  async clearRecentProjects(): Promise<void> {
+    await fetchJson<{ ok: boolean }>('/api/workspace/recent', {
+      method: 'DELETE',
+    });
+  },
+
+  async getSavedDevicePresets(): Promise<DevicePreset[]> {
+    const res = await fetchJson<{ savedDevicePresets: DevicePreset[] }>(
+      '/api/workspace/device-presets'
+    );
+    return res.savedDevicePresets ?? [];
+  },
+
+  async saveUserDevicePresets(presets: DevicePreset[]): Promise<DevicePreset[]> {
+    const res = await fetchJson<{ ok: boolean; savedDevicePresets: DevicePreset[] }>(
+      '/api/workspace/device-presets',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ presets }),
+      }
+    );
+    return res.savedDevicePresets ?? [];
   },
 
   async loadScreen(
@@ -188,13 +342,25 @@ export const bridgeApi = {
 
   async createProject(
     name: string,
-    project?: UIStudioProject
-  ): Promise<UIStudioProject> {
-    const res = await fetchJson<{ project: UIStudioProject }>('/api/projects', {
+    project?: UIStudioProject,
+    targetDir?: string
+  ): Promise<{
+    project: UIStudioProject;
+    projectDir?: string;
+    recentProjects?: RecentProjectEntry[];
+  }> {
+    return await fetchJson<{
+      project: UIStudioProject;
+      projectDir?: string;
+      recentProjects?: RecentProjectEntry[];
+    }>('/api/projects', {
       method: 'POST',
-      body: JSON.stringify({ name, project }),
+      body: JSON.stringify({
+        name,
+        project,
+        ...(targetDir ? { targetDir } : {}),
+      }),
     });
-    return res.project;
   },
 
   async saveProject(project: UIStudioProject): Promise<UIStudioProject> {
@@ -236,9 +402,10 @@ export const bridgeApi = {
     );
   },
 
-  async deleteProject(id: string): Promise<void> {
+  async deleteProject(id: string, unlinkOnly = false): Promise<void> {
+    const qs = unlinkOnly ? '?unlinkOnly=1' : '';
     await fetchJson<{ ok: boolean }>(
-      `/api/projects/${encodeURIComponent(id)}`,
+      `/api/projects/${encodeURIComponent(id)}${qs}`,
       {
         method: 'DELETE',
       }

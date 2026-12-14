@@ -2,15 +2,13 @@ import {
   AlternativeKind,
   buildOriginalNodeMapFromPrefab,
   CanvasScalerConfig,
+  createBlankProject,
   createId,
   createScreenDocument,
-  DEFAULT_CANVAS_CONFIG,
-  DEFAULT_DEVICE_PRESETS,
   DevicePreset,
   FeatureGroup,
   PopupOptions,
   PrefabAsset,
-  SCHEMA_VERSION,
   ScreenAlternative,
   ScreenDocument,
   ScreenKind,
@@ -52,36 +50,7 @@ export function assertValidProject(project: UIStudioProject): void {
   }
 }
 
-export function createBlankProject(name: string): UIStudioProject {
-  const now = new Date().toISOString();
-  const featureId = createId('feat');
-  const screen = createScreenDocument(featureId, 'MainScreen', 'screen');
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    id: createId('proj'),
-    name: name.trim() || 'Untitled Project',
-    createdAt: now,
-    updatedAt: now,
-    canvasConfig: cloneProject(DEFAULT_CANVAS_CONFIG),
-    devicePresets: cloneProject(DEFAULT_DEVICE_PRESETS),
-    activeDevicePresetId: DEFAULT_DEVICE_PRESETS[0].id,
-    assets: { sprites: {}, fonts: {} },
-    prefabs: {},
-    features: {
-      [featureId]: {
-        id: featureId,
-        name: 'Main',
-        description: '',
-        color: '#3b82f6',
-        screenIds: [screen.id],
-        entryScreenId: screen.id,
-      },
-    },
-    featureOrder: [featureId],
-    screens: { [screen.id]: screen },
-    transitions: {},
-  };
-}
+export { createBlankProject };
 
 export function updateCanvasConfigOp(
   project: UIStudioProject,

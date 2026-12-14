@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, FolderCheck, FolderOpen, Loader2, X } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { useI18n } from '../../i18n';
+import { runOpenProjectFolderFlow } from '../../utils/projectOpenFlow';
 
 export const WorkspaceRootModal: React.FC = () => {
   const { t } = useI18n();
@@ -163,6 +164,23 @@ export const WorkspaceRootModal: React.FC = () => {
               <span>{error}</span>
             </div>
           )}
+
+          <div className="pt-2 border-t border-zinc-800/80 space-y-2">
+            <div className="text-[11px] text-zinc-400">
+              {t('modal.workspace.orOpenProject')}
+            </div>
+            <button
+              type="button"
+              data-testid="workspace-open-any-folder-btn"
+              onClick={() => {
+                void runOpenProjectFolderFlow();
+              }}
+              className="w-full px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 hover:border-blue-500/50 text-xs font-medium text-blue-300 flex items-center justify-center gap-2 cursor-pointer transition"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              {t('modal.workspace.openExistingProjectBtn')}
+            </button>
+          </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800/80">
             {!isMandatory && (

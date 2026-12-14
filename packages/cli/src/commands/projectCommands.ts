@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Command } from 'commander';
 import {
   CanvasScalerConfig,
-  createStarterProject,
+  createBlankProject,
   DevicePreset,
   UIStudioProject,
   validateProject,
@@ -15,7 +15,6 @@ import { formatTable } from '../core/output.js';
 import {
   addDevicePresetOp,
   addFeatureOp,
-  createBlankProject,
   deleteFeatureOp,
   removeDevicePresetOp,
   reorderFeaturesOp,
@@ -166,20 +165,18 @@ export function registerProjectAndWorkspaceCommands(program: Command): void {
 
   project
     .command('create <name>')
-    .description('Create a new project (starter Monster Market example or blank)')
-    .option('--blank', 'Create an empty project with a single MainScreen instead of the starter example')
+    .description('Create a new blank Unity UI Studio project')
+    .option('--blank', 'Create an empty project with a single MainScreen (default)')
     .option('--use', 'Also set the new project as active in CLI context')
     .action(
       withCliAction(
         'project.create',
         async ({ globalOpts }, name: string, opts: { blank?: boolean; use?: boolean }) => {
           const backend = await connectBackend(globalOpts);
-          const draft = opts.blank
-            ? createBlankProject(name)
-            : createStarterProject(name);
+          const draft = createBlankProject(name);
           if (globalOpts.dryRun) {
             return {
-              data: { id: draft.id, name: draft.name, blank: Boolean(opts.blank) },
+              data: { id: draft.id, name: draft.name, blank: true },
               text: () => `[dry-run] Would create project "${draft.name}" [${draft.id}]`,
             };
           }

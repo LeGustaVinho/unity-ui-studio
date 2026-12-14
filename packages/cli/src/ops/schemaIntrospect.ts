@@ -421,7 +421,7 @@ export function getAiGuideMarkdown(): string {
 
 ## Core Principles
 - Pass \`--json\` on any command for deterministic \`{ ok, command, data, warnings?, error? }\` output.
-- All refs accept **ID, exact Name, or Path** (e.g. \`"Monster Market/ShopMainScreen"\`, \`"Header/Title"\`, \`"List/Item[1]"\`, \`"inst_123::src_456"\`).
+- All refs accept **ID, exact Name, or Path** (e.g. \`"Main/MainScreen"\`, \`"Header/Title"\`, \`"List/Item[1]"\`, \`"inst_123::src_456"\`).
 - Unity uGUI coordinates are **Y-up** (\`+Y\` = up, \`-Y\` = down), pivot \`(0,0)\` = bottom-left, \`(1,1)\` = top-right.
 - Colors accept \`#RRGGBB\`, \`#RRGGBBAA\`, \`rgba(...)\`, or Unity \`{r,g,b,a}\` (0..1).
 - Unity allows at most **1 MaskableGraphic** (\`Image\`, \`RawImage\`, or \`TMP_Text\`) per GameObject. Put text on a child node of an Image/Button.

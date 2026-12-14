@@ -1,9 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { useStudioStore } from './store/useStudioStore';
+import { FolderOpen, Plus } from 'lucide-react';
+import {
+  LeftTab,
+  SettingsTab,
+  useStudioStore,
+  WorkspaceMode,
+} from './store/useStudioStore';
 import {
   setLocale,
   syncInitialDocumentLocale,
   t,
+  useI18n,
 } from './i18n';
 import { TopBar } from './components/layout/TopBar';
 import { LeftSidebar } from './components/layout/LeftSidebar';
@@ -21,18 +28,62 @@ import { WorkspaceRootModal } from './components/modals/WorkspaceRootModal';
 import { StudioDialogModal } from './components/modals/StudioDialogModal';
 import { UpdateModal } from './components/modals/UpdateModal';
 import { WhatsNewModal } from './components/modals/WhatsNewModal';
-import { useDialogStore } from './store/useDialogStore';
+import { SettingsModal } from './components/modals/SettingsModal';
+import { ProjectLoadingOverlay } from './components/modals/ProjectLoadingOverlay';
+import { FolderProjectsPickerModal } from './components/modals/FolderProjectsPickerModal';
+import { KeyboardShortcutsModal } from './components/modals/KeyboardShortcutsModal';
+import { openPromptDialog, useDialogStore } from './store/useDialogStore';
 import { useUpdateStore } from './store/useUpdateStore';
+import {
+  runNewProjectFlow,
+  runOpenProjectFileFlow,
+  runOpenProjectFolderFlow,
+  runRenameProjectFlow,
+} from './utils/projectOpenFlow';
 
 export const App: React.FC = () => {
+  const { t: tr } = useI18n();
   const mode = useStudioStore((s) => s.mode);
+  const showLeftSidebar = useStudioStore((s) => s.showLeftSidebar);
+  const showRightInspector = useStudioStore((s) => s.showRightInspector);
   const leftPanelWidth = useStudioStore((s) => s.leftPanelWidth);
   const rightPanelWidth = useStudioStore((s) => s.rightPanelWidth);
   const setLeftPanelWidth = useStudioStore((s) => s.setLeftPanelWidth);
   const setRightPanelWidth = useStudioStore((s) => s.setRightPanelWidth);
   const toastMessage = useStudioStore((s) => s.toastMessage);
   const bootstrap = useStudioStore((s) => s.bootstrap);
+
+  // Fields synced to Electron native menu bar
+  const showAnchors = useStudioStore((s) => s.showAnchors);
+  const showGrid = useStudioStore((s) => s.showGrid);
+  const showComments = useStudioStore((s) => s.showComments);
+  const advancedMode = useStudioStore((s) => s.advancedMode);
+  const leftTab = useStudioStore((s) => s.leftTab);
+  const activeDevicePresetId = useStudioStore(
+    (s) => s.project.activeDevicePresetId
+  );
+  const devicePresets = useStudioStore((s) => s.project.devicePresets);
+  const activeProjectDir = useStudioStore((s) => s.activeProjectDir);
+  const recentProjects = useStudioStore((s) => s.recentProjects);
+
+  // Empty workspace detection (no Monster Market auto-creation)
+  const bridgeOnline = useStudioStore((s) => s.bridgeOnline);
+  const workspaceConfigured = useStudioStore((s) => s.workspaceConfigured);
+  const hasLoadedWorkspaceProjects = useStudioStore(
+    (s) => s.hasLoadedWorkspaceProjects
+  );
+  const projectList = useStudioStore((s) => s.projectList);
+  const projectLoading = useStudioStore((s) => s.projectLoading);
+
   const [whatsNewTrigger, setWhatsNewTrigger] = useState(0);
+
+  const showEmptyWorkspaceState =
+    bridgeOnline &&
+    workspaceConfigured &&
+    hasLoadedWorkspaceProjects &&
+    projectList.length === 0 &&
+    !activeProjectDir &&
+    !projectLoading?.active;
 
   useEffect(() => {
     syncInitialDocumentLocale();
@@ -44,11 +95,239 @@ export const App: React.FC = () => {
         useStudioStore.getState().setAgentPluginModalOpen(true),
       openWhatsNew: () => setWhatsNewTrigger((n) => n + 1),
     };
+    window.__uistudioCommands = {
+      run: (command: string, payload?: unknown) => {
+        const state = useStudioStore.getState();
+        const data = (payload ?? {}) as Record<string, unknown>;
+        switch (command) {
+          // File
+          case 'file.newProject':
+            void runNewProjectFlow();
+            break;
+          case 'file.openProjectFolder':
+            void runOpenProjectFolderFlow();
+            break;
+          case 'file.openProjectFile':
+            void runOpenProjectFileFlow();
+            break;
+          case 'file.openRecent': {
+            const dirPath =
+              typeof data.dirPath === 'string' ? data.dirPath : '';
+            const id = typeof data.id === 'string' ? data.id : '';
+            if (dirPath) {
+              void state.openProjectFromPath(dirPath);
+            } else if (id) {
+              void state.openProjectById(id);
+            }
+            break;
+          }
+          case 'file.clearRecent':
+            void state.clearRecentProjects();
+            break;
+          case 'file.save':
+            void state.saveNow().then(() => {
+              useStudioStore.getState().showToast(t('toast.projectSaved'));
+            });
+            break;
+          case 'file.renameProject':
+            void runRenameProjectFlow();
+            break;
+          case 'file.openUnitySync':
+            state.setUnitySyncModalOpen(true);
+            break;
+          case 'file.importUnityPrefab':
+            state.openImportUnityPrefabModal();
+            break;
+          case 'file.openExport':
+            state.setExportModalOpen(true);
+            break;
+          case 'file.openWorkspaceRoot':
+            state.setWorkspaceModalOpen(true);
+            break;
+
+          // Edit
+          case 'edit.duplicate':
+            state.duplicateSelectedNode();
+            break;
+          case 'edit.deleteSelected':
+            if (state.selectedNodeIds.length > 0) {
+              state.deleteNodes(state.selectedNodeIds);
+            }
+            break;
+          case 'edit.groupAsTemplate': {
+            const firstId = state.selectedNodeIds[0];
+            if (firstId) {
+              void (async () => {
+                const name = await openPromptDialog({
+                  title: t('hierarchy.groupNodeAsTemplateTooltip'),
+                  message: t('hierarchy.groupNodeAsTemplateTooltip'),
+                  defaultValue: 'NewTemplate',
+                  confirmLabel: t('common.create'),
+                });
+                if (name) {
+                  useStudioStore.getState().groupNodeAsPrefab(firstId, name);
+                }
+              })();
+            }
+            break;
+          }
+          case 'edit.newFeature':
+            void (async () => {
+              const name = await openPromptDialog({
+                title: t('sidebar.addFeatureTooltip'),
+                message: t('sidebar.featureNamePrompt'),
+                defaultValue: '',
+                confirmLabel: t('common.create'),
+              });
+              if (name) useStudioStore.getState().addFeature(name);
+            })();
+            break;
+          case 'edit.newScreen':
+          case 'edit.newPopup': {
+            const kind = command === 'edit.newPopup' ? 'popup' : 'screen';
+            const featId =
+              state.activeFeatureId ??
+              state.project.featureOrder[0] ??
+              Object.keys(state.project.features)[0];
+            if (!featId) break;
+            void (async () => {
+              const name = await openPromptDialog({
+                title:
+                  kind === 'popup'
+                    ? t('sidebar.addOverlayPopupTooltip')
+                    : t('sidebar.addFullscreenScreenTooltip'),
+                message: t('sidebar.newScreenPrompt', {
+                  kind: kind === 'popup' ? t('common.popup') : t('common.screen'),
+                }),
+                defaultValue:
+                  kind === 'popup'
+                    ? t('sidebar.newPopupDefault')
+                    : t('sidebar.newScreenDefault'),
+                confirmLabel: t('common.create'),
+              });
+              if (name) {
+                useStudioStore.getState().addScreenOrPopup(featId, name, kind);
+              }
+            })();
+            break;
+          }
+          case 'edit.findInHierarchy':
+            state.triggerHierarchySearchFocus();
+            break;
+
+          // View
+          case 'view.setMode': {
+            const nextMode = data.mode as WorkspaceMode | undefined;
+            if (nextMode === 'design' || nextMode === 'flow' || nextMode === 'play') {
+              state.setMode(nextMode);
+            }
+            break;
+          }
+          case 'view.toggleAnchors':
+            state.setShowAnchors(!state.showAnchors);
+            break;
+          case 'view.toggleGrid':
+            state.setShowGrid(!state.showGrid);
+            break;
+          case 'view.toggleComments':
+            state.setShowComments(!state.showComments);
+            break;
+          case 'view.toggleAdvancedMode':
+            state.setAdvancedMode(!state.advancedMode);
+            break;
+          case 'view.selectDevicePreset':
+            if (typeof data.id === 'string' && data.id) {
+              state.setActiveDevicePreset(data.id);
+            }
+            break;
+          case 'view.rotateOrientation':
+            state.flipActiveDeviceOrientation();
+            break;
+
+          // Window
+          case 'window.toggleLeftSidebar':
+            state.setShowLeftSidebar(!state.showLeftSidebar);
+            break;
+          case 'window.toggleRightInspector':
+            state.setShowRightInspector(!state.showRightInspector);
+            break;
+          case 'window.setLeftTab': {
+            const tab = data.tab as LeftTab | undefined;
+            if (
+              tab === 'features' ||
+              tab === 'hierarchy' ||
+              tab === 'assets' ||
+              tab === 'comments'
+            ) {
+              state.setMode('design');
+              state.setShowLeftSidebar(true);
+              state.setLeftTab(tab);
+            }
+            break;
+          }
+          case 'window.resetPanelLayout':
+            state.resetPanelLayout();
+            break;
+
+          // App / Help
+          case 'app.openSettings': {
+            const tab = (data.tab as SettingsTab | undefined) ?? 'general';
+            state.openSettingsModal(tab);
+            break;
+          }
+          case 'help.openShortcuts':
+            state.setShortcutsModalOpen(true);
+            break;
+          default:
+            break;
+        }
+      },
+    };
     return () => {
       delete window.__uistudioI18n;
       delete window.__uistudioModals;
+      delete window.__uistudioCommands;
     };
   }, []);
+
+  // Keep Electron native menu checkmarks, screen presets & recent projects in sync
+  useEffect(() => {
+    if (!window.uistudioDesktop?.syncMenuState) return;
+    void window.uistudioDesktop
+      .syncMenuState({
+        mode,
+        showAnchors,
+        showGrid,
+        showComments,
+        advancedMode,
+        showLeftSidebar,
+        showRightInspector,
+        leftTab,
+        activeDevicePresetId,
+        devicePresets: devicePresets.map((d) => ({
+          id: d.id,
+          name: d.name,
+          width: d.width,
+          height: d.height,
+        })),
+        activeProjectDir,
+        recentProjects,
+      })
+      .catch(() => undefined);
+  }, [
+    mode,
+    showAnchors,
+    showGrid,
+    showComments,
+    advancedMode,
+    showLeftSidebar,
+    showRightInspector,
+    leftTab,
+    activeDevicePresetId,
+    devicePresets,
+    activeProjectDir,
+    recentProjects,
+  ]);
 
   useEffect(() => {
     void bootstrap();
@@ -120,6 +399,66 @@ export const App: React.FC = () => {
         e.preventDefault();
         void state.saveNow();
         state.showToast(t('toast.projectSaved'));
+        return;
+      }
+      if (mod && (e.key === ',' || e.code === 'Comma')) {
+        e.preventDefault();
+        state.openSettingsModal('general');
+        return;
+      }
+      if (mod && (e.key === '/' || e.code === 'Slash')) {
+        e.preventDefault();
+        state.setShortcutsModalOpen(!state.shortcutsModalOpen);
+        return;
+      }
+      if (mod && !e.shiftKey && (keyLower === 'o' || e.code === 'KeyO')) {
+        e.preventDefault();
+        void runOpenProjectFolderFlow();
+        return;
+      }
+      if (mod && !e.shiftKey && (keyLower === 'n' || e.code === 'KeyN')) {
+        e.preventDefault();
+        void runNewProjectFlow();
+        return;
+      }
+      if (mod && !e.shiftKey && (keyLower === 'e' || e.code === 'KeyE')) {
+        e.preventDefault();
+        state.setExportModalOpen(true);
+        return;
+      }
+      if (mod && e.shiftKey && (keyLower === 'u' || e.code === 'KeyU')) {
+        e.preventDefault();
+        state.setUnitySyncModalOpen(true);
+        return;
+      }
+      if (mod && !e.shiftKey && (keyLower === 'b' || e.code === 'KeyB')) {
+        e.preventDefault();
+        state.setShowLeftSidebar(!state.showLeftSidebar);
+        return;
+      }
+      if (mod && (e.key === '\\' || e.code === 'Backslash')) {
+        e.preventDefault();
+        state.setShowRightInspector(!state.showRightInspector);
+        return;
+      }
+      if (mod && !e.shiftKey && (keyLower === 'f' || e.code === 'KeyF')) {
+        e.preventDefault();
+        state.triggerHierarchySearchFocus();
+        return;
+      }
+      if (mod && !e.shiftKey && (e.code === 'Digit1' || e.key === '1')) {
+        e.preventDefault();
+        state.setMode('design');
+        return;
+      }
+      if (mod && !e.shiftKey && (e.code === 'Digit2' || e.key === '2')) {
+        e.preventDefault();
+        state.setMode('flow');
+        return;
+      }
+      if (mod && !e.shiftKey && (e.code === 'Digit3' || e.key === '3')) {
+        e.preventDefault();
+        state.setMode('play');
         return;
       }
 
@@ -249,36 +588,90 @@ export const App: React.FC = () => {
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#16171b] text-zinc-100">
       <TopBar />
 
-      <main className="flex-1 flex overflow-hidden min-h-0">
-        {mode === 'design' && (
+      <main className="flex-1 flex overflow-hidden min-h-0 relative">
+        {showEmptyWorkspaceState ? (
+          <div
+            data-testid="empty-workspace-state"
+            className="flex-1 flex items-center justify-center p-6 bg-[#14151a]"
+          >
+            <div className="max-w-md w-full rounded-xl bg-[#1c1d23] border border-zinc-800 shadow-2xl p-6 text-center space-y-4">
+              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center font-bold text-lg text-white mx-auto shadow">
+                UI
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-base font-semibold text-zinc-100">
+                  {tr('emptyWorkspace.title')}
+                </h2>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  {tr('emptyWorkspace.subtitle')}
+                </p>
+              </div>
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
+                <button
+                  type="button"
+                  data-testid="empty-create-project-btn"
+                  onClick={() => void runNewProjectFlow()}
+                  className="w-full sm:w-auto px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  {tr('emptyWorkspace.createProject')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="empty-open-folder-btn"
+                  onClick={() => void runOpenProjectFolderFlow()}
+                  className="w-full sm:w-auto px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <FolderOpen className="w-4 h-4 text-blue-400" />
+                  {tr('emptyWorkspace.openFolder')}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
           <>
-            <LeftSidebar />
-            <ResizeHandleBar
-              side="left"
-              width={leftPanelWidth}
-              minWidth={220}
-              maxWidth={580}
-              onResize={setLeftPanelWidth}
-            />
-            <ViewportStage />
-            <ResizeHandleBar
-              side="right"
-              width={rightPanelWidth}
-              minWidth={250}
-              maxWidth={520}
-              onResize={setRightPanelWidth}
-            />
-            <RightInspector />
+            {mode === 'design' && (
+              <>
+                {showLeftSidebar && (
+                  <>
+                    <LeftSidebar />
+                    <ResizeHandleBar
+                      side="left"
+                      width={leftPanelWidth}
+                      minWidth={220}
+                      maxWidth={580}
+                      onResize={setLeftPanelWidth}
+                    />
+                  </>
+                )}
+                <ViewportStage />
+                {showRightInspector && (
+                  <>
+                    <ResizeHandleBar
+                      side="right"
+                      width={rightPanelWidth}
+                      minWidth={250}
+                      maxWidth={520}
+                      onResize={setRightPanelWidth}
+                    />
+                    <RightInspector />
+                  </>
+                )}
+              </>
+            )}
+
+            {mode === 'flow' && <FlowMapView />}
+
+            {mode === 'play' && <PrototypePlayer />}
           </>
         )}
-
-        {mode === 'flow' && <FlowMapView />}
-
-        {mode === 'play' && <PrototypePlayer />}
       </main>
 
       {/* Modals */}
       <WorkspaceRootModal />
+      <FolderProjectsPickerModal />
+      <SettingsModal />
+      <KeyboardShortcutsModal />
       <NineSliceEditorModal />
       <UnitySyncModal />
       <AgentPluginModal />
@@ -287,6 +680,7 @@ export const App: React.FC = () => {
       <StudioDialogModal />
       <UpdateModal />
       <WhatsNewModal manualTriggerCount={whatsNewTrigger} />
+      <ProjectLoadingOverlay />
 
       {/* Toast Notification */}
       {toastMessage && (

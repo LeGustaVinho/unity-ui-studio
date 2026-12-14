@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createStarterProject, validateProject } from '@unity-ui-studio/schema';
+import { validateProject } from '@unity-ui-studio/schema';
 import {
   addCommentOp,
   addCommentReplyOp,
@@ -147,8 +147,8 @@ describe('headless domain operations (full app parity)', () => {
     expect(validateProject(proj).success).toBe(true);
   });
 
-  it('validates starter project cleanly', () => {
-    const starter = createStarterProject('Starter');
-    expect(validateProject(starter).success).toBe(true);
+  it('validates blank project cleanly', () => {
+    const blank = createBlankProject('Blank');
+    expect(validateProject(blank).success).toBe(true);
   });
 });

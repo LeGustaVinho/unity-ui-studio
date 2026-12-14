@@ -16,7 +16,6 @@ import {
   LayoutElementComponent,
   MaskComponent,
   MaskingShapeComponent,
-  PrefabAsset,
   RawImageComponent,
   RectMask2DComponent,
   RectTransformData,
@@ -117,6 +116,277 @@ export const DEFAULT_DEVICE_PRESETS: DevicePreset[] = [
     category: 'desktop',
   },
 ];
+
+/**
+ * Curated catalog of real-world device sizes and aspect ratios available in
+ * the Screen Sizes & Aspect Ratios configurator.
+ */
+export const EXTENDED_DEVICE_PRESETS: DevicePreset[] = [
+  ...DEFAULT_DEVICE_PRESETS,
+  // Mobile (Portrait & Landscape)
+  {
+    id: 'mobile-9-16',
+    name: 'Mobile 9:16 Standard (1080×1920)',
+    width: 1080,
+    height: 1920,
+    dpi: 401,
+    category: 'mobile',
+  },
+  {
+    id: 'iphone-16-pro-max',
+    name: 'iPhone 16 Pro Max (1320×2868)',
+    width: 1320,
+    height: 2868,
+    dpi: 460,
+    category: 'mobile',
+  },
+  {
+    id: 'android-20-9',
+    name: 'Android 20:9 Tall (1080×2400)',
+    width: 1080,
+    height: 2400,
+    dpi: 405,
+    category: 'mobile',
+  },
+  {
+    id: 'mobile-landscape-16-9',
+    name: 'Mobile Landscape 16:9 (1920×1080)',
+    width: 1920,
+    height: 1080,
+    dpi: 401,
+    category: 'mobile',
+  },
+  {
+    id: 'mobile-landscape-19-5-9',
+    name: 'Mobile Landscape 19.5:9 (2556×1179)',
+    width: 2556,
+    height: 1179,
+    dpi: 460,
+    category: 'mobile',
+  },
+  {
+    id: 'mobile-landscape-20-9',
+    name: 'Mobile Landscape 20:9 (2400×1080)',
+    width: 2400,
+    height: 1080,
+    dpi: 405,
+    category: 'mobile',
+  },
+  // Tablet & Foldables
+  {
+    id: 'ipad-landscape',
+    name: 'iPad Landscape 4:3 (2048×1536)',
+    width: 2048,
+    height: 1536,
+    dpi: 264,
+    category: 'tablet',
+  },
+  {
+    id: 'ipad-pro-13-portrait',
+    name: 'iPad Pro 12.9" Portrait (2048×2732)',
+    width: 2048,
+    height: 2732,
+    dpi: 264,
+    category: 'tablet',
+  },
+  {
+    id: 'ipad-pro-13-landscape',
+    name: 'iPad Pro 12.9" Landscape (2732×2048)',
+    width: 2732,
+    height: 2048,
+    dpi: 264,
+    category: 'tablet',
+  },
+  {
+    id: 'galaxy-z-fold-inner',
+    name: 'Foldable Inner ~5:6 (1812×2176)',
+    width: 1812,
+    height: 2176,
+    dpi: 373,
+    category: 'tablet',
+  },
+  {
+    id: 'android-tablet-16-10',
+    name: 'Android Tablet 16:10 (2560×1600)',
+    width: 2560,
+    height: 1600,
+    dpi: 266,
+    category: 'tablet',
+  },
+  // Desktop & Handheld Consoles
+  {
+    id: 'hd-720p',
+    name: 'HD 720p 16:9 (1280×720)',
+    width: 1280,
+    height: 720,
+    dpi: 96,
+    category: 'desktop',
+  },
+  {
+    id: 'steam-deck',
+    name: 'Steam Deck 16:10 (1280×800)',
+    width: 1280,
+    height: 800,
+    dpi: 215,
+    category: 'desktop',
+  },
+  {
+    id: 'desktop-16-10',
+    name: 'Desktop 16:10 WUXGA (1920×1200)',
+    width: 1920,
+    height: 1200,
+    dpi: 110,
+    category: 'desktop',
+  },
+  {
+    id: 'qhd-1440p',
+    name: 'QHD 1440p 16:9 (2560×1440)',
+    width: 2560,
+    height: 1440,
+    dpi: 109,
+    category: 'desktop',
+  },
+  {
+    id: 'ultrawide-21-9',
+    name: 'Ultrawide 21:9 (2560×1080)',
+    width: 2560,
+    height: 1080,
+    dpi: 96,
+    category: 'desktop',
+  },
+  {
+    id: 'uwqhd-21-9',
+    name: 'UWQHD 21:9 (3440×1440)',
+    width: 3440,
+    height: 1440,
+    dpi: 110,
+    category: 'desktop',
+  },
+  {
+    id: 'super-ultrawide-32-9',
+    name: 'Super Ultrawide 32:9 (3840×1080)',
+    width: 3840,
+    height: 1080,
+    dpi: 96,
+    category: 'desktop',
+  },
+  {
+    id: 'uhd-4k',
+    name: '4K UHD 16:9 (3840×2160)',
+    width: 3840,
+    height: 2160,
+    dpi: 163,
+    category: 'desktop',
+  },
+  // Aspect Ratios (Pure / Custom)
+  {
+    id: 'aspect-1-1',
+    name: 'Square 1:1 (1080×1080)',
+    width: 1080,
+    height: 1080,
+    dpi: 96,
+    category: 'custom',
+  },
+  {
+    id: 'aspect-4-3',
+    name: 'Classic 4:3 (1600×1200)',
+    width: 1600,
+    height: 1200,
+    dpi: 96,
+    category: 'custom',
+  },
+  {
+    id: 'aspect-3-4',
+    name: 'Portrait 3:4 (1200×1600)',
+    width: 1200,
+    height: 1600,
+    dpi: 96,
+    category: 'custom',
+  },
+  {
+    id: 'aspect-5-4',
+    name: 'Monitor 5:4 (1280×1024)',
+    width: 1280,
+    height: 1024,
+    dpi: 96,
+    category: 'custom',
+  },
+  {
+    id: 'aspect-21-9-cinema',
+    name: 'Cinema 21:9 (2520×1080)',
+    width: 2520,
+    height: 1080,
+    dpi: 96,
+    category: 'custom',
+  },
+];
+
+const KNOWN_ASPECT_RATIOS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: '1:1', value: 1 },
+  { label: '4:3', value: 4 / 3 },
+  { label: '3:4', value: 3 / 4 },
+  { label: '5:4', value: 5 / 4 },
+  { label: '4:5', value: 4 / 5 },
+  { label: '3:2', value: 3 / 2 },
+  { label: '2:3', value: 2 / 3 },
+  { label: '16:10', value: 16 / 10 },
+  { label: '10:16', value: 10 / 16 },
+  { label: '16:9', value: 16 / 9 },
+  { label: '9:16', value: 9 / 16 },
+  { label: '18:9', value: 2 },
+  { label: '9:18', value: 0.5 },
+  { label: '19.5:9', value: 19.5 / 9 },
+  { label: '9:19.5', value: 9 / 19.5 },
+  { label: '20:9', value: 20 / 9 },
+  { label: '9:20', value: 9 / 20 },
+  { label: '21:9', value: 21 / 9 },
+  { label: '21:9', value: 64 / 27 },
+  { label: '21:9', value: 43 / 18 },
+  { label: '9:21', value: 9 / 21 },
+  { label: '9:21', value: 27 / 64 },
+  { label: '9:21', value: 18 / 43 },
+  { label: '32:9', value: 32 / 9 },
+  { label: '9:32', value: 9 / 32 },
+];
+
+function gcdInt(a: number, b: number): number {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+/**
+ * Formats a human-readable aspect ratio label (e.g. "16:9", "19.5:9", "21:9", "4:3")
+ * for any positive width and height.
+ */
+export function formatAspectRatio(width: number, height: number): string {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return '—';
+  }
+  const ratio = width / height;
+  for (const known of KNOWN_ASPECT_RATIOS) {
+    if (Math.abs(ratio - known.value) / known.value <= 0.015) {
+      return known.label;
+    }
+  }
+  const wInt = Math.round(width);
+  const hInt = Math.round(height);
+  const g = gcdInt(wInt, hInt);
+  const rw = wInt / g;
+  const rh = hInt / g;
+  if (rw <= 32 && rh <= 32) {
+    return `${rw}:${rh}`;
+  }
+  if (ratio >= 1) {
+    return `${ratio.toFixed(2)}:1`;
+  }
+  return `1:${(1 / ratio).toFixed(2)}`;
+}
 
 export const WHITE: RGBA = { r: 1, g: 1, b: 1, a: 1 };
 export const BLACK: RGBA = { r: 0, g: 0, b: 0, a: 1 };
@@ -1316,537 +1586,51 @@ export function createScreenDocument(
 }
 
 /**
- * Generates a rich, interactive starter project showcasing Features, Screens
- * (100% Canvas), Popups (overlay), Reusable Prefab with Overrides, Transitions,
- * and interactive uGUI widgets (Button, Toggle, Slider, InputField, ScrollRect).
+ * Generates a clean blank project with a single Feature ("Main") and one
+ * empty fullscreen Screen ("MainScreen") — no demo or sample content.
  */
-export function createStarterProject(name = 'UI Prototype'): UIStudioProject {
+export function createBlankProject(name = 'Untitled Project'): UIStudioProject {
   const now = new Date().toISOString();
   const projectId = createId('proj');
-  const featureId = 'feat_shop';
-
-  // Reusable Prefab: PrimaryActionButton
-  const prefabId = 'prefab_primary_btn';
-  const prefRootId = 'pbtn_root';
-  const prefLblId = 'pbtn_label';
-  const prefBg = createDefaultComponent('Image') as ImageComponent;
-  prefBg.color = { r: 0.22, g: 0.55, b: 0.96, a: 1 };
-  const prefBtn = createDefaultComponent('Button') as ButtonComponent;
-  prefBtn.targetGraphicNodeId = prefRootId;
-  const prefRoot = createNode(
-    'PrimaryActionButton',
-    null,
-    { sizeDelta: { x: 460, y: 120 } },
-    [prefBg, prefBtn],
-    prefRootId
-  );
-  prefRoot.childrenIds = [prefLblId];
-
-  const prefTxt = createDefaultComponent('TMP_Text') as TmpTextComponent;
-  prefTxt.text = 'Action';
-  prefTxt.fontSize = 40;
-  prefTxt.fontStyle.bold = true;
-  const prefLbl = createNode(
-    'Label',
-    prefRootId,
-    createStretchFullRectTransform(),
-    [prefTxt],
-    prefLblId
-  );
-
-  const primaryButtonPrefab: PrefabAsset = {
-    id: prefabId,
-    name: 'PrimaryActionButton',
-    category: 'Buttons',
-    source: 'local',
-    rootNodeId: prefRootId,
-    nodes: {
-      [prefRootId]: prefRoot,
-      [prefLblId]: prefLbl,
-    },
-  };
-
-  // Screen 1: Main Shop (100% Canvas)
-  const shopScreen = createScreenDocument(featureId, 'ShopMainScreen', 'screen', {
-    x: 60,
+  const featureId = createId('feat');
+  const mainScreen = createScreenDocument(featureId, 'MainScreen', 'screen', {
+    x: 80,
     y: 80,
   });
-  shopScreen.id = 'screen_shop_main';
-  const shopRootId = shopScreen.rootNodeId;
-
-  const headerId = 'shop_header';
-  const headerBg = createDefaultComponent('Image') as ImageComponent;
-  headerBg.color = { r: 0.12, g: 0.15, b: 0.22, a: 1 };
-  const header = createNode(
-    'Header',
-    shopRootId,
-    {
-      anchorMin: { x: 0, y: 1 },
-      anchorMax: { x: 1, y: 1 },
-      pivot: { x: 0.5, y: 1 },
-      anchoredPosition: { x: 0, y: 0 },
-      sizeDelta: { x: 0, y: 180 },
-    },
-    [headerBg],
-    headerId
-  );
-  const titleId = 'shop_title';
-  const titleTxt = createDefaultComponent('TMP_Text') as TmpTextComponent;
-  titleTxt.text = 'MONSTER MARKET';
-  titleTxt.fontSize = 54;
-  titleTxt.fontStyle.bold = true;
-  const title = createNode(
-    'Title (TMP)',
-    headerId,
-    createStretchFullRectTransform(),
-    [titleTxt],
-    titleId
-  );
-  header.childrenIds = [titleId];
-
-  const heroCardId = 'shop_hero_card';
-  const heroBg = createDefaultComponent('Image') as ImageComponent;
-  heroBg.color = { r: 0.16, g: 0.2, b: 0.3, a: 1 };
-  const heroCard = createNode(
-    'FeaturedOfferCard',
-    shopRootId,
-    {
-      anchorMin: { x: 0, y: 1 },
-      anchorMax: { x: 1, y: 1 },
-      pivot: { x: 0.5, y: 1 },
-      anchoredPosition: { x: 0, y: -230 },
-      sizeDelta: { x: -96, y: 540 },
-    },
-    [heroBg],
-    heroCardId
-  );
-
-  const heroTitleId = 'shop_hero_title';
-  const heroTxt = createDefaultComponent('TMP_Text') as TmpTextComponent;
-  heroTxt.text = 'Aether Core Bundle';
-  heroTxt.fontSize = 48;
-  heroTxt.fontStyle.bold = true;
-  heroTxt.horizontalAlignment = 'Left';
-  const heroTitle = createNode(
-    'OfferTitle',
-    heroCardId,
-    {
-      anchorMin: { x: 0, y: 1 },
-      anchorMax: { x: 1, y: 1 },
-      pivot: { x: 0.5, y: 1 },
-      anchoredPosition: { x: 0, y: -40 },
-      sizeDelta: { x: -80, y: 80 },
-    },
-    [heroTxt],
-    heroTitleId
-  );
-
-  const heroDescId = 'shop_hero_desc';
-  const heroDescTxt = createDefaultComponent('TMP_Text') as TmpTextComponent;
-  heroDescTxt.text =
-    'Upgrade your creatures with 3x Mythic Cores and 500 Tokens.';
-  heroDescTxt.fontSize = 34;
-  heroDescTxt.color = { r: 0.78, g: 0.83, b: 0.92, a: 1 };
-  heroDescTxt.horizontalAlignment = 'Left';
-  const heroDesc = createNode(
-    'OfferDescription',
-    heroCardId,
-    {
-      anchorMin: { x: 0, y: 1 },
-      anchorMax: { x: 1, y: 1 },
-      pivot: { x: 0.5, y: 1 },
-      anchoredPosition: { x: 0, y: -135 },
-      sizeDelta: { x: -80, y: 140 },
-    },
-    [heroDescTxt],
-    heroDescId
-  );
-
-  // Prefab Instance: View Details Button
-  const detailsBtnId = 'shop_btn_details';
-  const detailsBtn = createNode(
-    'Btn_ViewDetails',
-    heroCardId,
-    {
-      anchorMin: { x: 0.5, y: 0 },
-      anchorMax: { x: 0.5, y: 0 },
-      pivot: { x: 0.5, y: 0 },
-      anchoredPosition: { x: 0, y: 44 },
-      sizeDelta: { x: 460, y: 120 },
-    },
-    [],
-    detailsBtnId
-  );
-  detailsBtn.prefabInstance = {
-    prefabId,
-    overrides: [
-      {
-        targetSourceNodeId: prefLblId,
-        propertyPath: 'component:TMP_Text.text',
-        value: 'Inspect Bundle',
-      },
-    ],
-  };
-
-  heroCard.childrenIds = [heroTitleId, heroDescId, detailsBtnId];
-
-  // Quick Buy Button -> Opens Popup
-  const quickBuyBtnId = 'shop_btn_buy_popup';
-  const quickBuyBtn = createNode(
-    'Btn_QuickBuy',
-    shopRootId,
-    {
-      anchorMin: { x: 0.5, y: 0 },
-      anchorMax: { x: 0.5, y: 0 },
-      pivot: { x: 0.5, y: 0 },
-      anchoredPosition: { x: 0, y: 120 },
-      sizeDelta: { x: 560, y: 128 },
-    },
-    [],
-    quickBuyBtnId
-  );
-  quickBuyBtn.prefabInstance = {
-    prefabId,
-    overrides: [
-      {
-        targetSourceNodeId: prefRootId,
-        propertyPath: 'component:Image.color',
-        value: { r: 0.14, g: 0.72, b: 0.48, a: 1 },
-      },
-      {
-        targetSourceNodeId: prefLblId,
-        propertyPath: 'component:TMP_Text.text',
-        value: 'Buy Now — 500 Tokens',
-      },
-    ],
-  };
-
-  shopScreen.nodes[shopRootId].childrenIds = [
-    headerId,
-    heroCardId,
-    quickBuyBtnId,
-  ];
-  shopScreen.nodes[headerId] = header;
-  shopScreen.nodes[titleId] = title;
-  shopScreen.nodes[heroCardId] = heroCard;
-  shopScreen.nodes[heroTitleId] = heroTitle;
-  shopScreen.nodes[heroDescId] = heroDesc;
-  shopScreen.nodes[detailsBtnId] = detailsBtn;
-  shopScreen.nodes[quickBuyBtnId] = quickBuyBtn;
-
-  // Screen 2: Bundle Details (100% Canvas)
-  const detailsScreen = createScreenDocument(
-    featureId,
-    'BundleDetailsScreen',
-    'screen',
-    { x: 520, y: 80 }
-  );
-  detailsScreen.id = 'screen_bundle_details';
-  const detRootId = detailsScreen.rootNodeId;
-
-  const detTitleId = 'det_title';
-  const detTitleTxt = createDefaultComponent('TMP_Text') as TmpTextComponent;
-  detTitleTxt.text = 'Bundle Details';
-  detTitleTxt.fontSize = 52;
-  detTitleTxt.fontStyle.bold = true;
-  const detTitle = createNode(
-    'DetailsTitle',
-    detRootId,
-    {
-      anchorMin: { x: 0, y: 1 },
-      anchorMax: { x: 1, y: 1 },
-      pivot: { x: 0.5, y: 1 },
-      anchoredPosition: { x: 0, y: -90 },
-      sizeDelta: { x: -120, y: 90 },
-    },
-    [detTitleTxt],
-    detTitleId
-  );
-
-  const detBackBtnId = 'det_btn_back';
-  const detBackBtn = createNode(
-    'Btn_BackToShop',
-    detRootId,
-    {
-      anchorMin: { x: 0, y: 1 },
-      anchorMax: { x: 0, y: 1 },
-      pivot: { x: 0, y: 1 },
-      anchoredPosition: { x: 48, y: -80 },
-      sizeDelta: { x: 200, y: 96 },
-    },
-    [],
-    detBackBtnId
-  );
-  detBackBtn.prefabInstance = {
-    prefabId,
-    overrides: [
-      {
-        targetSourceNodeId: prefRootId,
-        propertyPath: 'component:Image.color',
-        value: { r: 0.25, g: 0.29, b: 0.38, a: 1 },
-      },
-      {
-        targetSourceNodeId: prefLblId,
-        propertyPath: 'component:TMP_Text.text',
-        value: '← Back',
-      },
-    ],
-  };
-
-  const detBuyBtnId = 'det_btn_confirm';
-  const detBuyBtn = createNode(
-    'Btn_OpenConfirmPopup',
-    detRootId,
-    {
-      anchorMin: { x: 0.5, y: 0 },
-      anchorMax: { x: 0.5, y: 0 },
-      pivot: { x: 0.5, y: 0 },
-      anchoredPosition: { x: 0, y: 120 },
-      sizeDelta: { x: 540, y: 128 },
-    },
-    [],
-    detBuyBtnId
-  );
-  detBuyBtn.prefabInstance = {
-    prefabId,
-    overrides: [
-      {
-        targetSourceNodeId: prefRootId,
-        propertyPath: 'component:Image.color',
-        value: { r: 0.14, g: 0.72, b: 0.48, a: 1 },
-      },
-      {
-        targetSourceNodeId: prefLblId,
-        propertyPath: 'component:TMP_Text.text',
-        value: 'Purchase Bundle',
-      },
-    ],
-  };
-
-  detailsScreen.nodes[detRootId].childrenIds = [
-    detTitleId,
-    detBackBtnId,
-    detBuyBtnId,
-  ];
-  detailsScreen.nodes[detTitleId] = detTitle;
-  detailsScreen.nodes[detBackBtnId] = detBackBtn;
-  detailsScreen.nodes[detBuyBtnId] = detBuyBtn;
-
-  // Popup 3: Confirm Purchase Popup (Does NOT occupy 100% of canvas)
-  const confirmPopup = createScreenDocument(
-    featureId,
-    'ConfirmPurchasePopup',
-    'popup',
-    { x: 960, y: 160 }
-  );
-  confirmPopup.id = 'popup_confirm_purchase';
-  confirmPopup.popupOptions = {
-    backdropColor: { r: 0, g: 0, b: 0, a: 0.68 },
-    closeOnBackdropClick: true,
-    previewBackdropScreenId: shopScreen.id,
-  };
-  const popRootId = confirmPopup.rootNodeId;
-  confirmPopup.nodes[popRootId].rectTransform.sizeDelta = { x: 860, y: 740 };
-
-  const popTitleId = 'pop_title';
-  const popTitleTxt = createDefaultComponent('TMP_Text') as TmpTextComponent;
-  popTitleTxt.text = 'Confirm Purchase?';
-  popTitleTxt.fontSize = 48;
-  popTitleTxt.fontStyle.bold = true;
-  const popTitle = createNode(
-    'PopupTitle',
-    popRootId,
-    {
-      anchorMin: { x: 0, y: 1 },
-      anchorMax: { x: 1, y: 1 },
-      pivot: { x: 0.5, y: 1 },
-      anchoredPosition: { x: 0, y: -56 },
-      sizeDelta: { x: -80, y: 80 },
-    },
-    [popTitleTxt],
-    popTitleId
-  );
-
-  const popBodyId = 'pop_body';
-  const popBodyTxt = createDefaultComponent('TMP_Text') as TmpTextComponent;
-  popBodyTxt.text =
-    'Spend 500 Tokens to unlock the Aether Core Bundle immediately?';
-  popBodyTxt.fontSize = 36;
-  popBodyTxt.color = { r: 0.82, g: 0.86, b: 0.94, a: 1 };
-  const popBody = createNode(
-    'PopupMessage',
-    popRootId,
-    {
-      anchorMin: { x: 0, y: 0.5 },
-      anchorMax: { x: 1, y: 0.5 },
-      pivot: { x: 0.5, y: 0.5 },
-      anchoredPosition: { x: 0, y: 20 },
-      sizeDelta: { x: -100, y: 200 },
-    },
-    [popBodyTxt],
-    popBodyId
-  );
-
-  const popCancelBtnId = 'pop_btn_cancel';
-  const popCancelBtn = createNode(
-    'Btn_Cancel',
-    popRootId,
-    {
-      anchorMin: { x: 0, y: 0 },
-      anchorMax: { x: 0.5, y: 0 },
-      pivot: { x: 0.5, y: 0 },
-      anchoredPosition: { x: 16, y: 56 },
-      sizeDelta: { x: -72, y: 112 },
-    },
-    [],
-    popCancelBtnId
-  );
-  popCancelBtn.prefabInstance = {
-    prefabId,
-    overrides: [
-      {
-        targetSourceNodeId: prefRootId,
-        propertyPath: 'component:Image.color',
-        value: { r: 0.28, g: 0.31, b: 0.39, a: 1 },
-      },
-      {
-        targetSourceNodeId: prefLblId,
-        propertyPath: 'component:TMP_Text.text',
-        value: 'Cancel',
-      },
-    ],
-  };
-
-  const popConfirmBtnId = 'pop_btn_confirm';
-  const popConfirmBtn = createNode(
-    'Btn_Confirm',
-    popRootId,
-    {
-      anchorMin: { x: 0.5, y: 0 },
-      anchorMax: { x: 1, y: 0 },
-      pivot: { x: 0.5, y: 0 },
-      anchoredPosition: { x: -16, y: 56 },
-      sizeDelta: { x: -72, y: 112 },
-    },
-    [],
-    popConfirmBtnId
-  );
-  popConfirmBtn.prefabInstance = {
-    prefabId,
-    overrides: [
-      {
-        targetSourceNodeId: prefRootId,
-        propertyPath: 'component:Image.color',
-        value: { r: 0.14, g: 0.72, b: 0.48, a: 1 },
-      },
-      {
-        targetSourceNodeId: prefLblId,
-        propertyPath: 'component:TMP_Text.text',
-        value: 'Confirm',
-      },
-    ],
-  };
-
-  confirmPopup.nodes[popRootId].childrenIds = [
-    popTitleId,
-    popBodyId,
-    popCancelBtnId,
-    popConfirmBtnId,
-  ];
-  confirmPopup.nodes[popTitleId] = popTitle;
-  confirmPopup.nodes[popBodyId] = popBody;
-  confirmPopup.nodes[popCancelBtnId] = popCancelBtn;
-  confirmPopup.nodes[popConfirmBtnId] = popConfirmBtn;
 
   const feature: FeatureGroup = {
     id: featureId,
-    name: 'Monster Market',
-    description: 'Shop showcase, bundle details screen, and confirmation popup',
+    name: 'Main',
+    description: '',
     color: '#3b82f6',
-    screenIds: [shopScreen.id, detailsScreen.id, confirmPopup.id],
-    entryScreenId: shopScreen.id,
+    screenIds: [mainScreen.id],
+    entryScreenId: mainScreen.id,
   };
 
   return {
     schemaVersion: SCHEMA_VERSION,
     id: projectId,
-    name,
+    name: name.trim() || 'Untitled Project',
     createdAt: now,
     updatedAt: now,
-    canvasConfig: { ...DEFAULT_CANVAS_CONFIG },
-    devicePresets: [...DEFAULT_DEVICE_PRESETS],
+    canvasConfig: {
+      ...DEFAULT_CANVAS_CONFIG,
+      referenceResolution: { ...DEFAULT_CANVAS_CONFIG.referenceResolution },
+    },
+    devicePresets: DEFAULT_DEVICE_PRESETS.map((preset) => ({ ...preset })),
     activeDevicePresetId: DEFAULT_DEVICE_PRESETS[0].id,
     assets: {
       sprites: {},
       fonts: {},
     },
-    prefabs: {
-      [prefabId]: primaryButtonPrefab,
-    },
+    prefabs: {},
     features: {
       [featureId]: feature,
     },
     featureOrder: [featureId],
     screens: {
-      [shopScreen.id]: shopScreen,
-      [detailsScreen.id]: detailsScreen,
-      [confirmPopup.id]: confirmPopup,
+      [mainScreen.id]: mainScreen,
     },
-    transitions: {
-      tr_shop_to_details: {
-        id: 'tr_shop_to_details',
-        featureId,
-        sourceScreenId: shopScreen.id,
-        sourceButtonNodeId: detailsBtnId,
-        action: 'openScreen',
-        targetScreenId: detailsScreen.id,
-        label: 'Inspect Bundle',
-      },
-      tr_shop_to_popup: {
-        id: 'tr_shop_to_popup',
-        featureId,
-        sourceScreenId: shopScreen.id,
-        sourceButtonNodeId: quickBuyBtnId,
-        action: 'openPopup',
-        targetScreenId: confirmPopup.id,
-        label: 'Quick Buy',
-      },
-      tr_details_back: {
-        id: 'tr_details_back',
-        featureId,
-        sourceScreenId: detailsScreen.id,
-        sourceButtonNodeId: detBackBtnId,
-        action: 'openScreen',
-        targetScreenId: shopScreen.id,
-        label: 'Back',
-      },
-      tr_details_to_popup: {
-        id: 'tr_details_to_popup',
-        featureId,
-        sourceScreenId: detailsScreen.id,
-        sourceButtonNodeId: detBuyBtnId,
-        action: 'openPopup',
-        targetScreenId: confirmPopup.id,
-        label: 'Purchase',
-      },
-      tr_popup_cancel: {
-        id: 'tr_popup_cancel',
-        featureId,
-        sourceScreenId: confirmPopup.id,
-        sourceButtonNodeId: popCancelBtnId,
-        action: 'closePopup',
-        targetScreenId: null,
-        label: 'Cancel',
-      },
-      tr_popup_confirm: {
-        id: 'tr_popup_confirm',
-        featureId,
-        sourceScreenId: confirmPopup.id,
-        sourceButtonNodeId: popConfirmBtnId,
-        action: 'closePopup',
-        targetScreenId: null,
-        label: 'Confirm',
-      },
-    },
+    transitions: {},
   };
 }

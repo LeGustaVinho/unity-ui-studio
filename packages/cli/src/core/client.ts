@@ -12,8 +12,8 @@ import {
   saveWorkspaceConfig,
 } from '@unity-ui-studio/bridge-server';
 import {
+  createBlankProject,
   createId,
-  createStarterProject,
   type FontAsset,
   type PrefabAsset,
   type ScreenDocument,
@@ -356,7 +356,7 @@ export class StudioBackend {
     name: string,
     project?: UIStudioProject
   ): Promise<UIStudioProject> {
-    const payload = project ?? createStarterProject(name);
+    const payload = project ?? createBlankProject(name);
     if (this.mode === 'bridge') {
       const res = await fetchWithTimeout(`${this.bridgeUrl}/api/projects`, {
         method: 'POST',

@@ -61,9 +61,10 @@ describe('bridge live WebSocket sync & dual disk/bridge CLI backend', () => {
     });
     expect(backend.mode).toBe('bridge');
 
+    const created = await backend.createProject('Live Sync Project');
     const projects = await backend.listProjects();
     expect(projects.length).toBeGreaterThanOrEqual(1);
-    const proj = await backend.loadProject(projects[0].id);
+    const proj = await backend.loadProject(created.id);
 
     const popup = addScreenOrPopupOp(proj, Object.keys(proj.features)[0], 'LivePopup', 'popup');
     await backend.saveProject(proj);

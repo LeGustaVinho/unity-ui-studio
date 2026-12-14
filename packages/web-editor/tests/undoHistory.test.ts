@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createStarterProject } from '@unity-ui-studio/schema';
+import { createBlankProject } from '@unity-ui-studio/schema';
 import { useStudioStore } from '../src/store/useStudioStore';
 
 describe('Canvas Undo/Redo history (move, resize, rotate)', () => {
   beforeEach(() => {
-    const project = createStarterProject('Undo Test');
+    const project = createBlankProject('Undo Test');
     const featId = project.featureOrder[0];
     const scrId = project.features[featId].screenIds[0];
     const rootId = project.screens[scrId].rootNodeId;

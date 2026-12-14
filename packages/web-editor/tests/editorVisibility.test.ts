@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createStarterProject } from '@unity-ui-studio/schema';
+import { createBlankProject } from '@unity-ui-studio/schema';
 import {
   getEditorVisibilityViewKey,
   useStudioStore,
@@ -7,7 +7,7 @@ import {
 
 describe('Editor-only Hierarchy visibility (independent of Unity SetActive)', () => {
   beforeEach(() => {
-    const project = createStarterProject('Visibility Test');
+    const project = createBlankProject('Visibility Test');
     const featId = project.featureOrder[0];
     const scrId = project.features[featId].screenIds[0];
     const rootId = project.screens[scrId].rootNodeId;

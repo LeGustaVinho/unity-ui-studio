@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createStarterProject } from '@unity-ui-studio/schema';
+import { createBlankProject } from '@unity-ui-studio/schema';
 import {
   computeCanvasMetrics,
   expandNodeTreeWithPrefabs,
@@ -19,7 +19,7 @@ import {
 
 describe('Comments & Handoff Notes (utils + store)', () => {
   beforeEach(() => {
-    const project = createStarterProject('Comments Test');
+    const project = createBlankProject('Comments Test');
     const featId = project.featureOrder[0];
     const scrId = project.features[featId].screenIds[0];
     const rootId = project.screens[scrId].rootNodeId;
@@ -240,6 +240,8 @@ describe('Comments & Handoff Notes (utils + store)', () => {
     expect(sc.comments!.find((c) => c.id === id3)!.number).toBe(3);
 
     // Focus comment jumps cleanly across screens
+    const featId = useStudioStore.getState().activeFeatureId!;
+    useStudioStore.getState().addScreenOrPopup(featId, 'SecondScreen', 'screen');
     const otherScreenId = Object.keys(useStudioStore.getState().project.screens).find(
       (id) => id !== scrId
     )!;

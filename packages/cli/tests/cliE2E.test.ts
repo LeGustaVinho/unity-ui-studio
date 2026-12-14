@@ -330,18 +330,24 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       });
       cleanups.push(async () => ws.close());
 
-      // Probe status via CLI
+      // Probe status via CLI and create a clean project first
       const st = await runCli(['--bridge-url', bridgeUrl, '--json', 'status']);
       expect(st.exitCode).toBe(0);
       expect(st.json?.data?.mode).toBe('bridge');
       expect(st.json?.data?.bridgeOnline).toBe(true);
+
+      const crLive = await runCli([
+        '--bridge-url', bridgeUrl, '--json',
+        'project', 'create', 'LiveBridgeApp',
+      ]);
+      expect(crLive.exitCode).toBe(0);
 
       // Atomic batch via CLI
       const batchFile = path.join(tmpRoot, 'ops.json');
       await fs.writeFile(
         batchFile,
         JSON.stringify([
-          { op: 'screen.create', feature: 'Monster Market', name: 'LiveBatchScreen', kind: 'screen' },
+          { op: 'screen.create', feature: 'Main', name: 'LiveBatchScreen', kind: 'screen' },
           { op: 'node.add', screen: 'LiveBatchScreen', widget: 'TMP_Text', name: 'Headline', size: [600, 80] },
           { op: 'comp.set', screen: 'LiveBatchScreen', node: 'Headline', type: 'TMP_Text', values: { text: 'Live Sync Works!', color: '#38BDF8' } },
         ]),
@@ -360,7 +366,7 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       await fs.writeFile(
         badBatchFile,
         JSON.stringify([
-          { op: 'screen.create', feature: 'Monster Market', name: 'ShouldRollbackScreen' },
+          { op: 'screen.create', feature: 'Main', name: 'ShouldRollbackScreen' },
           { op: 'node.delete', screen: 'ShouldRollbackScreen', node: 'DoesNotExist' },
         ]),
         'utf8'
@@ -397,15 +403,53 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'uistudio-web-rt-'));
       cleanups.push(() => fs.rm(tmpRoot, { recursive: true, force: true }));
 
-      // 1. Create project & build InventoryScreen
+      // 1. Create project & build MainScreen with Header + Title + ActionBtn
       const cr = await runCli(['--root', tmpRoot, '--json', 'project', 'create', 'WebRT']);
       expect(cr.exitCode).toBe(0);
       const projId = cr.json?.data?.id as string;
 
-      // Inject custom Unity MonoBehaviour preserved data onto ShopMainScreen's Header
+      const buildSpecPath = path.join(tmpRoot, 'main-screen.spec.json');
+      await fs.writeFile(
+        buildSpecPath,
+        JSON.stringify({
+          name: 'MainScreen',
+          feature: 'Main',
+          kind: 'screen',
+          children: [
+            {
+              name: 'Header',
+              anchor: 'top-stretch',
+              size: [0, 160],
+              components: [{ type: 'Image', color: '#1E293B' }],
+              children: [
+                {
+                  name: 'Title',
+                  anchor: 'stretch-full',
+                  components: [{ type: 'TMP_Text', text: 'MAIN LOBBY', fontSize: 52 }],
+                },
+              ],
+            },
+            {
+              widget: 'Button',
+              name: 'ActionBtn',
+              anchor: 'bottom-center',
+              pos: [0, 120],
+              size: [460, 120],
+            },
+          ],
+        }),
+        'utf8'
+      );
+      const built = await runCli([
+        '--root', tmpRoot, '-p', projId, '--json',
+        'screen', 'build', '--file', buildSpecPath, '--replace',
+      ]);
+      expect(built.exitCode).toBe(0);
+
+      // Inject custom Unity MonoBehaviour preserved data onto MainScreen's Header
       const backend = await StudioBackend.connect({ projectsRoot: tmpRoot, offline: true });
       const proj = await backend.loadProject(projId);
-      const shop = Object.values(proj.screens).find((s) => s.name === 'ShopMainScreen')!;
+      const shop = Object.values(proj.screens).find((s) => s.name === 'MainScreen')!;
       const headerNode = Object.values(shop.nodes).find((n) => n.name === 'Header')!;
       headerNode.unityPreservedData = {
         tag: 'MainHeader',
@@ -424,14 +468,14 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       const webDir = path.join(tmpRoot, 'web-export');
       const expDir = await runCli([
         '--root', tmpRoot, '-p', projId, '--json',
-        'web', 'export', 'ShopMainScreen', '--out-dir', webDir,
+        'web', 'export', 'MainScreen', '--out-dir', webDir,
       ]);
       expect(expDir.exitCode).toBe(0);
 
       const singleFile = path.join(tmpRoot, 'shop-single.html');
       const expSingle = await runCli([
         '--root', tmpRoot, '-p', projId, '--json',
-        'web', 'export', 'ShopMainScreen', '--single-file', singleFile,
+        'web', 'export', 'MainScreen', '--single-file', singleFile,
       ]);
       expect(expSingle.exitCode).toBe(0);
       const singleHtml = await fs.readFile(singleFile, 'utf8');
@@ -444,16 +488,7 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       const htmlPath = path.join(webDir, 'index.html');
       const cssPath = path.join(webDir, 'styles.css');
       let html = await fs.readFile(htmlPath, 'utf8');
-      html = html.replace('MONSTER MARKET', 'MONSTER MARKET PRO');
-      html = html.replace(
-        '</div>\n  </div>\n</body>',
-        `  <div class="promo-badge" data-name="PromoBadge" data-anchor="top-right">NEW 2X</div>\n` +
-          `  <button class="back-btn" type="button" data-name="BackBtn" data-anchor="top-left" data-transition="goBack">Back</button>\n` +
-          `</div>\n  </div>\n</body>`
-      );
-      // Put inside [data-uistudio-root] directly
-      html = await fs.readFile(htmlPath, 'utf8');
-      html = html.replace('MONSTER MARKET', 'MONSTER MARKET PRO');
+      html = html.replace('MAIN LOBBY', 'MAIN LOBBY PRO');
       const lastRootClose = html.lastIndexOf('</div>\n    </div>\n  </div>');
       expect(lastRootClose).toBeGreaterThan(0);
       html =
@@ -496,7 +531,7 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       const imp = await runCli([
         '--root', tmpRoot, '-p', projId, '--json',
         'web', 'import', htmlPath,
-        '--screen', 'ShopMainScreen',
+        '--screen', 'MainScreen',
         '--merge',
         '--css-visuals', 'rasterize',
       ]);
@@ -508,10 +543,10 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       // 6. Verify updated screen in Studio via CLI + Disk
       const tree = await runCli([
         '--root', tmpRoot, '-p', projId,
-        'screen', 'tree', 'ShopMainScreen',
+        'screen', 'tree', 'MainScreen',
       ]);
       expect(tree.exitCode).toBe(0);
-      expect(tree.stdout).toContain('MONSTER MARKET PRO');
+      expect(tree.stdout).toContain('MAIN LOBBY PRO');
       expect(tree.stdout).toContain('PromoBadge');
       expect(tree.stdout).toContain('BackBtn');
       expect(tree.stdout).toContain('Button -> goBack');
@@ -527,7 +562,7 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       // Verify zero audit errors after round-trip
       const audit = await runCli([
         '--root', tmpRoot, '-p', projId, '--json',
-        'audit', 'ShopMainScreen',
+        'audit', 'MainScreen',
       ]);
       expect(audit.exitCode).toBe(0);
       expect(audit.json?.data?.errorCount).toBe(0);
@@ -536,7 +571,7 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       const renderedPng = path.join(tmpRoot, 'shop-after-web-rt.png');
       const renderRes = await runCli([
         '--root', tmpRoot, '-p', projId, '--json',
-        'render', 'screen', 'ShopMainScreen',
+        'render', 'screen', 'MainScreen',
         '--device', '540x1080',
         '--out', renderedPng,
       ]);
@@ -642,7 +677,7 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       const strictRes = await runCli([
         '--root', tmpRoot, '-p', projId, '--json',
         'web', 'import', tplPath,
-        '--feature', 'Monster Market', '--name', 'BlockedPass', '--kind', 'popup',
+        '--feature', 'Main', '--name', 'BlockedPass', '--kind', 'popup',
         '--css-visuals', 'strict', '--dry-run',
       ]);
       expect(strictRes.exitCode).toBe(4);
@@ -652,7 +687,7 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       const impRes = await runCli([
         '--root', tmpRoot, '-p', projId, '--json',
         'web', 'import', tplPath,
-        '--feature', 'Monster Market', '--name', 'SeasonPassPopup', '--kind', 'popup',
+        '--feature', 'Main', '--name', 'SeasonPassPopup', '--kind', 'popup',
         '--css-visuals', 'rasterize',
       ]);
       expect(impRes.exitCode).toBe(0);
