@@ -307,7 +307,11 @@ describe('Real CLI binary E2E: Round-Trip & Studio <-> Web flows', () => {
       const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'uistudio-live-e2e-'));
       cleanups.push(() => fs.rm(tmpRoot, { recursive: true, force: true }));
 
-      const { server } = createBridgeServer({ port: 0, projectsRoot: tmpRoot });
+      const { server } = createBridgeServer({
+        port: 0,
+        projectsRoot: tmpRoot,
+        configFilePath: path.join(tmpRoot, 'workspace.json'),
+      });
       const port = await new Promise<number>((resolve, reject) => {
         server.once('error', reject);
         server.listen(0, '127.0.0.1', () => {

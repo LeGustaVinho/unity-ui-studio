@@ -26,6 +26,7 @@ describe('bridge live WebSocket sync & dual disk/bridge CLI backend', () => {
     const { server } = createBridgeServer({
       port: 0,
       projectsRoot: tmpRoot,
+      configFilePath: path.join(tmpRoot, 'workspace.json'),
     });
 
     const port = await new Promise<number>((resolve, reject) => {
