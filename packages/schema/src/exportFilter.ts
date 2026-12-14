@@ -80,6 +80,116 @@ function collectNodeAssetAndPrefabRefs(
   }
 }
 
+export interface CollectedAssetAndPrefabRefs {
+  prefabIds: Set<string>;
+  spriteIds: Set<string>;
+  fontIds: Set<string>;
+  atlasIds: Set<string>;
+}
+
+/**
+ * Collects direct template/sprite/font/atlas IDs referenced by a node dictionary
+ * (including prefabInstance overrides and all uGUI components).
+ */
+export function collectNodesDirectReferences(
+  nodes: Record<string, UINode>
+): CollectedAssetAndPrefabRefs {
+  const prefabIds = new Set<string>();
+  const spriteIds = new Set<string>();
+  const fontIds = new Set<string>();
+  const atlasIds = new Set<string>();
+  collectNodeAssetAndPrefabRefs(nodes, prefabIds, spriteIds, fontIds, atlasIds);
+  return { prefabIds, spriteIds, fontIds, atlasIds };
+}
+
+/**
+ * Collects all transitively referenced templates, sprites, fonts, and SpriteAtlases
+ * across an entire project (all screens, popups, alternatives, linked prefabs,
+ * local templates, and user favorites).
+ */
+export function collectProjectUsedReferences(
+  project: UIStudioProject
+): CollectedAssetAndPrefabRefs {
+  const prefabIds = new Set<string>();
+  const spriteIds = new Set<string>();
+  const fontIds = new Set<string>();
+  const atlasIds = new Set<string>();
+
+  // 1. All screens, popups, alternatives, and linked source prefabs
+  for (const sc of Object.values(project.screens ?? {})) {
+    if (sc.unityPrefabLink?.sourcePrefabId) {
+      prefabIds.add(sc.unityPrefabLink.sourcePrefabId);
+    }
+    collectNodeAssetAndPrefabRefs(
+      sc.nodes ?? {},
+      prefabIds,
+      spriteIds,
+      fontIds,
+      atlasIds
+    );
+    if (sc.alternatives) {
+      for (const alt of Object.values(sc.alternatives)) {
+        collectNodeAssetAndPrefabRefs(
+          alt.nodes ?? {},
+          prefabIds,
+          spriteIds,
+          fontIds,
+          atlasIds
+        );
+      }
+    }
+  }
+
+  // 2. User-favorited assets and templates
+  for (const favKey of project.assets?.favorites ?? []) {
+    const colonIdx = favKey.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const kind = favKey.slice(0, colonIdx);
+    const id = favKey.slice(colonIdx + 1);
+    if (!id) continue;
+    if (kind === 'template') prefabIds.add(id);
+    else if (kind === 'sprite') spriteIds.add(id);
+    else if (kind === 'font') fontIds.add(id);
+    else if (kind === 'atlas') atlasIds.add(id);
+  }
+
+  // 3. Always include all local (user-authored) templates as roots so their referenced assets survive
+  for (const [pid, prefab] of Object.entries(project.prefabs ?? {})) {
+    if (prefab.source === 'local') {
+      prefabIds.add(pid);
+    }
+  }
+
+  // 4. Transitively walk all kept templates
+  const queue = Array.from(prefabIds);
+  const visitedPrefabs = new Set<string>();
+  while (queue.length > 0) {
+    const pid = queue.shift()!;
+    if (visitedPrefabs.has(pid)) continue;
+    visitedPrefabs.add(pid);
+
+    const prefab = project.prefabs?.[pid];
+    if (!prefab) continue;
+
+    const nested = new Set<string>();
+    collectNodeAssetAndPrefabRefs(
+      prefab.nodes ?? {},
+      nested,
+      spriteIds,
+      fontIds,
+      atlasIds
+    );
+    for (const npid of nested) {
+      prefabIds.add(npid);
+      if (!visitedPrefabs.has(npid)) {
+        queue.push(npid);
+      }
+    }
+  }
+
+  return { prefabIds, spriteIds, fontIds, atlasIds };
+}
+
 /**
  * Produces a self-contained, schema-valid UIStudioProject containing ONLY the
  * selected Features, their Screens/Popups (including Alternatives/States),
@@ -213,6 +323,9 @@ export function filterProjectByFeatures(
       sprites,
       fonts,
       ...(Object.keys(spriteAtlases).length > 0 ? { spriteAtlases } : {}),
+      ...(project.assets.tmpStyles && Object.keys(project.assets.tmpStyles).length > 0
+        ? { tmpStyles: project.assets.tmpStyles }
+        : {}),
     },
   };
 }

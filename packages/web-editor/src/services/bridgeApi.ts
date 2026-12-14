@@ -4,6 +4,7 @@ import {
   PrefabAsset,
   ScreenDocument,
   SpriteAsset,
+  SpriteAtlasAsset,
   UIStudioProject,
   UnityEnvironmentStatus,
   UnityPrefabSummary,
@@ -51,6 +52,41 @@ export interface WorkspaceConfigResponse {
   savedDevicePresets?: DevicePreset[];
 }
 
+export interface ProjectMigrationFileMetric {
+  relPath: string;
+  bytes: number;
+}
+
+export interface ProjectMigrationReport {
+  projectId: string;
+  projectName: string;
+  projectDir: string;
+  from: 'monolithic' | 'sharded-v1';
+  to: 'sharded-v2';
+  bytesBefore: number;
+  bytesAfter: number;
+  savedBytes: number;
+  savedPercent: number;
+  largestFileBefore: ProjectMigrationFileMetric | null;
+  largestFileAfter: ProjectMigrationFileMetric | null;
+  prunedUnreferencedUnityAssets: {
+    sprites: number;
+    fonts: number;
+    atlases: number;
+    prefabs: number;
+  };
+  preservedBlobsDeduplicated: number;
+  filesRemoved: number;
+  filesWritten: number;
+  dryRun?: boolean;
+}
+
+export interface ReferencedAssetsPayload {
+  sprites?: SpriteAsset[];
+  fonts?: FontAsset[];
+  spriteAtlases?: SpriteAtlasAsset[];
+}
+
 export interface BridgeProjectSummary {
   id: string;
   name: string;
@@ -58,6 +94,8 @@ export interface BridgeProjectSummary {
   featureCount: number;
   screenCount: number;
   prefabCount: number;
+  storageFormat?: 'sharded-v2' | 'sharded-v1' | 'monolithic';
+  needsMigration?: boolean;
   projectDir?: string;
   isExternal?: boolean;
 }
@@ -69,6 +107,7 @@ export type OpenProjectPathResponse =
       projectDir: string;
       projects: BridgeProjectSummary[];
       recentProjects: RecentProjectEntry[];
+      migration?: ProjectMigrationReport;
     }
   | {
       kind: 'multi-project';
@@ -84,6 +123,7 @@ export interface LoadProjectResponse {
   project: UIStudioProject;
   projectDir?: string;
   recentProjects?: RecentProjectEntry[];
+  migration?: ProjectMigrationReport;
 }
 
 export class BridgeApiError extends Error {
@@ -374,16 +414,39 @@ export const bridgeApi = {
     return res.project;
   },
 
+  async migrateProject(
+    projectId: string,
+    dryRun = false
+  ): Promise<{
+    ok: boolean;
+    alreadyMigrated: boolean;
+    migration: ProjectMigrationReport | null;
+  }> {
+    return await fetchJson<{
+      ok: boolean;
+      alreadyMigrated: boolean;
+      migration: ProjectMigrationReport | null;
+    }>(`/api/projects/${encodeURIComponent(projectId)}/migrate`, {
+      method: 'POST',
+      body: JSON.stringify({ dryRun }),
+    });
+  },
+
   async saveScreen(
     projectId: string,
     screen: ScreenDocument,
-    updatedAt?: string
+    updatedAt?: string,
+    referencedAssets?: ReferencedAssetsPayload
   ): Promise<{ ok: boolean; updatedAt: string; relPath: string }> {
     return await fetchJson<{ ok: boolean; updatedAt: string; relPath: string }>(
       `/api/projects/${encodeURIComponent(projectId)}/screens/${encodeURIComponent(screen.id)}`,
       {
         method: 'PUT',
-        body: JSON.stringify({ screen, updatedAt }),
+        body: JSON.stringify({
+          screen,
+          updatedAt,
+          ...(referencedAssets ? { referencedAssets } : {}),
+        }),
       }
     );
   },
@@ -391,13 +454,18 @@ export const bridgeApi = {
   async saveTemplate(
     projectId: string,
     prefab: PrefabAsset,
-    updatedAt?: string
+    updatedAt?: string,
+    referencedAssets?: ReferencedAssetsPayload
   ): Promise<{ ok: boolean; updatedAt: string; relPath: string }> {
     return await fetchJson<{ ok: boolean; updatedAt: string; relPath: string }>(
       `/api/projects/${encodeURIComponent(projectId)}/templates/${encodeURIComponent(prefab.id)}`,
       {
         method: 'PUT',
-        body: JSON.stringify({ prefab, updatedAt }),
+        body: JSON.stringify({
+          prefab,
+          updatedAt,
+          ...(referencedAssets ? { referencedAssets } : {}),
+        }),
       }
     );
   },

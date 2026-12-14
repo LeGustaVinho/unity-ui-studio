@@ -6,6 +6,7 @@ import {
   AssetFavoriteKind,
   buildOriginalNodeMapFromPrefab,
   CanvasScalerConfig,
+  collectNodesDirectReferences,
   CommentCategory,
   CommentReply,
   createBlankProject,
@@ -65,7 +66,9 @@ import {
   bridgeApi,
   BridgeProjectSummary,
   OpenProjectPathResponse,
+  ProjectMigrationReport,
   RecentProjectEntry,
+  ReferencedAssetsPayload,
   UnityPrefabSummary,
   UnitySyncCatalogSummary,
   UnitySyncJobSnapshot,
@@ -760,8 +763,50 @@ export interface StudioState {
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSavedProjectRef: UIStudioProject | null = null;
+let cachedUnityCatalogSummary: UnitySyncCatalogSummary | null = null;
 let activeLoadId: string | null = null;
 let loadingDismissTimer: ReturnType<typeof setTimeout> | null = null;
+
+function collectReferencedAssetsFromProject(
+  project: UIStudioProject,
+  nodeMaps: Array<Record<string, UINode>>
+): ReferencedAssetsPayload | undefined {
+  const spriteIds = new Set<string>();
+  const fontIds = new Set<string>();
+  const atlasIds = new Set<string>();
+  for (const nodes of nodeMaps) {
+    const refs = collectNodesDirectReferences(nodes ?? {});
+    for (const id of refs.spriteIds) spriteIds.add(id);
+    for (const id of refs.fontIds) fontIds.add(id);
+    for (const id of refs.atlasIds) atlasIds.add(id);
+  }
+  const sprites = Array.from(spriteIds)
+    .map((id) => project.assets.sprites[id])
+    .filter((s): s is SpriteAsset => Boolean(s));
+  const fonts = Array.from(fontIds)
+    .map((id) => project.assets.fonts[id])
+    .filter((f): f is FontAsset => Boolean(f));
+  const spriteAtlases = Object.values(project.assets.spriteAtlases ?? {})
+    .filter(
+      (at) =>
+        atlasIds.has(at.id) || at.spriteIds.some((sid) => spriteIds.has(sid))
+    )
+    .map((at) => ({
+      ...at,
+      spriteIds:
+        at.source === 'local'
+          ? at.spriteIds
+          : at.spriteIds.filter((sid) => spriteIds.has(sid)),
+    }));
+  if (sprites.length === 0 && fonts.length === 0 && spriteAtlases.length === 0) {
+    return undefined;
+  }
+  return {
+    ...(sprites.length > 0 ? { sprites } : {}),
+    ...(fonts.length > 0 ? { fonts } : {}),
+    ...(spriteAtlases.length > 0 ? { spriteAtlases } : {}),
+  };
+}
 
 function readStoredDevicePresets(): DevicePreset[] {
   try {
@@ -1030,6 +1075,42 @@ export const useStudioStore = create<StudioState>((set, get) => {
     );
   };
 
+  const applyCatalogSummaryToProjectInMemory = (
+    targetProject: UIStudioProject,
+    summary: UnitySyncCatalogSummary | null
+  ): UIStudioProject => {
+    if (!summary) return targetProject;
+    const clientPlatform = detectClientPlatform(
+      null,
+      typeof window !== 'undefined' ? window.uistudioDesktop?.platform : null
+    );
+    const catalogIsForeign = isForeignOsPath(summary.projectPath, clientPlatform);
+    const linkPath = targetProject.unityLink?.projectPath;
+    const linkIsForeign = isForeignOsPath(linkPath, clientPlatform);
+    const norm = (p: string) => p.trim().replace(/[\\/]+$/, '').toLowerCase();
+    if (
+      catalogIsForeign ||
+      (linkPath && !linkIsForeign && norm(linkPath) !== norm(summary.projectPath))
+    ) {
+      return targetProject;
+    }
+    const prevHashes = get().unityPrefabContentHashes;
+    let nextHashes = prevHashes;
+    const hydrated = produce(targetProject, (draft) => {
+      nextHashes = applyUnityCatalogSummaryToDraft(
+        draft,
+        summary,
+        prevHashes,
+        get().editingPrefabId
+      );
+    });
+    set({
+      unityCatalogPrefabs: summary.prefabs,
+      unityPrefabContentHashes: nextHashes,
+    });
+    return hydrated;
+  };
+
   const hydrateLoadedProjectIntoStore = async (
     loaded: UIStudioProject,
     loadId: string,
@@ -1038,12 +1119,20 @@ export const useStudioStore = create<StudioState>((set, get) => {
       recentProjects?: RecentProjectEntry[];
       projectList?: BridgeProjectSummary[];
       saveStatus?: StudioState['saveStatus'];
+      migration?: ProjectMigrationReport;
     }
   ) => {
-    const screenCount = Object.keys(loaded.screens ?? {}).length;
-    const templateCount = Object.keys(loaded.prefabs ?? {}).length;
-    const spriteCount = Object.keys(loaded.assets?.sprites ?? {}).length;
-    const fontList = Object.values(loaded.assets?.fonts ?? {}).filter((f) =>
+    // Non-destructively hydrate in-memory Unity catalog sprites/fonts/atlases if cached
+    // (without marking the project dirty or writing unreferenced assets back to Git)
+    const effectiveProject = applyCatalogSummaryToProjectInMemory(
+      loaded,
+      cachedUnityCatalogSummary
+    );
+
+    const screenCount = Object.keys(effectiveProject.screens ?? {}).length;
+    const templateCount = Object.keys(effectiveProject.prefabs ?? {}).length;
+    const spriteCount = Object.keys(effectiveProject.assets?.sprites ?? {}).length;
+    const fontList = Object.values(effectiveProject.assets?.fonts ?? {}).filter((f) =>
       Boolean(f.url)
     );
     const summaryDetail = t('loading.detail.counts', {
@@ -1053,7 +1142,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     });
 
     updateProjectLoading(loadId, {
-      title: loaded.name,
+      title: effectiveProject.name,
       subtitle: options?.projectDir ?? undefined,
       stage:
         fontList.length > 0
@@ -1064,14 +1153,17 @@ export const useStudioStore = create<StudioState>((set, get) => {
     });
 
     if (fontList.length > 0) {
-      await ensureAllFontsLoaded(loaded.assets.fonts, (done, total, fontName) => {
-        const pct = 76 + Math.round((done / Math.max(1, total)) * 16);
-        updateProjectLoading(loadId, {
-          stage: t('loading.stage.loadingFonts', { loaded: done, total }),
-          detail: `${fontName} • ${summaryDetail}`,
-          percent: pct,
-        });
-      });
+      await ensureAllFontsLoaded(
+        effectiveProject.assets.fonts,
+        (done, total, fontName) => {
+          const pct = 76 + Math.round((done / Math.max(1, total)) * 16);
+          updateProjectLoading(loadId, {
+            stage: t('loading.stage.loadingFonts', { loaded: done, total }),
+            detail: `${fontName} • ${summaryDetail}`,
+            percent: pct,
+          });
+        }
+      );
     }
 
     updateProjectLoading(loadId, {
@@ -1081,15 +1173,17 @@ export const useStudioStore = create<StudioState>((set, get) => {
     });
 
     const featId =
-      loaded.featureOrder[0] ?? Object.keys(loaded.features)[0] ?? null;
+      effectiveProject.featureOrder[0] ??
+      Object.keys(effectiveProject.features)[0] ??
+      null;
     const scrId = featId
-      ? loaded.features[featId]?.screenIds[0] ??
-        Object.keys(loaded.screens)[0] ??
+      ? effectiveProject.features[featId]?.screenIds[0] ??
+        Object.keys(effectiveProject.screens)[0] ??
         null
-      : Object.keys(loaded.screens)[0] ?? null;
+      : Object.keys(effectiveProject.screens)[0] ?? null;
 
     set((s) => ({
-      project: loaded,
+      project: effectiveProject,
       past: [],
       future: [],
       activeFeatureId: featId,
@@ -1098,7 +1192,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       editingPrefabId: null,
       activeCommentId: null,
       hoveredCommentId: null,
-      selectedNodeIds: scrId ? [loaded.screens[scrId].rootNodeId] : [],
+      selectedNodeIds: scrId ? [effectiveProject.screens[scrId].rootNodeId] : [],
       saveStatus: options?.saveStatus ?? 'saved',
       hasLoadedWorkspaceProjects: true,
       ...(options?.projectDir !== undefined
@@ -1109,8 +1203,20 @@ export const useStudioStore = create<StudioState>((set, get) => {
       workspaceConfigured: true,
       workspaceModalOpen: false,
     }));
-    lastSavedProjectRef = loaded;
+    lastSavedProjectRef = effectiveProject;
     finishProjectLoading(loadId, summaryDetail);
+
+    if (options?.migration) {
+      const m = options.migration;
+      get().showToast(
+        t('toast.projectMigratedV2', {
+          name: effectiveProject.name,
+          before: formatBytesShort(m.bytesBefore),
+          after: formatBytesShort(m.bytesAfter),
+          percent: Math.round(m.savedPercent),
+        })
+      );
+    }
   };
 
   return {
@@ -1260,6 +1366,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         projectsRoot
       );
       try {
+        cachedUnityCatalogSummary = null;
         updateProjectLoading(loadId, {
           stage: t('loading.stage.scanningWorkspace'),
           percent: 20,
@@ -1300,6 +1407,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
           await hydrateLoadedProjectIntoStore(loadedRes.project, loadId, {
             projectDir: loadedRes.projectDir ?? target.projectDir ?? null,
             recentProjects: loadedRes.recentProjects,
+            migration: loadedRes.migration,
           });
         } else {
           set({ activeProjectDir: null });
@@ -1330,8 +1438,17 @@ export const useStudioStore = create<StudioState>((set, get) => {
             catRes.catalog &&
             !isForeignOsPath(catRes.catalog.projectPath, clientPlatform)
           ) {
-            get().mergeUnityCatalogSummary(catRes.catalog);
-            set({ unityEditorConnected: catRes.unityEditorConnected });
+            cachedUnityCatalogSummary = catRes.catalog;
+            const hydrated = applyCatalogSummaryToProjectInMemory(
+              get().project,
+              catRes.catalog
+            );
+            set({
+              project: hydrated,
+              unityEditorConnected: catRes.unityEditorConnected,
+            });
+            lastSavedProjectRef = hydrated;
+            ensureAllFontsLoaded(hydrated.assets.fonts);
           }
         } catch {
           // optional
@@ -1471,6 +1588,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
                 });
               } else if (
                 (msg.event === 'project:saved' ||
+                  msg.event === 'project:migrated' ||
                   msg.event === 'screen:saved' ||
                   msg.event === 'template:saved' ||
                   msg.event === 'project:created' ||
@@ -1490,7 +1608,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
                 if (
                   targetProjectId &&
                   current.project.id === targetProjectId &&
-                  msg.event !== 'project:deleted'
+                  msg.event !== 'project:deleted' &&
+                  msg.event !== 'project:migrated'
                 ) {
                   if (
                     msg.event === 'screen:saved' &&
@@ -1537,44 +1656,50 @@ export const useStudioStore = create<StudioState>((set, get) => {
                       .loadProject(targetProjectId)
                       .catch(() => null);
                     if (reloaded) {
-                      await ensureAllFontsLoaded(reloaded.assets.fonts);
+                      const effectiveReloaded =
+                        applyCatalogSummaryToProjectInMemory(
+                          reloaded,
+                          cachedUnityCatalogSummary
+                        );
+                      await ensureAllFontsLoaded(effectiveReloaded.assets.fonts);
                       const keepScreen =
                         current.activeScreenId &&
-                        reloaded.screens[current.activeScreenId]
+                        effectiveReloaded.screens[current.activeScreenId]
                           ? current.activeScreenId
-                          : reloaded.features[
-                              reloaded.featureOrder[0] ??
-                                Object.keys(reloaded.features)[0] ??
+                          : effectiveReloaded.features[
+                              effectiveReloaded.featureOrder[0] ??
+                                Object.keys(effectiveReloaded.features)[0] ??
                                 ''
                             ]?.screenIds[0] ??
-                            Object.keys(reloaded.screens)[0] ??
+                            Object.keys(effectiveReloaded.screens)[0] ??
                             null;
                       const keepAlt =
                         keepScreen &&
                         current.activeAlternativeId &&
-                        reloaded.screens[keepScreen]?.alternatives?.[
+                        effectiveReloaded.screens[keepScreen]?.alternatives?.[
                           current.activeAlternativeId
                         ]
                           ? current.activeAlternativeId
                           : null;
                       const keepFeature =
-                        keepScreen && reloaded.screens[keepScreen]
-                          ? reloaded.screens[keepScreen].featureId
-                          : reloaded.featureOrder[0] ??
-                            Object.keys(reloaded.features)[0] ??
+                        keepScreen && effectiveReloaded.screens[keepScreen]
+                          ? effectiveReloaded.screens[keepScreen].featureId
+                          : effectiveReloaded.featureOrder[0] ??
+                            Object.keys(effectiveReloaded.features)[0] ??
                             null;
                       set({
-                        project: reloaded,
+                        project: effectiveReloaded,
                         activeFeatureId: keepFeature,
                         activeScreenId: keepScreen,
                         activeAlternativeId: keepAlt,
                         editingPrefabId:
                           current.editingPrefabId &&
-                          reloaded.prefabs[current.editingPrefabId]
+                          effectiveReloaded.prefabs[current.editingPrefabId]
                             ? current.editingPrefabId
                             : null,
                       });
-                      get().showToast(`Synced project "${reloaded.name}"`);
+                      lastSavedProjectRef = effectiveReloaded;
+                      get().showToast(`Synced project "${effectiveReloaded.name}"`);
                     }
                   }
                 }
@@ -1629,6 +1754,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
             await hydrateLoadedProjectIntoStore(loadedRes.project, loadId, {
               projectDir: loadedRes.projectDir ?? target.projectDir ?? null,
               recentProjects: loadedRes.recentProjects,
+              migration: loadedRes.migration,
             });
           } else {
             finishProjectLoading(loadId);
@@ -1662,7 +1788,14 @@ export const useStudioStore = create<StudioState>((set, get) => {
                   currentLinkIsForeign ||
                   norm(currentLinkPath) === norm(catRes.catalog.projectPath))
               ) {
-                get().mergeUnityCatalogSummary(catRes.catalog);
+                cachedUnityCatalogSummary = catRes.catalog;
+                const hydrated = applyCatalogSummaryToProjectInMemory(
+                  get().project,
+                  catRes.catalog
+                );
+                set({ project: hydrated });
+                lastSavedProjectRef = hydrated;
+                ensureAllFontsLoaded(hydrated.assets.fonts);
               }
               set({ unityEditorConnected: catRes.unityEditorConnected });
             }
@@ -1781,8 +1914,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
         await hydrateLoadedProjectIntoStore(res.project, loadId, {
           projectDir: res.projectDir ?? summary?.projectDir ?? null,
           recentProjects: res.recentProjects,
+          migration: res.migration,
         });
-        get().showToast(t('toast.openedProject', { name: res.project.name }));
+        if (!res.migration) {
+          get().showToast(t('toast.openedProject', { name: res.project.name }));
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         failProjectLoading(loadId, msg, () => void get().openProjectById(id));
@@ -1828,10 +1964,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
             projectDir: response.projectDir,
             recentProjects: response.recentProjects,
             projectList: response.projects,
+            migration: response.migration,
           });
-          get().showToast(
-            t('toast.openedProject', { name: response.project.name })
-          );
+          if (!response.migration) {
+            get().showToast(
+              t('toast.openedProject', { name: response.project.name })
+            );
+          }
           return { ok: true, response };
         }
 
@@ -2030,16 +2169,27 @@ export const useStudioStore = create<StudioState>((set, get) => {
       try {
         const incremental = detectIncrementalSaveTarget(lastSavedProjectRef, project);
         if (incremental?.kind === 'screen') {
+          const referencedAssets = collectReferencedAssetsFromProject(project, [
+            incremental.screen.nodes,
+            ...Object.values(incremental.screen.alternatives ?? {}).map(
+              (a) => a.nodes
+            ),
+          ]);
           await bridgeApi.saveScreen(
             project.id,
             incremental.screen,
-            project.updatedAt
+            project.updatedAt,
+            referencedAssets
           );
         } else if (incremental?.kind === 'template') {
+          const referencedAssets = collectReferencedAssetsFromProject(project, [
+            incremental.prefab.nodes,
+          ]);
           await bridgeApi.saveTemplate(
             project.id,
             incremental.prefab,
-            project.updatedAt
+            project.updatedAt,
+            referencedAssets
           );
         } else {
           await bridgeApi.saveProject(project);
@@ -4032,6 +4182,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     mergeUnityCatalogSummary: (summary) => {
+      cachedUnityCatalogSummary = summary;
       const prevHashes = get().unityPrefabContentHashes;
       const editingPrefabId = get().editingPrefabId;
       const nextHashes = applyUnityCatalogSummaryToDraft(

@@ -569,11 +569,11 @@ ScriptedImporter:
         storageFormat: string;
         screenFiles: Record<string, string>;
         templateFiles: Record<string, string>;
-        assetsFile: string;
+        assetsFiles: { sprites: string[]; fonts: string[]; atlases: string[]; meta?: string };
       };
-      expect(manifest.storageFormat).toBe('sharded-v1');
-      expect(manifest.assetsFile).toBe('assets.json');
-      expect(fs.existsSync(path.join(projDir, 'assets.json'))).toBe(true);
+      expect(manifest.storageFormat).toBe('sharded-v2');
+      expect(Array.isArray(manifest.assetsFiles.sprites)).toBe(true);
+      expect(fs.existsSync(path.join(projDir, 'assets.json'))).toBe(false);
 
       const screenIds = Object.keys(project.screens);
       expect(Object.keys(manifest.screenFiles)).toHaveLength(screenIds.length);
@@ -645,7 +645,7 @@ ScriptedImporter:
       const upgradedManifest = JSON.parse(
         fs.readFileSync(path.join(legacyDir, 'project.uistudio.json'), 'utf8')
       ) as { storageFormat: string };
-      expect(upgradedManifest.storageFormat).toBe('sharded-v1');
+      expect(upgradedManifest.storageFormat).toBe('sharded-v2');
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

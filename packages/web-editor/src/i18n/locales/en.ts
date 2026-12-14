@@ -1078,6 +1078,8 @@ export const en = {
     'Synced {sprites} sprites, {fonts} fonts & {prefabs} templates from Unity',
   'toast.createdProject': 'Created project "{name}"',
   'toast.openedProject': 'Opened "{name}"',
+  'toast.projectMigratedV2':
+    'Migrated "{name}" to compact Git format v2 ({before} → {after}, -{percent}%)',
   'toast.deletedProject': 'Deleted project "{name}"',
   'toast.deleteProjectFailed': 'Failed to delete project: {error}',
   'toast.importedProject': 'Imported "{name}"',

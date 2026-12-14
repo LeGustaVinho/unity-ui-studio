@@ -6,13 +6,19 @@ import express from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  collectNodesDirectReferences,
   createBlankProject,
   createId,
   detectLocaleFromAcceptLanguage,
   devicePresetSchema,
+  type FontAsset,
   isSupportedLocale,
   normalizeLocale,
   type DevicePreset,
+  type PrefabAsset,
+  type ScreenDocument,
+  type SpriteAsset,
+  type SpriteAtlasAsset,
   type SupportedLocale,
   UIStudioProject,
   unitySyncCatalogSchema,
@@ -23,7 +29,11 @@ import {
   type UnitySyncEditorResolution,
 } from '@unity-ui-studio/schema';
 import { tBridge } from './i18n.js';
-import { LocalProjectStore } from './projectStore.js';
+import {
+  type ExtraReferencedAssetsInput,
+  LocalProjectStore,
+} from './projectStore.js';
+import { ensureWorkspaceGitignore } from './workspaceGitignore.js';
 import { UnityCatalogManager } from './unityCatalogManager.js';
 import { UnitySyncOrchestrator } from './unitySyncOrchestrator.js';
 import type { UnityCliClient } from './unityCli.js';
@@ -95,11 +105,27 @@ export {
 export { BRIDGE_TRANSLATIONS, tBridge } from './i18n.js';
 export {
   LocalProjectStore,
+  type ExtraReferencedAssetsInput,
+  type LoadProjectWithMigrationResult,
+  type LocalProjectStoreOptions,
   type PathInspectionResult,
   type ProjectLoadProgress,
+  type ProjectMigrationFileMetric,
+  type ProjectMigrationReport,
+  type ProjectStorageFormat,
   type ProjectSummary,
   type ShardedProjectManifest,
+  type ShardedV2ProjectManifest,
 } from './projectStore.js';
+export {
+  buildManagedGitignoreBlock,
+  ensureWorkspaceGitignore,
+  WORKSPACE_GITIGNORE_BEGIN,
+  WORKSPACE_GITIGNORE_END,
+  WORKSPACE_GITIGNORE_ENTRIES,
+} from './workspaceGitignore.js';
+export { DEFAULT_MAX_SHARD_BYTES } from './projectStorageV2.js';
+export { UnityCatalogManager } from './unityCatalogManager.js';
 export {
   buildUnityExportBundle,
   exportDirectToUnityProject,
@@ -330,6 +356,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
     );
     unityCatalog.setRasterCache(activeRasterCache);
     unityCatalog.setSyncStorageRoot(path.join(cacheRoot, '_unity-sync'));
+    if (nextRoot) {
+      await ensureWorkspaceGitignore(nextRoot).catch(() => undefined);
+    }
     await unityCatalog.loadMostRecentCachedCatalog(activeLegacyCatalogCachePath);
     await hydrateAllStoredProjects();
   };
@@ -353,6 +382,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
     unityCatalog.setRasterCache(activeRasterCache);
     unityCatalog.setSyncStorageRoot(path.join(cacheRoot, '_unity-sync'));
     startupHydrationPromise = (async () => {
+      if (initialRoot) {
+        await ensureWorkspaceGitignore(initialRoot).catch(() => undefined);
+      }
       await unityCatalog
         .loadMostRecentCachedCatalog(activeLegacyCatalogCachePath!)
         .catch(() => false);
@@ -736,12 +768,26 @@ export function createBridgeServer(options: BridgeServerOptions) {
             configFilePath
           );
         }
-        const loaded = await store.loadProject(inspection.summary.id, emitProgress);
-        if (!loaded) {
+        const loadRes = await store.loadProjectWithMigration(
+          inspection.summary.id,
+          {
+            onProgress: emitProgress,
+            autoMigrate: true,
+          }
+        );
+        if (!loadRes) {
           res
             .status(404)
             .json({ error: tBridge(locale, 'error.projectNotFound') });
           return;
+        }
+        const loaded = loadRes.project;
+        if (loadRes.migration) {
+          broadcast('project:migrated', {
+            projectId: loaded.id,
+            migration: loadRes.migration,
+            originClientId: getOriginClientId(req),
+          });
         }
         const recentProjects = await recordRecentProject(
           {
@@ -758,6 +804,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
           projectDir: inspection.dirPath,
           projects,
           recentProjects,
+          ...(loadRes.migration ? { migration: loadRes.migration } : {}),
         });
         return;
       }
@@ -907,19 +954,32 @@ export function createBridgeServer(options: BridgeServerOptions) {
       typeof req.query?.loadId === 'string' && req.query.loadId.trim()
         ? req.query.loadId.trim()
         : null;
-    const project = await store.loadProject(req.params.id, (progress) => {
-      if (!loadId) return;
-      broadcast('project:load-progress', {
-        loadId,
-        projectId: req.params.id,
-        ...progress,
-      });
+    const autoMigrate =
+      req.query?.autoMigrate !== '0' && req.query?.autoMigrate !== 'false';
+    const loadRes = await store.loadProjectWithMigration(req.params.id, {
+      autoMigrate,
+      onProgress: (progress) => {
+        if (!loadId) return;
+        broadcast('project:load-progress', {
+          loadId,
+          projectId: req.params.id,
+          ...progress,
+        });
+      },
     });
-    if (!project) {
+    if (!loadRes) {
       res
         .status(404)
         .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
       return;
+    }
+    const project = loadRes.project;
+    if (loadRes.migration) {
+      broadcast('project:migrated', {
+        projectId: project.id,
+        migration: loadRes.migration,
+        originClientId: getOriginClientId(req),
+      });
     }
     const projectDir = store.getProjectDirIfKnown(project.id) ?? undefined;
     let recentProjects = getRecentProjects(configFilePath);
@@ -933,7 +993,32 @@ export function createBridgeServer(options: BridgeServerOptions) {
       project: hydrateProjectAssets(project),
       projectDir,
       recentProjects,
+      ...(loadRes.migration ? { migration: loadRes.migration } : {}),
     });
+  });
+
+  app.post('/api/projects/:id/migrate', async (req, res) => {
+    const store = requireStore(req, res);
+    if (!store) return;
+    try {
+      const dryRun = Boolean(req.body?.dryRun);
+      const migration = await store.migrateProject(req.params.id, { dryRun });
+      if (!migration) {
+        res.json({ ok: true, alreadyMigrated: true, migration: null });
+        return;
+      }
+      if (!dryRun) {
+        broadcast('project:migrated', {
+          projectId: req.params.id,
+          migration,
+          originClientId: getOriginClientId(req),
+        });
+      }
+      res.json({ ok: true, alreadyMigrated: false, migration });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg.includes('not found') ? 404 : 400).json({ error: msg });
+    }
   });
 
   app.get('/api/projects/:id/screens/:screenId', async (req, res) => {
@@ -999,18 +1084,96 @@ export function createBridgeServer(options: BridgeServerOptions) {
     }
   });
 
+  const collectExtraAssetsForNodes = (
+    nodesMaps: Array<ScreenDocument['nodes']>,
+    clientExtra?: ExtraReferencedAssetsInput
+  ): ExtraReferencedAssetsInput | undefined => {
+    const spriteIds = new Set<string>();
+    const fontIds = new Set<string>();
+    const atlasIds = new Set<string>();
+    for (const nodes of nodesMaps) {
+      const refs = collectNodesDirectReferences(nodes ?? {});
+      for (const id of refs.spriteIds) spriteIds.add(id);
+      for (const id of refs.fontIds) fontIds.add(id);
+      for (const id of refs.atlasIds) atlasIds.add(id);
+    }
+
+    const spritesById = new Map<string, SpriteAsset>();
+    const fontsById = new Map<string, FontAsset>();
+    const atlasesById = new Map<string, SpriteAtlasAsset>();
+
+    for (const sp of clientExtra?.sprites ?? []) {
+      if (sp?.id) spritesById.set(sp.id, sp);
+    }
+    for (const fn of clientExtra?.fonts ?? []) {
+      if (fn?.id) fontsById.set(fn.id, fn);
+    }
+    for (const at of clientExtra?.spriteAtlases ?? []) {
+      if (at?.id) atlasesById.set(at.id, at);
+    }
+
+    const activeCat = unityCatalog.getActiveCatalog();
+    if (activeCat) {
+      for (const sp of activeCat.sprites) {
+        if (spriteIds.has(sp.id) && !spritesById.has(sp.id)) {
+          spritesById.set(sp.id, sp);
+        }
+      }
+      for (const fn of activeCat.fonts) {
+        if (fontIds.has(fn.id) && !fontsById.has(fn.id)) {
+          fontsById.set(fn.id, fn);
+        }
+      }
+      for (const at of activeCat.spriteAtlases ?? []) {
+        const hasKeptSprite = at.spriteIds.some((sid) => spriteIds.has(sid));
+        if ((atlasIds.has(at.id) || hasKeptSprite) && !atlasesById.has(at.id)) {
+          atlasesById.set(at.id, {
+            ...at,
+            spriteIds: at.spriteIds.filter((sid) => spriteIds.has(sid)),
+          });
+        }
+      }
+    }
+
+    if (
+      spritesById.size === 0 &&
+      fontsById.size === 0 &&
+      atlasesById.size === 0
+    ) {
+      return undefined;
+    }
+    return {
+      ...(spritesById.size > 0
+        ? { sprites: Array.from(spritesById.values()) }
+        : {}),
+      ...(fontsById.size > 0 ? { fonts: Array.from(fontsById.values()) } : {}),
+      ...(atlasesById.size > 0
+        ? { spriteAtlases: Array.from(atlasesById.values()) }
+        : {}),
+    };
+  };
+
   // Incremental per-screen save (writes only the changed screen JSON file)
   app.put('/api/projects/:id/screens/:screenId', async (req, res) => {
     const store = requireStore(req, res);
     if (!store) return;
     try {
-      const screen = req.body?.screen ?? req.body;
+      const screen = (req.body?.screen ?? req.body) as ScreenDocument;
       const updatedAt =
         typeof req.body?.updatedAt === 'string' ? req.body.updatedAt : undefined;
+      const clientExtra = req.body?.referencedAssets as
+        | ExtraReferencedAssetsInput
+        | undefined;
+      const nodeMaps = [
+        screen?.nodes ?? {},
+        ...Object.values(screen?.alternatives ?? {}).map((a) => a.nodes ?? {}),
+      ];
+      const extraAssets = collectExtraAssetsForNodes(nodeMaps, clientExtra);
       const result = await store.saveScreen(
         req.params.id,
         { ...screen, id: req.params.screenId },
-        updatedAt
+        updatedAt,
+        extraAssets
       );
       if (!result) {
         res
@@ -1035,13 +1198,23 @@ export function createBridgeServer(options: BridgeServerOptions) {
     const store = requireStore(req, res);
     if (!store) return;
     try {
-      const prefab = req.body?.prefab ?? req.body?.template ?? req.body;
+      const prefab = (req.body?.prefab ??
+        req.body?.template ??
+        req.body) as PrefabAsset;
       const updatedAt =
         typeof req.body?.updatedAt === 'string' ? req.body.updatedAt : undefined;
+      const clientExtra = req.body?.referencedAssets as
+        | ExtraReferencedAssetsInput
+        | undefined;
+      const extraAssets = collectExtraAssetsForNodes(
+        [prefab?.nodes ?? {}],
+        clientExtra
+      );
       const result = await store.saveTemplate(
         req.params.id,
         { ...prefab, id: req.params.templateId },
-        updatedAt
+        updatedAt,
+        extraAssets
       );
       if (!result) {
         res

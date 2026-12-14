@@ -38,15 +38,17 @@
 
 ## 1. How It Works (Architecture & Execution Modes)
 
-Unity UI Studio stores projects in a **sharded, Git-friendly disk format (`sharded-v1`)** inside your configured **Workspace Root (Features Root)** folder:
+Unity UI Studio stores projects in a **compact, sharded, Git-friendly plain-text JSON format (`sharded-v2`)** capped at **2 MB per JSON file** inside your configured **Workspace Root (Features Root)** folder (legacy `monolithic` and `sharded-v1` projects are automatically detected and migrated cleanly on open or via `uistudio project migrate`):
 
 ```text
-<WorkspaceRoot>/<projectId>/
-  project.uistudio.json      # Lightweight project manifest (canvas, features, transitions, indexes)
-  assets.json                # Sprite, 9-slice, SpriteAtlas, Font & Favorite catalog
-  features/<Feature>/        # One JSON file per Screen or Popup
-  templates/                 # One JSON file per reusable Template / Prefab
-  assets/                    # Uploaded local sprites and fonts
+<WorkspaceRoot>/
+  .gitignore                           # Auto-managed block ignoring _unity-sync/ and _unity-raster-cache/
+  <projectId>/
+    project.uistudio.json              # Lightweight manifest (storageFormat: "sharded-v2")
+    assets/                            # Sparse referenced sprites, fonts, atlases & local binaries (<= 2 MB/chunk)
+    features/<Feature>/                # Sparse Screen/Popup JSON + sharded *.alts/ files (<= 2 MB/chunk)
+    templates/                         # Sparse reusable Template / Prefab JSON (<= 2 MB/chunk)
+    preserved/                         # Content-addressed deduplicated Unity round-trip payloads (<= 2 MB/chunk)
 ```
 
 The CLI transparently operates in **two automatic modes**:
@@ -54,7 +56,7 @@ The CLI transparently operates in **two automatic modes**:
 | Mode | When It Activates | Behavior |
 | --- | --- | --- |
 | **Bridge Live Mode** | Automatically whenever the Unity UI Studio Desktop app or Bridge Server is running on `http://127.0.0.1:4173` (or `--bridge-url`). | Sends HTTP requests tagged with `X-UIStudio-Client-Id: cli_<pid>`. The Bridge validates, saves to disk, and broadcasts WebSocket events (`project:saved`, `screen:saved`, `template:saved`) so **any open Desktop/Web Editor window reloads your changes live in real time**. |
-| **Standalone Disk Mode** | Automatically when the app is closed, or whenever you pass `--offline` or `--root <absPath>`. | Reads and writes the exact `sharded-v1` store directly on disk using `@unity-ui-studio/bridge-server`'s `LocalProjectStore` and `@unity-ui-studio/schema` Zod validation — zero daemon required. |
+| **Standalone Disk Mode** | Automatically when the app is closed, or whenever you pass `--offline` or `--root <absPath>`. | Reads and writes `sharded-v2` (and migrates legacy `monolithic` / `sharded-v1`) directly on disk using `@unity-ui-studio/bridge-server`'s `LocalProjectStore` and `@unity-ui-studio/schema` Zod validation — zero daemon required. |
 
 For **image rendering (`render`)** and **HTML/CSS import (`web import`)**, the CLI drives your system's Chromium-based browser (Microsoft Edge, Google Chrome, Chromium, or Brave) via a lightweight, zero-dependency Chrome DevTools Protocol (CDP) client over Node 22's native WebSocket. If the Bridge Server is not running (or does not serve the compiled web editor), `render` automatically boots an ephemeral local Bridge on `127.0.0.1:0` and shuts it down cleanly on exit.
 
@@ -256,6 +258,7 @@ uistudio project create "<name>" [--blank] [--use]
 uistudio project info                          # compact project summary (alias: inspect)
 uistudio project rename "<newName>"
 uistudio project delete [projectRef] --yes
+uistudio project migrate [projectRef] [--all] [--dry-run]
 uistudio project import <file.uistudio.json>
 uistudio project export-json [--out <file.json>]
 ```

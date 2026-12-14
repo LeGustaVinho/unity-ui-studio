@@ -3,13 +3,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   buildUnityExportBundle,
+  ensureWorkspaceGitignore,
   exportDirectToUnityProject,
   getDefaultWorkspaceConfigPath,
   LocalProjectStore,
+  type ProjectMigrationReport,
   type ProjectSummary,
   resolveInitialProjectsRoot,
   resolveLocalPlatformPath,
   saveWorkspaceConfig,
+  UnityCatalogManager,
 } from '@unity-ui-studio/bridge-server';
 import {
   createBlankProject,
@@ -279,6 +282,7 @@ export class StudioBackend {
     if (createIfMissing) {
       await fs.mkdir(resolved, { recursive: true });
     }
+    await ensureWorkspaceGitignore(resolved).catch(() => undefined);
     await saveWorkspaceConfig(resolved, this.configFilePath);
     this.store = new LocalProjectStore(resolved);
     return { configured: true, projectsRoot: resolved };
@@ -337,19 +341,116 @@ export class StudioBackend {
     );
   }
 
+  private async hydrateUnityCatalogIntoMemory(
+    project: UIStudioProject
+  ): Promise<void> {
+    if (!project.unityLink?.projectPath) return;
+    try {
+      let summary: UnitySyncCatalogSummary | null = null;
+      if (this.mode === 'bridge') {
+        const res = await this.getUnityCatalogSummary();
+        summary = res.catalog;
+      } else if (this.projectsRoot) {
+        const mgr = new UnityCatalogManager(
+          undefined,
+          path.join(this.projectsRoot, '_unity-sync')
+        );
+        const state = await mgr.loadProjectState(project.unityLink.projectPath);
+        if (state.catalog) {
+          summary = mgr.getCatalogSummary();
+        }
+      }
+      if (!summary) return;
+      const norm = (p: string) =>
+        p.trim().replace(/[\\/]+$/, '').toLowerCase();
+      if (norm(summary.projectPath) !== norm(project.unityLink.projectPath)) {
+        return;
+      }
+      for (const sp of summary.sprites) {
+        if (!project.assets.sprites[sp.id]) {
+          project.assets.sprites[sp.id] = sp;
+        }
+      }
+      for (const fn of summary.fonts) {
+        if (!project.assets.fonts[fn.id]) {
+          project.assets.fonts[fn.id] = fn;
+        }
+      }
+      if (summary.spriteAtlases && summary.spriteAtlases.length > 0) {
+        project.assets.spriteAtlases = project.assets.spriteAtlases ?? {};
+        for (const at of summary.spriteAtlases) {
+          if (!project.assets.spriteAtlases[at.id]) {
+            project.assets.spriteAtlases[at.id] = at;
+          }
+        }
+      }
+      if (
+        summary.tmpStyles &&
+        Object.keys(summary.tmpStyles).length > 0 &&
+        (!project.assets.tmpStyles ||
+          Object.keys(project.assets.tmpStyles).length === 0)
+      ) {
+        project.assets.tmpStyles = { ...summary.tmpStyles };
+      }
+    } catch {
+      // Optional catalog hydration; ignore if offline or cache absent
+    }
+  }
+
   async loadProject(projectId: string): Promise<UIStudioProject> {
     if (this.mode === 'bridge') {
       const res = await fetchWithTimeout(
-        `${this.bridgeUrl}/api/projects/${encodeURIComponent(projectId)}`
+        `${this.bridgeUrl}/api/projects/${encodeURIComponent(projectId)}?autoMigrate=0`
       );
       const data = await parseHttpJson<{ project: UIStudioProject }>(res);
+      await this.hydrateUnityCatalogIntoMemory(data.project);
       return data.project;
     }
     const project = await this.requireStore().loadProject(projectId);
     if (!project) {
       throw refNotFoundError('Project', projectId);
     }
+    await this.hydrateUnityCatalogIntoMemory(project);
     return project;
+  }
+
+  async migrateProject(
+    projectId: string,
+    opts?: { dryRun?: boolean }
+  ): Promise<{
+    alreadyMigrated: boolean;
+    migration: ProjectMigrationReport | null;
+  }> {
+    const dryRun = Boolean(opts?.dryRun);
+    if (this.mode === 'bridge') {
+      const res = await fetchWithTimeout(
+        `${this.bridgeUrl}/api/projects/${encodeURIComponent(projectId)}/migrate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ dryRun }),
+          timeoutMs: 120_000,
+        }
+      );
+      const data = await parseHttpJson<{
+        ok: boolean;
+        alreadyMigrated: boolean;
+        migration: ProjectMigrationReport | null;
+      }>(res);
+      return {
+        alreadyMigrated: data.alreadyMigrated,
+        migration: data.migration,
+      };
+    }
+    if (this.projectsRoot && !dryRun) {
+      await ensureWorkspaceGitignore(this.projectsRoot).catch(() => undefined);
+    }
+    const migration = await this.requireStore().migrateProject(projectId, {
+      dryRun,
+    });
+    return {
+      alreadyMigrated: migration === null,
+      migration,
+    };
   }
 
   async createProject(

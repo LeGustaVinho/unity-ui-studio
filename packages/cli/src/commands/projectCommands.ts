@@ -131,11 +131,12 @@ export function registerProjectAndWorkspaceCommands(program: Command): void {
           data: { activeProjectId: activeId, projects },
           text: () =>
             formatTable(
-              ['ACTIVE', 'ID', 'NAME', 'FEATURES', 'SCREENS', 'TEMPLATES', 'UPDATED'],
+              ['ACTIVE', 'ID', 'NAME', 'FORMAT', 'FEATURES', 'SCREENS', 'TEMPLATES', 'UPDATED'],
               projects.map((p) => [
                 p.id === activeId ? '*' : '',
                 p.id,
                 p.name,
+                p.storageFormat ?? 'monolithic',
                 String(p.featureCount),
                 String(p.screenCount),
                 String(p.prefabCount),
@@ -329,6 +330,115 @@ export function registerProjectAndWorkspaceCommands(program: Command): void {
           return {
             data: { deletedProjectId: id },
             text: () => `Deleted project [${id}]`,
+          };
+        }
+      )
+    );
+
+  const formatBytes = (bytes: number): string => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  project
+    .command('migrate [projectRef]')
+    .description(
+      'Detect and migrate legacy monolithic or sharded-v1 projects to compact Git-friendly sharded-v2 format'
+    )
+    .option('--all', 'Migrate all legacy projects in the workspace')
+    .action(
+      withCliAction(
+        'project.migrate',
+        async (
+          { globalOpts },
+          projectRef: string | undefined,
+          opts: { all?: boolean }
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const dryRun = Boolean(globalOpts.dryRun);
+
+          const targetIds: string[] = [];
+          if (opts.all) {
+            const allProjects = await backend.listProjects();
+            for (const p of allProjects) {
+              targetIds.push(p.id);
+            }
+          } else {
+            const id = await backend.resolveProjectId(
+              projectRef ?? globalOpts.project
+            );
+            targetIds.push(id);
+          }
+
+          const migrated: Array<{
+            projectId: string;
+            alreadyMigrated: boolean;
+            migration: Awaited<
+              ReturnType<typeof backend.migrateProject>
+            >['migration'];
+          }> = [];
+
+          for (const id of targetIds) {
+            const res = await backend.migrateProject(id, { dryRun });
+            migrated.push({
+              projectId: id,
+              alreadyMigrated: res.alreadyMigrated,
+              migration: res.migration,
+            });
+          }
+
+          const data = {
+            dryRun,
+            totalChecked: migrated.length,
+            migratedCount: migrated.filter((m) => !m.alreadyMigrated).length,
+            alreadyMigratedCount: migrated.filter((m) => m.alreadyMigrated)
+              .length,
+            results: migrated,
+          };
+
+          return {
+            data,
+            text: () => {
+              const lines: string[] = [];
+              for (const item of migrated) {
+                if (item.alreadyMigrated || !item.migration) {
+                  lines.push(
+                    `• [${item.projectId}] Already on sharded-v2 (no migration needed).`
+                  );
+                  continue;
+                }
+                const m = item.migration;
+                const prefix = dryRun ? '[dry-run] ' : '';
+                lines.push(
+                  `${prefix}Migrated "${m.projectName}" [${m.projectId}]: ${m.from} -> ${m.to}`
+                );
+                lines.push(
+                  `  Size:        ${formatBytes(m.bytesBefore)} -> ${formatBytes(m.bytesAfter)} (-${m.savedPercent}%, saved ${formatBytes(m.savedBytes)})`
+                );
+                if (m.largestFileBefore || m.largestFileAfter) {
+                  lines.push(
+                    `  Largest:     ${m.largestFileBefore ? `${m.largestFileBefore.relPath} (${formatBytes(m.largestFileBefore.bytes)})` : '—'} -> ${m.largestFileAfter ? `${m.largestFileAfter.relPath} (${formatBytes(m.largestFileAfter.bytes)})` : '—'}`
+                  );
+                }
+                const p = m.prunedUnreferencedUnityAssets;
+                if (p.sprites + p.fonts + p.atlases + p.prefabs > 0) {
+                  lines.push(
+                    `  Pruned unused Unity cache entries: ${p.sprites} sprites, ${p.fonts} fonts, ${p.atlases} atlases, ${p.prefabs} prefabs`
+                  );
+                }
+                if (m.preservedBlobsDeduplicated > 0) {
+                  lines.push(
+                    `  Deduplicated Unity preserved blobs: ${m.preservedBlobsDeduplicated} duplicate refs eliminated`
+                  );
+                }
+                lines.push(
+                  `  Files:       ${m.filesWritten} written, ${m.filesRemoved} obsolete removed`
+                );
+              }
+              return lines.join('\n');
+            },
+            meta: { mode: backend.mode },
           };
         }
       )

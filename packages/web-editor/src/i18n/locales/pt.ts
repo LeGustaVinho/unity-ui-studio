@@ -1088,6 +1088,8 @@ export const pt: Record<TranslationKey, string> = {
     'Sincronizados {sprites} sprites, {fonts} fontes e {prefabs} templates da Unity',
   'toast.createdProject': 'Projeto "{name}" criado',
   'toast.openedProject': 'Aberto "{name}"',
+  'toast.projectMigratedV2':
+    '"{name}" migrado para formato compacto Git v2 ({before} → {after}, -{percent}%)',
   'toast.deletedProject': 'Projeto "{name}" excluído',
   'toast.deleteProjectFailed': 'Falha ao excluir projeto: {error}',
   'toast.importedProject': 'Importado "{name}"',

@@ -2,7 +2,7 @@
 
 When working with Unity UI Studio projects:
 
-- **Always use the `uistudio` CLI (never hand-edit `sharded-v1` JSON files).** Hand-editing `project.uistudio.json`, `assets.json`, `features/*.json`, or `templates/*.json` bypasses Zod validation and breaks Bridge Live Mode real-time sync with the open Desktop/Web editor.
+- **Always use the `uistudio` CLI (never hand-edit `sharded-v2` / `sharded-v1` JSON files).** Hand-editing `project.uistudio.json`, `assets/*.json`, `preserved/*.json`, `features/*.json`, or `templates/*.json` bypasses Zod validation, sparse codec hydration, content-addressed `preserved/` hashes, and breaks Bridge Live Mode real-time sync with the open Desktop/Web editor. Use `uistudio project migrate` to upgrade legacy `monolithic` or `sharded-v1` projects to compact Git-friendly `sharded-v2`.
 - **Protect existing Unity prefabs (Direct Prefab safety gate).** Always run `uistudio export impact --json` before exporting. Never pass `--confirm-direct-overwrite` or `--confirm-direct` unless the user explicitly approves overwriting the listed Unity prefab asset paths/GUIDs.
 - **Respect Unity uGUI invariants:**
   - Coordinate space is **Y-up** (`+Y` moves up, `-Y` moves down); pivot `(0,0)` is bottom-left and `(1,1)` is top-right.
