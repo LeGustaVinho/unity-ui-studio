@@ -621,6 +621,20 @@ export function promoteAlternativeToDefaultOp(
   alt.rootNodeId = prevRoot;
   alt.nodes = prevNodes;
   if (prevPopup) alt.popupOptions = prevPopup;
+
+  // Keep transitions attached to the layout/state they belonged to across the swap
+  for (const tr of Object.values(project.transitions)) {
+    if (tr.sourceScreenId === screen.id) {
+      const normSrc = tr.sourceAlternativeId || null;
+      if (normSrc === null) tr.sourceAlternativeId = alt.id;
+      else if (normSrc === alt.id) delete tr.sourceAlternativeId;
+    }
+    if (tr.targetScreenId === screen.id) {
+      const normTgt = tr.targetAlternativeId || null;
+      if (normTgt === null) tr.targetAlternativeId = alt.id;
+      else if (normTgt === alt.id) delete tr.targetAlternativeId;
+    }
+  }
   assertValidProject(project);
   return screen;
 }
@@ -635,6 +649,26 @@ export function deleteScreenAlternativeOp(
   if (screen.alternatives) delete screen.alternatives[alt.id];
   if (screen.alternativeOrder) {
     screen.alternativeOrder = screen.alternativeOrder.filter((id) => id !== alt.id);
+  }
+  for (const [tid, tr] of Object.entries(project.transitions)) {
+    if (
+      tr.sourceScreenId === screen.id &&
+      (tr.sourceAlternativeId || null) === alt.id
+    ) {
+      delete project.transitions[tid];
+    } else if (
+      tr.targetScreenId === screen.id &&
+      (tr.targetAlternativeId || null) === alt.id
+    ) {
+      const isSameScreenDefault =
+        tr.sourceScreenId === screen.id &&
+        (tr.sourceAlternativeId || null) === null;
+      if (isSameScreenDefault) {
+        delete project.transitions[tid];
+      } else {
+        delete tr.targetAlternativeId;
+      }
+    }
   }
   return { deletedAlternativeId: alt.id };
 }

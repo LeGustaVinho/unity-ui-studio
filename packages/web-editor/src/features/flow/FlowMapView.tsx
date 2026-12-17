@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Background,
   Connection,
@@ -14,8 +14,16 @@ import {
 } from '@xyflow/react';
 import { useStudioStore } from '../../store/useStudioStore';
 import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
+import { confirmAndDeleteScreens } from '../../utils/screenDeletion';
 import { ScreenFlowNode, ScreenFlowNodeData } from './ScreenFlowNode';
-import { LayoutGrid, Play, Plus, Smartphone, SquareStack } from 'lucide-react';
+import {
+  LayoutGrid,
+  Play,
+  Plus,
+  Smartphone,
+  SquareStack,
+  Trash2,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
   isMacPlatform,
@@ -67,6 +75,8 @@ const nodeTypes = {
 export const FlowMapView: React.FC = () => {
   const { t, locale } = useI18n();
   const project = useStudioStore((s) => s.project);
+  const selectedScreenIds = useStudioStore((s) => s.selectedScreenIds);
+  const setSelectedScreenIds = useStudioStore((s) => s.setSelectedScreenIds);
   const navigationInputMode = useStudioStore((s) => s.navigationInputMode);
   const setNavigationInputMode = useStudioStore((s) => s.setNavigationInputMode);
   const flowFilterFeatureId = useStudioStore((s) => s.flowFilterFeatureId);
@@ -86,6 +96,17 @@ export const FlowMapView: React.FC = () => {
   const setMode = useStudioStore((s) => s.setMode);
   const showToast = useStudioStore((s) => s.showToast);
 
+  const [previewAltByScreen, setPreviewAltByScreen] = useState<
+    Record<string, string | null>
+  >({});
+
+  const handleChangePreviewAlt = useCallback(
+    (screenId: string, altId: string | null) => {
+      setPreviewAltByScreen((prev) => ({ ...prev, [screenId]: altId }));
+    },
+    []
+  );
+
   const visibleScreens = useMemo(() => {
     const all = Object.values(project.screens);
     if (!flowFilterFeatureId) return all;
@@ -102,22 +123,49 @@ export const FlowMapView: React.FC = () => {
     [project.transitions]
   );
 
+  const selectedScreenIdSet = useMemo(
+    () => new Set(selectedScreenIds),
+    [selectedScreenIds]
+  );
+
+  const visibleSelectedScreenIds = useMemo(
+    () => selectedScreenIds.filter((id) => visibleScreenIds.has(id)),
+    [selectedScreenIds, visibleScreenIds]
+  );
+
   const nodes: Node<ScreenFlowNodeData>[] = useMemo(() => {
     return visibleScreens.map((screen) => {
       const feat = project.features[screen.featureId];
+      const rawPreviewAlt = previewAltByScreen[screen.id] ?? null;
+      const previewAltId =
+        rawPreviewAlt && screen.alternatives?.[rawPreviewAlt]
+          ? rawPreviewAlt
+          : null;
       return {
         id: screen.id,
         type: 'screenFlowNode',
+        selected: selectedScreenIdSet.has(screen.id),
         position: screen.flowPosition ?? { x: 80, y: 80 },
         data: {
           screen,
           featureName: feat?.name ?? t('common.feature'),
           featureColor: feat?.color ?? '#3b82f6',
           transitions: transitionsList,
+          previewAltId,
+          onChangePreviewAlt: handleChangePreviewAlt,
         },
       };
     });
-  }, [visibleScreens, project.features, transitionsList, locale, t]);
+  }, [
+    visibleScreens,
+    project.features,
+    transitionsList,
+    selectedScreenIdSet,
+    previewAltByScreen,
+    handleChangePreviewAlt,
+    locale,
+    t,
+  ]);
 
   const edges: Edge[] = useMemo(() => {
     return transitionsList
@@ -128,19 +176,57 @@ export const FlowMapView: React.FC = () => {
           visibleScreenIds.has(tr.targetScreenId)
       )
       .map((tr) => {
+        const srcScreen = project.screens[tr.sourceScreenId];
+        const dstScreen = project.screens[tr.targetScreenId!];
+        const srcAltId =
+          tr.sourceAlternativeId &&
+          srcScreen?.alternatives?.[tr.sourceAlternativeId]
+            ? tr.sourceAlternativeId
+            : null;
+        const dstAlt =
+          tr.targetAlternativeId &&
+          dstScreen?.alternatives?.[tr.targetAlternativeId]
+            ? dstScreen.alternatives[tr.targetAlternativeId]
+            : null;
+        const rawPreviewAlt = previewAltByScreen[tr.sourceScreenId] ?? null;
+        const activePreviewAlt =
+          rawPreviewAlt && srcScreen?.alternatives?.[rawPreviewAlt]
+            ? rawPreviewAlt
+            : null;
+
+        const sourceHandle =
+          srcAltId === activePreviewAlt
+            ? srcAltId
+              ? `altbtn:${srcAltId}:${tr.sourceButtonNodeId}`
+              : `btn:${tr.sourceButtonNodeId}`
+            : srcAltId
+              ? `alt-out:${srcAltId}`
+              : 'default-out';
+
+        const targetHandle = dstAlt ? `alt-in:${dstAlt.id}` : 'screen-in';
         const isPopup = tr.action === 'openPopup';
-        const color = isPopup ? '#f59e0b' : '#3b82f6';
+        const color = dstAlt
+          ? dstAlt.kind === 'state'
+            ? '#06b6d4'
+            : '#a855f7'
+          : isPopup
+            ? '#f59e0b'
+            : '#3b82f6';
+        const baseLabel =
+          tr.label ||
+          (isPopup ? t('flow.edge.openPopup') : t('flow.edge.openScreen'));
+        const edgeLabel =
+          !tr.label && dstAlt ? `${baseLabel} · ${dstAlt.name}` : baseLabel;
+
         return {
           id: tr.id,
           type: 'smoothstep',
           source: tr.sourceScreenId,
-          sourceHandle: `btn:${tr.sourceButtonNodeId}`,
+          sourceHandle,
           target: tr.targetScreenId!,
-          targetHandle: 'screen-in',
-          label:
-            tr.label ||
-            (isPopup ? t('flow.edge.openPopup') : t('flow.edge.openScreen')),
-          animated: isPopup,
+          targetHandle,
+          label: edgeLabel,
+          animated: isPopup || Boolean(dstAlt),
           style: {
             stroke: color,
             strokeWidth: 2.2,
@@ -161,12 +247,22 @@ export const FlowMapView: React.FC = () => {
           },
         };
       });
-  }, [transitionsList, visibleScreenIds, locale, t]);
+  }, [
+    transitionsList,
+    visibleScreenIds,
+    project.screens,
+    previewAltByScreen,
+    locale,
+    t,
+  ]);
 
   const dragSnapshotPushedRef = React.useRef(false);
 
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
+      let hasSelectionChange = false;
+      const nextSelected = new Set(useStudioStore.getState().selectedScreenIds);
+
       for (const ch of changes) {
         if (ch.type === 'position' && ch.position && ch.dragging) {
           if (!dragSnapshotPushedRef.current) {
@@ -177,28 +273,88 @@ export const FlowMapView: React.FC = () => {
         } else if (ch.type === 'position' && ch.position && ch.dragging === false) {
           dragSnapshotPushedRef.current = false;
           updateScreenFlowPosition(ch.id, ch.position);
+        } else if (ch.type === 'select') {
+          hasSelectionChange = true;
+          if (ch.selected) nextSelected.add(ch.id);
+          else nextSelected.delete(ch.id);
         }
       }
+
+      if (hasSelectionChange) {
+        setSelectedScreenIds(Array.from(nextSelected), { focus: true });
+      }
     },
-    [updateScreenFlowPosition]
+    [updateScreenFlowPosition, setSelectedScreenIds]
   );
 
   const onConnect = useCallback(
     (conn: Connection) => {
       if (!conn.source || !conn.target || !conn.sourceHandle) return;
-      if (!conn.sourceHandle.startsWith('btn:')) return;
-      const buttonNodeId = conn.sourceHandle.slice(4);
+      let sourceAlternativeId: string | null = null;
+      let buttonNodeId: string | null = null;
+
+      if (conn.sourceHandle.startsWith('btn:')) {
+        buttonNodeId = conn.sourceHandle.slice(4);
+      } else if (conn.sourceHandle.startsWith('altbtn:')) {
+        const rest = conn.sourceHandle.slice(7);
+        const sepIdx = rest.indexOf(':');
+        if (sepIdx <= 0) return;
+        sourceAlternativeId = rest.slice(0, sepIdx);
+        buttonNodeId = rest.slice(sepIdx + 1);
+      } else {
+        return;
+      }
+      if (!buttonNodeId) return;
+
       const targetScreen = project.screens[conn.target];
       if (!targetScreen) return;
+      const targetAlternativeId =
+        conn.targetHandle && conn.targetHandle.startsWith('alt-in:')
+          ? conn.targetHandle.slice(7)
+          : null;
+      const validTargetAlt =
+        targetAlternativeId && targetScreen.alternatives?.[targetAlternativeId]
+          ? targetScreen.alternatives[targetAlternativeId]
+          : null;
+
+      // Ignore no-op self-loop to the exact same screen + variant
+      if (
+        conn.source === conn.target &&
+        (sourceAlternativeId ?? null) === (validTargetAlt?.id ?? null)
+      ) {
+        return;
+      }
+
       const action =
         targetScreen.kind === 'popup' ? 'openPopup' : 'openScreen';
-      upsertButtonTransition(conn.source, buttonNodeId, action, conn.target);
+      upsertButtonTransition(
+        conn.source,
+        buttonNodeId,
+        action,
+        conn.target,
+        undefined,
+        {
+          sourceAlternativeId,
+          targetAlternativeId: validTargetAlt?.id ?? null,
+        }
+      );
       showToast(
-        t('flow.connectedToast', {
-          target: targetScreen.name,
-          kind:
-            action === 'openPopup' ? t('common.popup') : t('common.screen'),
-        })
+        validTargetAlt
+          ? t('flow.connectedVariantToast', {
+              target: targetScreen.name,
+              variant: validTargetAlt.name,
+              kind:
+                validTargetAlt.kind === 'state'
+                  ? t('common.state')
+                  : t('common.visual'),
+            })
+          : t('flow.connectedToast', {
+              target: targetScreen.name,
+              kind:
+                action === 'openPopup'
+                  ? t('common.popup')
+                  : t('common.screen'),
+            })
       );
     },
     [project.screens, upsertButtonTransition, showToast, t]
@@ -329,6 +485,22 @@ export const FlowMapView: React.FC = () => {
               </button>
             </>
           )}
+          {visibleSelectedScreenIds.length > 0 && (
+            <button
+              type="button"
+              data-testid="flow-delete-selected-btn"
+              onClick={() => {
+                void confirmAndDeleteScreens(visibleSelectedScreenIds, t);
+              }}
+              title={t('flow.deleteSelectedTooltip')}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-500/40 font-medium cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {t('sidebar.deleteSelectedButton', {
+                count: visibleSelectedScreenIds.length,
+              })}
+            </button>
+          )}
           <button
             onClick={handleAutoArrange}
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
@@ -372,6 +544,9 @@ export const FlowMapView: React.FC = () => {
           fitView
           minZoom={0.2}
           maxZoom={1.5}
+          multiSelectionKeyCode={['Meta', 'Control', 'Shift']}
+          selectionKeyCode="Shift"
+          deleteKeyCode={null}
           panOnScroll={useTrackpadPan}
           panOnScrollMode={PanOnScrollMode.Free}
           panOnScrollSpeed={1}

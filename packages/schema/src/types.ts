@@ -946,9 +946,13 @@ export interface ScreenTransition {
   id: string;
   featureId: string;
   sourceScreenId: string;
+  /** Optional source alternative/state ID on sourceScreenId; null/undefined = Default view */
+  sourceAlternativeId?: string | null;
   sourceButtonNodeId: string;
   action: TransitionAction;
   targetScreenId: string | null;
+  /** Optional target alternative/state ID on targetScreenId; null/undefined = Default view */
+  targetAlternativeId?: string | null;
   label?: string;
 }
 

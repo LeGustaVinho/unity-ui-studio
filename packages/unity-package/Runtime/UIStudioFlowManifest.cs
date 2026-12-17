@@ -38,6 +38,12 @@ namespace UnityUIStudio.Runtime
         public Color popupBackdropColor = new Color(0f, 0f, 0f, 0.65f);
         public bool closePopupOnBackdropClick = true;
         public List<UIStudioScreenAlternativeEntry> alternatives = new List<UIStudioScreenAlternativeEntry>();
+
+        public UIStudioScreenAlternativeEntry FindAlternative(string alternativeId)
+        {
+            if (string.IsNullOrEmpty(alternativeId) || alternatives == null) return null;
+            return alternatives.Find(a => a.alternativeId == alternativeId);
+        }
     }
 
     [Serializable]
@@ -46,9 +52,11 @@ namespace UnityUIStudio.Runtime
         public string transitionId;
         public string featureId;
         public string sourceScreenId;
+        public string sourceAlternativeId;
         public string sourceButtonHierarchyPath;
         public UIStudioTransitionAction action;
         public string targetScreenId;
+        public string targetAlternativeId;
         public string label;
     }
 

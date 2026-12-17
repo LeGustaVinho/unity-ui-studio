@@ -8,16 +8,29 @@ namespace UnityUIStudio.Runtime
     /// Play Mode verification runner enforcing exact Screen (100% Canvas, exclusive)
     /// and Popup (overlay above active Screen, non-100%, backdrop dim) semantics.
     /// </summary>
-    public class UIStudioFlowPreviewRunner : MonoBehaviour, IUIStudioNavigator
+    public class UIStudioFlowPreviewRunner : MonoBehaviour, IUIStudioVariantNavigator
     {
+        private struct ScreenHistoryEntry
+        {
+            public string screenId;
+            public string alternativeId;
+        }
+
+        private struct PopupStackEntry
+        {
+            public string popupId;
+            public GameObject wrapper;
+        }
+
         public UIStudioFlowManifest manifest;
         public RectTransform screenLayer;
         public RectTransform popupLayer;
 
         private string _activeScreenId;
+        private string _activeAlternativeId;
         private GameObject _activeScreenInstance;
-        private readonly Stack<string> _screenHistory = new Stack<string>();
-        private readonly Stack<GameObject> _popupStack = new Stack<GameObject>();
+        private readonly Stack<ScreenHistoryEntry> _screenHistory = new Stack<ScreenHistoryEntry>();
+        private readonly List<PopupStackEntry> _popupStack = new List<PopupStackEntry>();
 
         private void Start()
         {
@@ -28,19 +41,24 @@ namespace UnityUIStudio.Runtime
 
             if (!string.IsNullOrEmpty(startId))
             {
-                OpenScreen(startId, recordHistory: false);
+                OpenScreen(startId, recordHistory: false, targetAlternativeId: null);
             }
         }
 
         public void ExecuteTransition(UIStudioTransitionAction action, string targetScreenId)
         {
+            ExecuteTransition(action, targetScreenId, null);
+        }
+
+        public void ExecuteTransition(UIStudioTransitionAction action, string targetScreenId, string targetAlternativeId)
+        {
             switch (action)
             {
                 case UIStudioTransitionAction.OpenScreen:
-                    OpenScreen(targetScreenId, recordHistory: true);
+                    OpenScreen(targetScreenId, recordHistory: true, targetAlternativeId: targetAlternativeId);
                     break;
                 case UIStudioTransitionAction.OpenPopup:
-                    OpenPopup(targetScreenId);
+                    OpenPopup(targetScreenId, targetAlternativeId);
                     break;
                 case UIStudioTransitionAction.ClosePopup:
                     CloseTopPopup();
@@ -51,14 +69,36 @@ namespace UnityUIStudio.Runtime
             }
         }
 
-        public void OpenScreen(string screenId, bool recordHistory)
+        private static GameObject ResolveEntryPrefab(UIStudioScreenEntry entry, string targetAlternativeId, out string resolvedAltId)
+        {
+            resolvedAltId = null;
+            if (entry == null) return null;
+            if (!string.IsNullOrEmpty(targetAlternativeId))
+            {
+                var alt = entry.FindAlternative(targetAlternativeId);
+                if (alt != null && alt.prefab != null)
+                {
+                    resolvedAltId = alt.alternativeId;
+                    return alt.prefab;
+                }
+            }
+            return entry.prefab;
+        }
+
+        public void OpenScreen(string screenId, bool recordHistory, string targetAlternativeId = null)
         {
             var entry = manifest?.FindScreen(screenId);
-            if (entry == null || entry.prefab == null) return;
+            var prefab = ResolveEntryPrefab(entry, targetAlternativeId, out var resolvedAltId);
+            if (entry == null || prefab == null) return;
 
-            if (recordHistory && !string.IsNullOrEmpty(_activeScreenId))
+            if (recordHistory && !string.IsNullOrEmpty(_activeScreenId) &&
+                (_activeScreenId != screenId || _activeAlternativeId != resolvedAltId))
             {
-                _screenHistory.Push(_activeScreenId);
+                _screenHistory.Push(new ScreenHistoryEntry
+                {
+                    screenId = _activeScreenId,
+                    alternativeId = _activeAlternativeId
+                });
             }
 
             ClearAllPopups();
@@ -68,7 +108,8 @@ namespace UnityUIStudio.Runtime
             }
 
             _activeScreenId = screenId;
-            _activeScreenInstance = Instantiate(entry.prefab, screenLayer, false);
+            _activeAlternativeId = resolvedAltId;
+            _activeScreenInstance = Instantiate(prefab, screenLayer, false);
             var rt = _activeScreenInstance.GetComponent<RectTransform>();
             if (rt != null)
             {
@@ -80,10 +121,22 @@ namespace UnityUIStudio.Runtime
             }
         }
 
-        public void OpenPopup(string popupId)
+        public void OpenPopup(string popupId, string targetAlternativeId = null)
         {
             var entry = manifest?.FindScreen(popupId);
-            if (entry == null || entry.prefab == null) return;
+            var prefab = ResolveEntryPrefab(entry, targetAlternativeId, out _);
+            if (entry == null || prefab == null) return;
+
+            // If this popup is already open, replace its instance in-place so state/visual switches don't stack duplicates
+            var existingIdx = _popupStack.FindIndex(p => p.popupId == popupId);
+            if (existingIdx >= 0)
+            {
+                if (_popupStack[existingIdx].wrapper != null)
+                {
+                    Destroy(_popupStack[existingIdx].wrapper);
+                }
+                _popupStack.RemoveAt(existingIdx);
+            }
 
             // Create a full-canvas container with dim backdrop + floating popup content
             var wrapper = new GameObject($"PopupLayer_{entry.screenName}", typeof(RectTransform));
@@ -110,24 +163,26 @@ namespace UnityUIStudio.Runtime
                 btn.onClick.AddListener(CloseTopPopup);
             }
 
-            Instantiate(entry.prefab, wrapperRt, false);
-            _popupStack.Push(wrapper);
+            Instantiate(prefab, wrapperRt, false);
+            _popupStack.Add(new PopupStackEntry { popupId = popupId, wrapper = wrapper });
         }
 
         public void CloseTopPopup()
         {
             if (_popupStack.Count == 0) return;
-            var top = _popupStack.Pop();
-            if (top != null) Destroy(top);
+            var lastIdx = _popupStack.Count - 1;
+            var top = _popupStack[lastIdx];
+            _popupStack.RemoveAt(lastIdx);
+            if (top.wrapper != null) Destroy(top.wrapper);
         }
 
         public void ClearAllPopups()
         {
-            while (_popupStack.Count > 0)
+            for (int i = _popupStack.Count - 1; i >= 0; i--)
             {
-                var top = _popupStack.Pop();
-                if (top != null) Destroy(top);
+                if (_popupStack[i].wrapper != null) Destroy(_popupStack[i].wrapper);
             }
+            _popupStack.Clear();
         }
 
         public void GoBack()
@@ -139,8 +194,8 @@ namespace UnityUIStudio.Runtime
             }
             if (_screenHistory.Count > 0)
             {
-                var prevId = _screenHistory.Pop();
-                OpenScreen(prevId, recordHistory: false);
+                var prev = _screenHistory.Pop();
+                OpenScreen(prev.screenId, recordHistory: false, targetAlternativeId: prev.alternativeId);
             }
         }
     }

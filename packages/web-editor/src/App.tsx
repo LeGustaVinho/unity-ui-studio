@@ -33,6 +33,7 @@ import { ProjectLoadingOverlay } from './components/modals/ProjectLoadingOverlay
 import { FolderProjectsPickerModal } from './components/modals/FolderProjectsPickerModal';
 import { KeyboardShortcutsModal } from './components/modals/KeyboardShortcutsModal';
 import { openPromptDialog, useDialogStore } from './store/useDialogStore';
+import { confirmAndDeleteScreens } from './utils/screenDeletion';
 import { useUpdateStore } from './store/useUpdateStore';
 import {
   runNewProjectFlow,
@@ -374,8 +375,20 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (useDialogStore.getState().activeDialog) return;
       const target = e.target as HTMLElement | null;
+      const isTextInput =
+        target instanceof HTMLInputElement &&
+        ![
+          'checkbox',
+          'radio',
+          'button',
+          'submit',
+          'reset',
+          'range',
+          'color',
+          'file',
+        ].includes(target.type);
       const inInput =
-        target instanceof HTMLInputElement ||
+        isTextInput ||
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement ||
         target?.isContentEditable;
@@ -536,6 +549,55 @@ export const App: React.FC = () => {
         }
       }
 
+      if (e.key === 'Escape') {
+        if (state.mode === 'flow' && state.selectedScreenIds.length > 0) {
+          state.setSelectedScreenIds([], { focus: false });
+          return;
+        }
+        if (state.mode === 'design' && state.selectedScreenIds.length > 1) {
+          state.clearMultiScreenSelection();
+          return;
+        }
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (state.mode === 'flow') {
+          const visibleFlowSelected = state.selectedScreenIds.filter((id) => {
+            const sc = state.project.screens[id];
+            if (!sc) return false;
+            return (
+              !state.flowFilterFeatureId ||
+              sc.featureId === state.flowFilterFeatureId
+            );
+          });
+          if (visibleFlowSelected.length > 0) {
+            e.preventDefault();
+            void confirmAndDeleteScreens(visibleFlowSelected, t);
+          }
+          return;
+        }
+        if (state.mode === 'design') {
+          if (state.activeTool === 'comment' || state.activeCommentId) return;
+          const activeEl = document.activeElement as HTMLElement | null;
+          const insideFeaturesList =
+            Boolean(target?.closest?.('[data-testid="features-screens-list"]')) ||
+            Boolean(activeEl?.closest?.('[data-testid="features-screens-list"]'));
+          const shouldDeleteScreens =
+            state.selectedScreenIds.length > 0 &&
+            (insideFeaturesList ||
+              (state.screenSelectionFocused &&
+                state.leftTab === 'features' &&
+                state.selectedScreenIds.length > 1));
+          e.preventDefault();
+          if (shouldDeleteScreens) {
+            void confirmAndDeleteScreens(state.selectedScreenIds, t);
+          } else {
+            state.deleteNodes(state.selectedNodeIds);
+          }
+          return;
+        }
+      }
+
       if (state.mode !== 'design') return;
 
       if (e.key === 'Escape') {
@@ -552,12 +614,6 @@ export const App: React.FC = () => {
       if (mod && (keyLower === 'd' || e.code === 'KeyD')) {
         e.preventDefault();
         state.duplicateSelectedNode();
-        return;
-      }
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (state.activeTool === 'comment' || state.activeCommentId) return;
-        e.preventDefault();
-        state.deleteNodes(state.selectedNodeIds);
         return;
       }
 

@@ -655,6 +655,7 @@ export const ViewportStage: React.FC = () => {
   };
 
   const handleStagePointerDown = (e: React.PointerEvent) => {
+    useStudioStore.getState().setScreenSelectionFocused(false);
     if (e.button === 1 || activeTool === 'hand' || spacePressed) {
       startPan(e);
       return;

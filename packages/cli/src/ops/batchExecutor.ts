@@ -396,10 +396,14 @@ function runSingleBatchStep(draft: UIStudioProject, step: BatchStep): unknown {
     case 'flow.connect':
       return upsertTransitionOp(draft, {
         sourceScreenRef: String(step.screen),
+        sourceAlternativeRef:
+          typeof step.sourceAlt === 'string' ? step.sourceAlt : null,
         sourceButtonNodeRef: String(step.button),
         action: step.action as TransitionAction,
         targetScreenRef:
           step.target !== undefined ? (step.target as string | null) : null,
+        targetAlternativeRef:
+          typeof step.targetAlt === 'string' ? step.targetAlt : null,
         label: typeof step.label === 'string' ? step.label : undefined,
       });
 

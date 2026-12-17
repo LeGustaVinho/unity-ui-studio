@@ -782,9 +782,11 @@ export const screenTransitionSchema = z.object({
   id: z.string().min(1),
   featureId: z.string().min(1),
   sourceScreenId: z.string().min(1),
+  sourceAlternativeId: z.string().nullable().optional(),
   sourceButtonNodeId: z.string().min(1),
   action: z.enum(['openScreen', 'openPopup', 'closePopup', 'goBack']),
   targetScreenId: z.string().nullable(),
+  targetAlternativeId: z.string().nullable().optional(),
   label: z.string().optional(),
 });
 

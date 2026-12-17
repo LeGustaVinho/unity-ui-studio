@@ -1,13 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ScreenKind } from '@unity-ui-studio/schema';
-import { Monitor, Search, SquareStack, X } from 'lucide-react';
+import { Activity, Monitor, Palette, Search, SquareStack, X } from 'lucide-react';
 import { useStudioStore } from '../../../store/useStudioStore';
 import { useI18n } from '../../../i18n';
 import { FloatingPickerPopover } from './FloatingPickerPopover';
-import { buildScreenPickerGroups } from '../../../utils/assetPicker';
+import {
+  buildScreenPickerGroups,
+  getOrderedScreenAlternatives,
+} from '../../../utils/assetPicker';
 
 export interface ScreenPickerFieldProps {
   value: string | null;
+  alternativeValue?: string | null;
+  allowAlternatives?: boolean;
   kindFilter?: ScreenKind | 'all';
   excludeScreenId?: string | null;
   placeholder?: string;
@@ -15,11 +20,14 @@ export interface ScreenPickerFieldProps {
   preferredSide?: 'left' | 'bottom';
   compact?: boolean;
   onChange: (screenId: string | null) => void;
+  onSelectTarget?: (screenId: string | null, alternativeId: string | null) => void;
   testId?: string;
 }
 
 export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
   value,
+  alternativeValue = null,
+  allowAlternatives = false,
   kindFilter = 'all',
   excludeScreenId = null,
   placeholder,
@@ -27,6 +35,7 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
   preferredSide = 'left',
   compact = false,
   onChange,
+  onSelectTarget,
   testId,
 }) => {
   const { t } = useI18n();
@@ -40,9 +49,21 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
   const [query, setQuery] = useState('');
 
   const selectedScreen = value ? screens[value] ?? null : null;
+  const selectedAlternative =
+    allowAlternatives && selectedScreen && alternativeValue
+      ? selectedScreen.alternatives?.[alternativeValue] ?? null
+      : null;
   const selectedFeature = selectedScreen
     ? features[selectedScreen.featureId] ?? null
     : null;
+
+  const commitSelection = (screenId: string | null, altId: string | null) => {
+    if (onSelectTarget) {
+      onSelectTarget(screenId, altId);
+    } else {
+      onChange(screenId);
+    }
+  };
 
   const groups = useMemo(() => {
     if (!open) return [];
@@ -53,8 +74,18 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
       kindFilter,
       excludeScreenId,
       query,
+      matchAlternatives: allowAlternatives,
     });
-  }, [open, screens, features, featureOrder, kindFilter, excludeScreenId, query]);
+  }, [
+    open,
+    screens,
+    features,
+    featureOrder,
+    kindFilter,
+    excludeScreenId,
+    query,
+    allowAlternatives,
+  ]);
 
   const totalCount = useMemo(
     () => groups.reduce((acc, g) => acc + g.screens.length, 0),
@@ -112,6 +143,22 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
             <span className="flex-1 min-w-0 truncate text-zinc-100 font-medium">
               {selectedScreen.name}
             </span>
+            {selectedAlternative && (
+              <span
+                className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-semibold shrink-0 max-w-[100px] ${
+                  selectedAlternative.kind === 'state'
+                    ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
+                    : 'bg-purple-500/20 text-purple-200 border border-purple-500/40'
+                }`}
+              >
+                {selectedAlternative.kind === 'state' ? (
+                  <Activity className="w-2.5 h-2.5 shrink-0 text-cyan-300" />
+                ) : (
+                  <Palette className="w-2.5 h-2.5 shrink-0 text-purple-300" />
+                )}
+                <span className="truncate">{selectedAlternative.name}</span>
+              </span>
+            )}
           </>
         ) : (
           <span className="flex-1 min-w-0 truncate text-zinc-400">
@@ -124,7 +171,7 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onChange(null);
+                commitSelection(null, null);
               }}
               title={t('common.clear')}
               className="p-0.5 rounded hover:bg-zinc-700 text-zinc-500 hover:text-red-400 cursor-pointer"
@@ -186,7 +233,7 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
           <button
             type="button"
             onClick={() => {
-              onChange(null);
+              commitSelection(null, null);
               setOpen(false);
             }}
             className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-left text-[11px] cursor-pointer transition ${
@@ -219,41 +266,99 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
                 </div>
                 <div className="space-y-0.5">
                   {grp.screens.map((sc) => {
-                    const isSelected = sc.id === value;
+                    const isDefaultSelected =
+                      sc.id === value && (!allowAlternatives || !alternativeValue);
+                    const alts = allowAlternatives
+                      ? getOrderedScreenAlternatives(sc)
+                      : [];
                     return (
-                      <button
-                        key={sc.id}
-                        type="button"
-                        onClick={() => {
-                          onChange(sc.id);
-                          setOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left text-xs cursor-pointer transition ${
-                          isSelected
-                            ? 'bg-blue-500/20 border-blue-400/80 text-blue-100'
-                            : 'bg-zinc-900/60 border-zinc-800/80 text-zinc-200 hover:bg-zinc-800/80 hover:border-zinc-600'
-                        }`}
-                      >
-                        <span className="flex items-center gap-1.5 min-w-0">
-                          {sc.kind === 'popup' ? (
-                            <SquareStack className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                          ) : (
-                            <Monitor className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                          )}
-                          <span className="truncate">{sc.name}</span>
-                        </span>
-                        <span
-                          className={`text-[9px] px-1.5 py-0.2 rounded uppercase font-semibold shrink-0 ${
-                            sc.kind === 'popup'
-                              ? 'bg-amber-500/15 text-amber-300'
-                              : 'bg-blue-500/15 text-blue-300'
+                      <div key={sc.id} className="space-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            commitSelection(sc.id, null);
+                            setOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left text-xs cursor-pointer transition ${
+                            isDefaultSelected
+                              ? 'bg-blue-500/20 border-blue-400/80 text-blue-100'
+                              : 'bg-zinc-900/60 border-zinc-800/80 text-zinc-200 hover:bg-zinc-800/80 hover:border-zinc-600'
                           }`}
                         >
-                          {sc.kind === 'popup'
-                            ? t('common.popup')
-                            : t('common.screen')}
-                        </span>
-                      </button>
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            {sc.kind === 'popup' ? (
+                              <SquareStack className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            ) : (
+                              <Monitor className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                            )}
+                            <span className="truncate">{sc.name}</span>
+                            {alts.length > 0 && (
+                              <span className="text-[9px] text-zinc-500 shrink-0">
+                                ({t('common.default')})
+                              </span>
+                            )}
+                          </span>
+                          <span
+                            className={`text-[9px] px-1.5 py-0.2 rounded uppercase font-semibold shrink-0 ${
+                              sc.kind === 'popup'
+                                ? 'bg-amber-500/15 text-amber-300'
+                                : 'bg-blue-500/15 text-blue-300'
+                            }`}
+                          >
+                            {sc.kind === 'popup'
+                              ? t('common.popup')
+                              : t('common.screen')}
+                          </span>
+                        </button>
+
+                        {alts.length > 0 && (
+                          <div className="ml-4 pl-2 border-l border-zinc-800/90 space-y-0.5">
+                            {alts.map((alt) => {
+                              const isAltSelected =
+                                sc.id === value && alternativeValue === alt.id;
+                              const isState = alt.kind === 'state';
+                              return (
+                                <button
+                                  key={alt.id}
+                                  type="button"
+                                  data-testid={`screen-picker-alt-${sc.id}-${alt.id}`}
+                                  onClick={() => {
+                                    commitSelection(sc.id, alt.id);
+                                    setOpen(false);
+                                  }}
+                                  className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md border text-left text-[11px] cursor-pointer transition ${
+                                    isAltSelected
+                                      ? isState
+                                        ? 'bg-cyan-500/20 border-cyan-400/80 text-cyan-100'
+                                        : 'bg-purple-500/20 border-purple-400/80 text-purple-100'
+                                      : 'bg-zinc-900/40 border-zinc-800/60 text-zinc-300 hover:bg-zinc-800/80 hover:border-zinc-600'
+                                  }`}
+                                >
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    {isState ? (
+                                      <Activity className="w-3 h-3 text-cyan-400 shrink-0" />
+                                    ) : (
+                                      <Palette className="w-3 h-3 text-purple-400 shrink-0" />
+                                    )}
+                                    <span className="truncate">{alt.name}</span>
+                                  </span>
+                                  <span
+                                    className={`text-[9px] px-1.5 py-0.2 rounded uppercase font-semibold shrink-0 ${
+                                      isState
+                                        ? 'bg-cyan-500/15 text-cyan-300'
+                                        : 'bg-purple-500/15 text-purple-300'
+                                    }`}
+                                  >
+                                    {isState
+                                      ? t('common.state')
+                                      : t('common.visual')}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>

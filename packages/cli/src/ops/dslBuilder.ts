@@ -75,6 +75,7 @@ export interface DslNodeSpec {
   transition?: {
     action: TransitionAction;
     target?: string | null;
+    targetAlternative?: string | null;
     label?: string;
   };
   children?: DslNodeSpec[];
@@ -113,6 +114,7 @@ interface DeferredTransition {
   nodeId: string;
   action: TransitionAction;
   target?: string | null;
+  targetAlternative?: string | null;
   label?: string;
 }
 
@@ -347,6 +349,7 @@ function buildDslNodeRecursive(
       nodeId: rootNode.id,
       action: spec.transition.action,
       target: spec.transition.target,
+      targetAlternative: spec.transition.targetAlternative,
       label: spec.transition.label,
     });
   }
@@ -453,13 +456,15 @@ export function addTreeFromDslOp(
 
   resolveDeferredNodeRefs(container, refMap, deferredRefs);
 
-  if (container.kind === 'screen' && container.screenId && !container.alternativeId) {
+  if (container.kind === 'screen' && container.screenId) {
     for (const dt of deferredTransitions) {
       upsertTransitionOp(project, {
         sourceScreenRef: container.screenId,
+        sourceAlternativeRef: container.alternativeId ?? null,
         sourceButtonNodeRef: dt.nodeId,
         action: dt.action,
         targetScreenRef: dt.target,
+        targetAlternativeRef: dt.targetAlternative ?? null,
         label: dt.label,
       });
     }
@@ -618,6 +623,7 @@ export function buildScreenFromDslOp(
       sourceButtonNodeRef: dt.nodeId,
       action: dt.action,
       targetScreenRef: dt.target,
+      targetAlternativeRef: dt.targetAlternative ?? null,
       label: dt.label,
     });
     createdTransitionIds.push(tr.id);

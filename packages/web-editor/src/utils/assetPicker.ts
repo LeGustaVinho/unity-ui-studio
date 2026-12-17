@@ -2,6 +2,7 @@ import {
   FeatureGroup,
   FontAsset,
   makeAssetFavoriteKey,
+  ScreenAlternative,
   ScreenDocument,
   ScreenKind,
   SpriteAsset,
@@ -437,6 +438,31 @@ export interface ScreenPickerBuildOptions {
   kindFilter?: ScreenKind | 'all';
   excludeScreenId?: string | null;
   query?: string;
+  /** When true, search query tokens also match against a screen's alternatives/states */
+  matchAlternatives?: boolean;
+}
+
+export function getOrderedScreenAlternatives(
+  screen: ScreenDocument | null | undefined
+): ScreenAlternative[] {
+  if (!screen?.alternatives) return [];
+  const order = screen.alternativeOrder ?? Object.keys(screen.alternatives);
+  const seen = new Set<string>();
+  const result: ScreenAlternative[] = [];
+  for (const id of order) {
+    const alt = screen.alternatives[id];
+    if (alt && !seen.has(id)) {
+      seen.add(id);
+      result.push(alt);
+    }
+  }
+  for (const [id, alt] of Object.entries(screen.alternatives)) {
+    if (alt && !seen.has(id)) {
+      seen.add(id);
+      result.push(alt);
+    }
+  }
+  return result;
 }
 
 export function buildScreenPickerGroups(
@@ -449,10 +475,23 @@ export function buildScreenPickerGroups(
     kindFilter = 'all',
     excludeScreenId = null,
     query = '',
+    matchAlternatives = false,
   } = options;
 
   const normalized = query.trim().toLowerCase();
   const tokens = normalized ? normalized.split(/\s+/).filter(Boolean) : [];
+
+  const screenMatchesTokens = (sc: ScreenDocument, featureName?: string): boolean => {
+    if (tokens.length === 0) return true;
+    const baseHay = `${sc.name} ${featureName ?? ''} ${sc.kind}`.toLowerCase();
+    if (tokens.every((t) => baseHay.includes(t))) return true;
+    if (!matchAlternatives) return false;
+    const alts = getOrderedScreenAlternatives(sc);
+    return alts.some((alt) => {
+      const altHay = `${baseHay} ${alt.name} ${alt.kind}`.toLowerCase();
+      return tokens.every((t) => altHay.includes(t));
+    });
+  };
 
   const orderedFeatureIds = [
     ...featureOrder.filter((fid) => Boolean(features[fid])),
@@ -473,10 +512,7 @@ export function buildScreenPickerGroups(
       placedScreenIds.add(sid);
       if (excludeScreenId && sc.id === excludeScreenId) continue;
       if (kindFilter !== 'all' && sc.kind !== kindFilter) continue;
-      if (tokens.length > 0) {
-        const hay = `${sc.name} ${feat.name} ${sc.kind}`.toLowerCase();
-        if (!tokens.every((t) => hay.includes(t))) continue;
-      }
+      if (!screenMatchesTokens(sc, feat.name)) continue;
       matched.push(sc);
     }
 
@@ -496,10 +532,7 @@ export function buildScreenPickerGroups(
     if (placedScreenIds.has(sc.id)) continue;
     if (excludeScreenId && sc.id === excludeScreenId) continue;
     if (kindFilter !== 'all' && sc.kind !== kindFilter) continue;
-    if (tokens.length > 0) {
-      const hay = `${sc.name} ${sc.kind}`.toLowerCase();
-      if (!tokens.every((t) => hay.includes(t))) continue;
-    }
+    if (!screenMatchesTokens(sc)) continue;
     orphans.push(sc);
   }
   if (orphans.length > 0) {

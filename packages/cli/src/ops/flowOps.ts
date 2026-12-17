@@ -7,6 +7,7 @@ import {
 import { expandNodeTreeWithPrefabs } from '@unity-ui-studio/layout-engine';
 import { validationError } from '../core/errors.js';
 import {
+  resolveAlternativeRef,
   resolveFeatureRef,
   resolveNodeRef,
   resolveScreenRef,
@@ -18,37 +19,54 @@ export function upsertTransitionOp(
   project: UIStudioProject,
   opts: {
     sourceScreenRef: string;
+    sourceAlternativeRef?: string | null;
     sourceButtonNodeRef: string;
     action: TransitionAction;
     targetScreenRef?: string | null;
+    targetAlternativeRef?: string | null;
     label?: string;
   }
 ): ScreenTransition {
   const sourceScreen = resolveScreenRef(project, opts.sourceScreenRef);
+  const sourceAlt = opts.sourceAlternativeRef
+    ? resolveAlternativeRef(sourceScreen, opts.sourceAlternativeRef)
+    : null;
+  const sourceRootId = sourceAlt ? sourceAlt.rootNodeId : sourceScreen.rootNodeId;
+  const sourceNodes = sourceAlt ? sourceAlt.nodes : sourceScreen.nodes;
   const expanded = expandNodeTreeWithPrefabs(
-    sourceScreen.rootNodeId,
-    sourceScreen.nodes,
+    sourceRootId,
+    sourceNodes,
     project.prefabs
   );
   const sourceNode = resolveNodeRef(
-    sourceScreen.rootNodeId,
+    sourceRootId,
     expanded.nodes,
     opts.sourceButtonNodeRef
   );
 
   let targetScreenId: string | null = null;
+  let targetAlternativeId: string | null = null;
   if (opts.action === 'openScreen' || opts.action === 'openPopup') {
     if (!opts.targetScreenRef) {
       throw validationError(
         `Transition action "${opts.action}" requires a target screen/popup.`
       );
     }
-    targetScreenId = resolveScreenRef(project, opts.targetScreenRef).id;
+    const targetScreen = resolveScreenRef(project, opts.targetScreenRef);
+    targetScreenId = targetScreen.id;
+    if (opts.targetAlternativeRef) {
+      targetAlternativeId = resolveAlternativeRef(
+        targetScreen,
+        opts.targetAlternativeRef
+      ).id;
+    }
   }
 
+  const normSourceAltId = sourceAlt?.id ?? null;
   const existing = Object.values(project.transitions).find(
     (t) =>
       t.sourceScreenId === sourceScreen.id &&
+      (t.sourceAlternativeId || null) === normSourceAltId &&
       t.sourceButtonNodeId === sourceNode.id
   );
   const id = existing?.id ?? createId('tr');
@@ -56,9 +74,11 @@ export function upsertTransitionOp(
     id,
     featureId: sourceScreen.featureId,
     sourceScreenId: sourceScreen.id,
+    ...(normSourceAltId ? { sourceAlternativeId: normSourceAltId } : {}),
     sourceButtonNodeId: sourceNode.id,
     action: opts.action,
     targetScreenId,
+    ...(targetAlternativeId ? { targetAlternativeId } : {}),
     ...(opts.label ? { label: opts.label } : {}),
   };
   project.transitions[id] = transition;
@@ -108,9 +128,25 @@ export function validateFlowOp(project: UIStudioProject): {
       continue;
     }
 
+    const srcAlt = tr.sourceAlternativeId
+      ? srcScreen.alternatives?.[tr.sourceAlternativeId] ?? null
+      : null;
+    if (tr.sourceAlternativeId && !srcAlt) {
+      issues.push({
+        severity: 'error',
+        code: 'BROKEN_SOURCE_ALTERNATIVE',
+        message: `Transition ${tr.id} on "${srcScreen.name}" references missing source alternative "${tr.sourceAlternativeId}".`,
+        transitionId: tr.id,
+        screenId: srcScreen.id,
+      });
+      continue;
+    }
+
+    const srcRootId = srcAlt ? srcAlt.rootNodeId : srcScreen.rootNodeId;
+    const srcNodes = srcAlt ? srcAlt.nodes : srcScreen.nodes;
     const expanded = expandNodeTreeWithPrefabs(
-      srcScreen.rootNodeId,
-      srcScreen.nodes,
+      srcRootId,
+      srcNodes,
       project.prefabs
     );
     const btnNode = expanded.nodes[tr.sourceButtonNodeId];
@@ -118,7 +154,7 @@ export function validateFlowOp(project: UIStudioProject): {
       issues.push({
         severity: 'error',
         code: 'BROKEN_SOURCE_BUTTON',
-        message: `Transition ${tr.id} on "${srcScreen.name}" references missing button node "${tr.sourceButtonNodeId}".`,
+        message: `Transition ${tr.id} on "${srcScreen.name}${srcAlt ? ` · ${srcAlt.name}` : ''}" references missing button node "${tr.sourceButtonNodeId}".`,
         transitionId: tr.id,
         screenId: srcScreen.id,
       });
@@ -126,7 +162,7 @@ export function validateFlowOp(project: UIStudioProject): {
       issues.push({
         severity: 'warning',
         code: 'SOURCE_NOT_BUTTON',
-        message: `Transition ${tr.id} source node "${btnNode.name}" on "${srcScreen.name}" has no enabled Button component.`,
+        message: `Transition ${tr.id} source node "${btnNode.name}" on "${srcScreen.name}${srcAlt ? ` · ${srcAlt.name}` : ''}" has no enabled Button component.`,
         transitionId: tr.id,
         screenId: srcScreen.id,
       });
@@ -141,13 +177,27 @@ export function validateFlowOp(project: UIStudioProject): {
           message: `Transition ${tr.id} (${tr.action}) references missing target screen "${tr.targetScreenId}".`,
           transitionId: tr.id,
         });
-      } else if (tr.action === 'openPopup' && dst.kind !== 'popup') {
-        issues.push({
-          severity: 'warning',
-          code: 'ACTION_KIND_MISMATCH',
-          message: `Transition ${tr.id} uses openPopup targeting "${dst.name}" which has kind="${dst.kind}".`,
-          transitionId: tr.id,
-        });
+      } else {
+        if (tr.action === 'openPopup' && dst.kind !== 'popup') {
+          issues.push({
+            severity: 'warning',
+            code: 'ACTION_KIND_MISMATCH',
+            message: `Transition ${tr.id} uses openPopup targeting "${dst.name}" which has kind="${dst.kind}".`,
+            transitionId: tr.id,
+          });
+        }
+        if (
+          tr.targetAlternativeId &&
+          !dst.alternatives?.[tr.targetAlternativeId]
+        ) {
+          issues.push({
+            severity: 'error',
+            code: 'BROKEN_TARGET_ALTERNATIVE',
+            message: `Transition ${tr.id} (${tr.action}) references missing target alternative "${tr.targetAlternativeId}" on "${dst.name}".`,
+            transitionId: tr.id,
+            screenId: dst.id,
+          });
+        }
       }
     }
   }
@@ -217,30 +267,48 @@ export function simulateFlowOp(
     click?: string;
     action: string;
     activeScreen: string | null;
+    activeAlternativeId: string | null;
     popupStack: string[];
   }[];
   activeScreenId: string | null;
+  activeAlternativeId: string | null;
+  activeAltByScreen: Record<string, string | null>;
   popupStack: string[];
 } {
   const feat = resolveFeatureRef(project, featureRef);
   let activeScreenId = feat.entryScreenId ?? feat.screenIds[0] ?? null;
-  const screenHistory: string[] = [];
+  const screenHistory: Array<{ screenId: string; alternativeId: string | null }> =
+    [];
   const popupStack: string[] = [];
+  const activeAltByScreen: Record<string, string | null> = {};
 
-  const screenLabel = (id: string | null) =>
-    id ? `${project.screens[id]?.name ?? id} [${id}]` : null;
+  const screenLabel = (id: string | null, altId?: string | null) => {
+    if (!id) return null;
+    const sc = project.screens[id];
+    const resolvedAltId =
+      altId !== undefined ? altId : (activeAltByScreen[id] ?? null);
+    const alt =
+      resolvedAltId && sc?.alternatives?.[resolvedAltId]
+        ? sc.alternatives[resolvedAltId]
+        : null;
+    return `${sc?.name ?? id}${alt ? ` · ${alt.name}` : ''} [${id}${alt ? `@${alt.id}` : ''}]`;
+  };
 
   const history: {
     step: number;
     click?: string;
     action: string;
     activeScreen: string | null;
+    activeAlternativeId: string | null;
     popupStack: string[];
   }[] = [
     {
       step: 0,
       action: 'start',
       activeScreen: screenLabel(activeScreenId),
+      activeAlternativeId: activeScreenId
+        ? (activeAltByScreen[activeScreenId] ?? null)
+        : null,
       popupStack: [],
     },
   ];
@@ -253,44 +321,98 @@ export function simulateFlowOp(
       throw validationError(`No active screen to click "${clickRef}" at step ${i + 1}.`);
     }
     const topScreen = project.screens[topScreenId];
+    const topAltId =
+      activeAltByScreen[topScreenId] &&
+      topScreen.alternatives?.[activeAltByScreen[topScreenId]!]
+        ? activeAltByScreen[topScreenId]!
+        : null;
+    const topAlt = topAltId ? topScreen.alternatives?.[topAltId] ?? null : null;
+    const topRootId = topAlt ? topAlt.rootNodeId : topScreen.rootNodeId;
+    const topNodes = topAlt ? topAlt.nodes : topScreen.nodes;
     const expanded = expandNodeTreeWithPrefabs(
-      topScreen.rootNodeId,
-      topScreen.nodes,
+      topRootId,
+      topNodes,
       project.prefabs
     );
-    const btn = resolveNodeRef(topScreen.rootNodeId, expanded.nodes, clickRef);
-    const tr = Object.values(project.transitions).find(
-      (t) => t.sourceScreenId === topScreen.id && t.sourceButtonNodeId === btn.id
-    );
+    const btn = resolveNodeRef(topRootId, expanded.nodes, clickRef);
+    const transitions = Object.values(project.transitions);
+    const tr =
+      transitions.find(
+        (t) =>
+          t.sourceScreenId === topScreen.id &&
+          (t.sourceAlternativeId || null) === topAltId &&
+          t.sourceButtonNodeId === btn.id
+      ) ??
+      (topAltId !== null
+        ? transitions.find(
+            (t) =>
+              t.sourceScreenId === topScreen.id &&
+              (t.sourceAlternativeId || null) === null &&
+              t.sourceButtonNodeId === btn.id
+          )
+        : undefined);
     if (!tr) {
       history.push({
         step: i + 1,
-        click: `${topScreen.name}/${btn.name}`,
+        click: `${topScreen.name}${topAlt ? ` · ${topAlt.name}` : ''}/${btn.name}`,
         action: 'noop (no transition bound)',
         activeScreen: screenLabel(activeScreenId),
+        activeAlternativeId: activeScreenId
+          ? (activeAltByScreen[activeScreenId] ?? null)
+          : null,
         popupStack: popupStack.map((id) => screenLabel(id)!),
       });
       continue;
     }
 
     if (tr.action === 'openScreen' && tr.targetScreenId) {
-      if (activeScreenId) screenHistory.push(activeScreenId);
+      const dst = project.screens[tr.targetScreenId];
+      const dstAltId =
+        tr.targetAlternativeId && dst?.alternatives?.[tr.targetAlternativeId]
+          ? tr.targetAlternativeId
+          : null;
+      const curAlt = activeScreenId
+        ? (activeAltByScreen[activeScreenId] ?? null)
+        : null;
+      if (
+        activeScreenId &&
+        (activeScreenId !== tr.targetScreenId || curAlt !== dstAltId)
+      ) {
+        screenHistory.push({ screenId: activeScreenId, alternativeId: curAlt });
+      }
       activeScreenId = tr.targetScreenId;
+      activeAltByScreen[tr.targetScreenId] = dstAltId;
       popupStack.length = 0;
     } else if (tr.action === 'openPopup' && tr.targetScreenId) {
-      popupStack.push(tr.targetScreenId);
+      const dst = project.screens[tr.targetScreenId];
+      const dstAltId =
+        tr.targetAlternativeId && dst?.alternatives?.[tr.targetAlternativeId]
+          ? tr.targetAlternativeId
+          : null;
+      activeAltByScreen[tr.targetScreenId] = dstAltId;
+      if (!popupStack.includes(tr.targetScreenId)) {
+        popupStack.push(tr.targetScreenId);
+      }
     } else if (tr.action === 'closePopup') {
       popupStack.pop();
     } else if (tr.action === 'goBack') {
-      if (popupStack.length > 0) popupStack.pop();
-      else if (screenHistory.length > 0) activeScreenId = screenHistory.pop()!;
+      if (popupStack.length > 0) {
+        popupStack.pop();
+      } else if (screenHistory.length > 0) {
+        const prev = screenHistory.pop()!;
+        activeScreenId = prev.screenId;
+        activeAltByScreen[prev.screenId] = prev.alternativeId;
+      }
     }
 
     history.push({
       step: i + 1,
-      click: `${topScreen.name}/${btn.name}`,
-      action: `${tr.action}${tr.targetScreenId ? ` -> ${screenLabel(tr.targetScreenId)}` : ''}`,
+      click: `${topScreen.name}${topAlt ? ` · ${topAlt.name}` : ''}/${btn.name}`,
+      action: `${tr.action}${tr.targetScreenId ? ` -> ${screenLabel(tr.targetScreenId, tr.targetAlternativeId ?? null)}` : ''}`,
       activeScreen: screenLabel(activeScreenId),
+      activeAlternativeId: activeScreenId
+        ? (activeAltByScreen[activeScreenId] ?? null)
+        : null,
       popupStack: popupStack.map((id) => screenLabel(id)!),
     });
   }
@@ -299,6 +421,10 @@ export function simulateFlowOp(
     feature: { id: feat.id, name: feat.name },
     history,
     activeScreenId,
+    activeAlternativeId: activeScreenId
+      ? (activeAltByScreen[activeScreenId] ?? null)
+      : null,
+    activeAltByScreen,
     popupStack,
   };
 }

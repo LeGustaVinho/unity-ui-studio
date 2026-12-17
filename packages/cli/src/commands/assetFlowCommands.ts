@@ -367,13 +367,29 @@ export function registerAssetFlowCommentCommands(program: Command): void {
         const featId = opts.feature ? resolveFeatureRef(proj, opts.feature).id : null;
         const items = Object.values(proj.transitions)
           .filter((t) => !featId || t.featureId === featId)
-          .map((t) => ({
-            ...t,
-            sourceScreenName: proj.screens[t.sourceScreenId]?.name ?? t.sourceScreenId,
-            targetScreenName: t.targetScreenId
-              ? proj.screens[t.targetScreenId]?.name ?? t.targetScreenId
-              : null,
-          }));
+          .map((t) => {
+            const srcSc = proj.screens[t.sourceScreenId];
+            const dstSc = t.targetScreenId
+              ? proj.screens[t.targetScreenId]
+              : undefined;
+            const srcAltName =
+              t.sourceAlternativeId && srcSc?.alternatives?.[t.sourceAlternativeId]
+                ? srcSc.alternatives[t.sourceAlternativeId].name
+                : null;
+            const dstAltName =
+              t.targetAlternativeId && dstSc?.alternatives?.[t.targetAlternativeId]
+                ? dstSc.alternatives[t.targetAlternativeId].name
+                : null;
+            return {
+              ...t,
+              sourceScreenName: srcSc?.name ?? t.sourceScreenId,
+              sourceAlternativeName: srcAltName,
+              targetScreenName: t.targetScreenId
+                ? dstSc?.name ?? t.targetScreenId
+                : null,
+              targetAlternativeName: dstAltName,
+            };
+          });
         return {
           data: items,
           text: () =>
@@ -381,10 +397,16 @@ export function registerAssetFlowCommentCommands(program: Command): void {
               ['ID', 'SOURCE SCREEN', 'BUTTON NODE', 'ACTION', 'TARGET'],
               items.map((t) => [
                 t.id,
-                t.sourceScreenName,
+                t.sourceAlternativeName
+                  ? `${t.sourceScreenName} · ${t.sourceAlternativeName}`
+                  : t.sourceScreenName,
                 t.sourceButtonNodeId,
                 t.action,
-                t.targetScreenName ?? '-',
+                t.targetScreenName
+                  ? t.targetAlternativeName
+                    ? `${t.targetScreenName} · ${t.targetAlternativeName}`
+                    : t.targetScreenName
+                  : '-',
               ])
             ),
         };
@@ -393,9 +415,11 @@ export function registerAssetFlowCommentCommands(program: Command): void {
 
   flow
     .command('connect <screenRef> <buttonNodeRef>')
-    .description('Connect a Button node to a screen/popup navigation action')
+    .description('Connect a Button node to a screen/popup (or alternative/state) navigation action')
     .requiredOption('--action <action>', 'openScreen | openPopup | closePopup | goBack')
+    .option('--source-alt <altRef>', 'Optional source alternative/state on <screenRef>')
     .option('--target <screenRef>', 'Target screen/popup (required for openScreen/openPopup)')
+    .option('--target-alt <altRef>', 'Optional target alternative UI state or visual option on --target')
     .option('--label <text>', 'Optional edge label')
     .action(
       withCliAction(
@@ -404,22 +428,30 @@ export function registerAssetFlowCommentCommands(program: Command): void {
           { globalOpts },
           screenRef: string,
           buttonNodeRef: string,
-          opts: { action: TransitionAction; target?: string; label?: string }
+          opts: {
+            action: TransitionAction;
+            sourceAlt?: string;
+            target?: string;
+            targetAlt?: string;
+            label?: string;
+          }
         ) => {
           const backend = await connectBackend(globalOpts);
           const proj = await loadActiveProject(backend, globalOpts);
           const tr = upsertTransitionOp(proj, {
             sourceScreenRef: screenRef,
+            sourceAlternativeRef: opts.sourceAlt ?? null,
             sourceButtonNodeRef: buttonNodeRef,
             action: opts.action,
             targetScreenRef: opts.target ?? null,
+            targetAlternativeRef: opts.targetAlt ?? null,
             label: opts.label,
           });
           if (!globalOpts.dryRun) await backend.saveProject(proj);
           return {
             data: tr,
             text: () =>
-              `Connected ${screenRef}/${buttonNodeRef} -> ${tr.action}${tr.targetScreenId ? ` (${tr.targetScreenId})` : ''} [${tr.id}]`,
+              `Connected ${screenRef}${tr.sourceAlternativeId ? `@${tr.sourceAlternativeId}` : ''}/${buttonNodeRef} -> ${tr.action}${tr.targetScreenId ? ` (${tr.targetScreenId}${tr.targetAlternativeId ? `@${tr.targetAlternativeId}` : ''})` : ''} [${tr.id}]`,
           };
         }
       )

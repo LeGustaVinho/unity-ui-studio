@@ -402,9 +402,13 @@ namespace UnityUIStudio.Editor.Schema
         public string id;
         public string featureId;
         public string sourceScreenId;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string sourceAlternativeId;
         public string sourceButtonNodeId;
         public string action;
         public string targetScreenId;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string targetAlternativeId;
         public string label;
     }
 

@@ -412,6 +412,9 @@ export interface StudioState {
   playPanelWidth: number;
   activeFeatureId: string | null;
   activeScreenId: string | null;
+  selectedScreenIds: string[];
+  screenSelectionAnchorId: string | null;
+  screenSelectionFocused: boolean;
   activeAlternativeId: string | null;
   editingPrefabId: string | null;
   selectedNodeIds: string[];
@@ -546,6 +549,14 @@ export interface StudioState {
   setEditorNodeHidden: (nodeId: string, hidden: boolean) => void;
   unhideAllEditorNodes: () => void;
   selectScreen: (screenId: string, alternativeId?: string | null) => void;
+  setSelectedScreenIds: (
+    screenIds: string[],
+    options?: { focus?: boolean; anchorId?: string | null }
+  ) => void;
+  toggleScreenSelection: (screenId: string) => void;
+  selectScreenRange: (orderedScreenIds: string[], targetScreenId: string) => void;
+  clearMultiScreenSelection: () => void;
+  setScreenSelectionFocused: (focused: boolean) => void;
   selectScreenAlternative: (alternativeId: string | null) => void;
   openPrefabForEditing: (prefabId: string) => void;
   exitPrefabEditing: () => void;
@@ -589,6 +600,7 @@ export interface StudioState {
   renameScreen: (screenId: string, name: string) => void;
   moveScreenToFeature: (screenId: string, targetFeatureId: string) => void;
   deleteScreen: (screenId: string) => void;
+  deleteScreens: (screenIds: string[]) => void;
   addScreenAlternative: (
     screenId: string,
     name: string,
@@ -707,7 +719,11 @@ export interface StudioState {
     sourceButtonNodeId: string,
     action: TransitionAction,
     targetScreenId: string | null,
-    label?: string
+    label?: string,
+    options?: {
+      sourceAlternativeId?: string | null;
+      targetAlternativeId?: string | null;
+    }
   ) => void;
   deleteTransition: (transitionId: string) => void;
 
@@ -1188,6 +1204,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
       future: [],
       activeFeatureId: featId,
       activeScreenId: scrId,
+      selectedScreenIds: scrId ? [scrId] : [],
+      screenSelectionAnchorId: scrId,
+      screenSelectionFocused: false,
       activeAlternativeId: null,
       editingPrefabId: null,
       activeCommentId: null,
@@ -1234,6 +1253,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
     playPanelWidth: readStoredWidth('uistudio_play_w', 312, 240, 480),
     activeFeatureId: initialFeatureId,
     activeScreenId: initialScreenId,
+    selectedScreenIds: initialScreenId ? [initialScreenId] : [],
+    screenSelectionAnchorId: initialScreenId,
+    screenSelectionFocused: false,
     activeAlternativeId: null,
     editingPrefabId: null,
     selectedNodeIds: initialScreenId
@@ -1691,6 +1713,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
                         project: effectiveReloaded,
                         activeFeatureId: keepFeature,
                         activeScreenId: keepScreen,
+                        selectedScreenIds: keepScreen ? [keepScreen] : [],
+                        screenSelectionAnchorId: keepScreen,
                         activeAlternativeId: keepAlt,
                         editingPrefabId:
                           current.editingPrefabId &&
@@ -1824,6 +1848,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
           project: cached,
           activeFeatureId: featId,
           activeScreenId: scrId,
+          selectedScreenIds: scrId ? [scrId] : [],
+          screenSelectionAnchorId: scrId,
+          screenSelectionFocused: false,
           selectedNodeIds: scrId ? [cached.screens[scrId].rootNodeId] : [],
           saveStatus: 'offline-saved',
         });
@@ -2076,6 +2103,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
               future: [],
               activeFeatureId: featId,
               activeScreenId: scrId,
+              selectedScreenIds: scrId ? [scrId] : [],
+              screenSelectionAnchorId: scrId,
+              screenSelectionFocused: false,
               activeAlternativeId: null,
               editingPrefabId: null,
               activeProjectDir: null,
@@ -2134,6 +2164,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
         project: parsed,
         activeFeatureId: featId,
         activeScreenId: scrId,
+        selectedScreenIds: scrId ? [scrId] : [],
+        screenSelectionAnchorId: scrId,
+        screenSelectionFocused: false,
         activeAlternativeId: null,
         editingPrefabId: null,
         activeCommentId: null,
@@ -2233,7 +2266,24 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const { past, project, future, selectedNodeIds } = get();
       if (past.length === 0) return;
       const prev = past[past.length - 1];
+      const { activeScreenId, activeAlternativeId, selectedScreenIds } = get();
+      const nextActiveScreenId =
+        activeScreenId && prev.screens[activeScreenId]
+          ? activeScreenId
+          : Object.keys(prev.screens)[0] ?? null;
+      const nextActiveAltId =
+        nextActiveScreenId &&
+        activeAlternativeId &&
+        prev.screens[nextActiveScreenId]?.alternatives?.[activeAlternativeId]
+          ? activeAlternativeId
+          : null;
+      const validScreenIds = selectedScreenIds.filter((id) =>
+        Boolean(prev.screens[id])
+      );
       const container = resolveContainer(prev);
+      const fallbackScreen = nextActiveScreenId
+        ? prev.screens[nextActiveScreenId]
+        : null;
       const validSelection = container
         ? selectedNodeIds.filter((id) => Boolean(container.nodes[id]))
         : [];
@@ -2241,21 +2291,49 @@ export const useStudioStore = create<StudioState>((set, get) => {
         project: prev,
         past: past.slice(0, -1),
         future: [project, ...future.slice(0, MAX_HISTORY - 1)],
+        activeScreenId: nextActiveScreenId,
+        activeAlternativeId: nextActiveAltId,
+        activeFeatureId: fallbackScreen?.featureId ?? get().activeFeatureId,
+        selectedScreenIds:
+          validScreenIds.length > 0
+            ? validScreenIds
+            : nextActiveScreenId
+              ? [nextActiveScreenId]
+              : [],
+        screenSelectionAnchorId: nextActiveScreenId,
         selectedNodeIds:
           validSelection.length > 0
             ? validSelection
             : container
               ? [container.rootNodeId]
-              : [],
+              : fallbackScreen
+                ? [fallbackScreen.rootNodeId]
+                : [],
       });
       scheduleAutoSave();
     },
 
     redo: () => {
-      const { past, project, future, selectedNodeIds } = get();
+      const { past, project, future, selectedNodeIds, activeScreenId, activeAlternativeId, selectedScreenIds } = get();
       if (future.length === 0) return;
       const next = future[0];
+      const nextActiveScreenId =
+        activeScreenId && next.screens[activeScreenId]
+          ? activeScreenId
+          : Object.keys(next.screens)[0] ?? null;
+      const nextActiveAltId =
+        nextActiveScreenId &&
+        activeAlternativeId &&
+        next.screens[nextActiveScreenId]?.alternatives?.[activeAlternativeId]
+          ? activeAlternativeId
+          : null;
+      const validScreenIds = selectedScreenIds.filter((id) =>
+        Boolean(next.screens[id])
+      );
       const container = resolveContainer(next);
+      const fallbackScreen = nextActiveScreenId
+        ? next.screens[nextActiveScreenId]
+        : null;
       const validSelection = container
         ? selectedNodeIds.filter((id) => Boolean(container.nodes[id]))
         : [];
@@ -2263,12 +2341,24 @@ export const useStudioStore = create<StudioState>((set, get) => {
         project: next,
         past: [...past.slice(-MAX_HISTORY + 1), project],
         future: future.slice(1),
+        activeScreenId: nextActiveScreenId,
+        activeAlternativeId: nextActiveAltId,
+        activeFeatureId: fallbackScreen?.featureId ?? get().activeFeatureId,
+        selectedScreenIds:
+          validScreenIds.length > 0
+            ? validScreenIds
+            : nextActiveScreenId
+              ? [nextActiveScreenId]
+              : [],
+        screenSelectionAnchorId: nextActiveScreenId,
         selectedNodeIds:
           validSelection.length > 0
             ? validSelection
             : container
               ? [container.rootNodeId]
-              : [],
+              : fallbackScreen
+                ? [fallbackScreen.rootNodeId]
+                : [],
       });
       scheduleAutoSave();
     },
@@ -2594,7 +2684,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
     },
 
-    selectNodes: (ids) => set({ selectedNodeIds: ids }),
+    selectNodes: (ids) =>
+      set({
+        selectedNodeIds: ids,
+        screenSelectionFocused: false,
+      }),
 
     selectScreen: (screenId, alternativeId = null) => {
       const screen = get().project.screens[screenId];
@@ -2606,6 +2700,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const view = getScreenVariantView(screen, validAltId);
       set({
         activeScreenId: screenId,
+        selectedScreenIds: [screenId],
+        screenSelectionAnchorId: screenId,
         activeAlternativeId: validAltId,
         activeFeatureId: screen.featureId,
         editingPrefabId: null,
@@ -2613,6 +2709,114 @@ export const useStudioStore = create<StudioState>((set, get) => {
         selectedNodeIds: view ? [view.rootNodeId] : [screen.rootNodeId],
       });
     },
+
+    setSelectedScreenIds: (screenIds, options) => {
+      const screens = get().project.screens;
+      const uniqueValid: string[] = [];
+      for (const id of screenIds) {
+        if (screens[id] && !uniqueValid.includes(id)) {
+          uniqueValid.push(id);
+        }
+      }
+      set((s) => ({
+        selectedScreenIds: uniqueValid,
+        ...(options?.focus !== undefined
+          ? { screenSelectionFocused: options.focus }
+          : {}),
+        ...(options?.anchorId !== undefined
+          ? { screenSelectionAnchorId: options.anchorId }
+          : uniqueValid.length === 1
+            ? { screenSelectionAnchorId: uniqueValid[0] }
+            : {}),
+        ...(uniqueValid.length === 1 && !s.activeScreenId
+          ? { activeScreenId: uniqueValid[0] }
+          : {}),
+      }));
+    },
+
+    toggleScreenSelection: (screenId) => {
+      const { project, selectedScreenIds, activeScreenId } = get();
+      if (!project.screens[screenId]) return;
+      const base = selectedScreenIds.filter((id) =>
+        Boolean(project.screens[id])
+      );
+      const exists = base.includes(screenId);
+      const next = exists
+        ? base.filter((id) => id !== screenId)
+        : [...base, screenId];
+      const nextActive =
+        !exists
+          ? screenId
+          : activeScreenId === screenId
+            ? (next[next.length - 1] ?? activeScreenId)
+            : activeScreenId;
+      const nextScreen = nextActive ? project.screens[nextActive] : null;
+      set({
+        selectedScreenIds: next,
+        screenSelectionAnchorId: screenId,
+        screenSelectionFocused: true,
+        ...(nextScreen && nextActive !== activeScreenId
+          ? {
+              activeScreenId: nextScreen.id,
+              activeFeatureId: nextScreen.featureId,
+              activeAlternativeId: null,
+              editingPrefabId: null,
+              selectedNodeIds: [nextScreen.rootNodeId],
+            }
+          : {}),
+      });
+    },
+
+    selectScreenRange: (orderedScreenIds, targetScreenId) => {
+      const { project, screenSelectionAnchorId, activeScreenId } = get();
+      if (!project.screens[targetScreenId]) return;
+      const validOrder = orderedScreenIds.filter((id) =>
+        Boolean(project.screens[id])
+      );
+      const anchor =
+        (screenSelectionAnchorId && validOrder.includes(screenSelectionAnchorId)
+          ? screenSelectionAnchorId
+          : null) ??
+        (activeScreenId && validOrder.includes(activeScreenId)
+          ? activeScreenId
+          : null) ??
+        targetScreenId;
+      const startIdx = validOrder.indexOf(anchor);
+      const endIdx = validOrder.indexOf(targetScreenId);
+      if (startIdx === -1 || endIdx === -1) {
+        get().selectScreen(targetScreenId, null);
+        return;
+      }
+      const [lo, hi] =
+        startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+      const rangeIds = validOrder.slice(lo, hi + 1);
+      const targetScreen = project.screens[targetScreenId];
+      set({
+        selectedScreenIds: rangeIds,
+        screenSelectionAnchorId: anchor,
+        screenSelectionFocused: true,
+        activeScreenId: targetScreen.id,
+        activeFeatureId: targetScreen.featureId,
+        activeAlternativeId: null,
+        editingPrefabId: null,
+        selectedNodeIds: [targetScreen.rootNodeId],
+      });
+    },
+
+    clearMultiScreenSelection: () => {
+      const { activeScreenId, project } = get();
+      const validActive =
+        activeScreenId && project.screens[activeScreenId]
+          ? activeScreenId
+          : null;
+      set({
+        selectedScreenIds: validActive ? [validActive] : [],
+        screenSelectionAnchorId: validActive,
+      });
+    },
+
+    setScreenSelectionFocused: (focused) =>
+      set({ screenSelectionFocused: focused }),
 
     selectScreenAlternative: (alternativeId) => {
       const { activeScreenId, project } = get();
@@ -2743,6 +2947,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set({
         activeFeatureId: featId,
         activeScreenId: starterScreen.id,
+        selectedScreenIds: [starterScreen.id],
+        screenSelectionAnchorId: starterScreen.id,
         editingPrefabId: null,
         selectedNodeIds: [starterScreen.rootNodeId],
       });
@@ -2788,6 +2994,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set({
         activeFeatureId: nextFeat,
         activeScreenId: nextScreen,
+        selectedScreenIds: nextScreen ? [nextScreen] : [],
+        screenSelectionAnchorId: nextScreen,
         activeAlternativeId: null,
         editingPrefabId: null,
         activeCommentId: null,
@@ -2824,6 +3032,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set({
         activeFeatureId: featureId,
         activeScreenId: doc.id,
+        selectedScreenIds: [doc.id],
+        screenSelectionAnchorId: doc.id,
         activeAlternativeId: null,
         editingPrefabId: null,
         selectedNodeIds: [doc.rootNodeId],
@@ -2859,35 +3069,110 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     deleteScreen: (screenId) => {
-      const { project, activeScreenId } = get();
-      const target = project.screens[screenId];
-      if (!target) return;
+      get().deleteScreens([screenId]);
+    },
+
+    deleteScreens: (screenIds) => {
+      const { project, activeScreenId, selectedScreenIds, activeFeatureId } =
+        get();
+      const uniqueIds = Array.from(new Set(screenIds)).filter((id) =>
+        Boolean(project.screens[id])
+      );
+      if (uniqueIds.length === 0) return;
+
+      const toDelete = new Set(uniqueIds);
       get().commitProject((draft) => {
-        const feat = draft.features[target.featureId];
-        if (feat) {
-          feat.screenIds = feat.screenIds.filter((id) => id !== screenId);
-          if (feat.entryScreenId === screenId) {
-            feat.entryScreenId = feat.screenIds[0] ?? null;
+        for (const feat of Object.values(draft.features)) {
+          feat.screenIds = feat.screenIds.filter((id) => !toDelete.has(id));
+          if (feat.entryScreenId && toDelete.has(feat.entryScreenId)) {
+            feat.entryScreenId =
+              feat.screenIds.find((id) => draft.screens[id]?.kind === 'screen') ??
+              feat.screenIds[0] ??
+              null;
           }
         }
-        delete draft.screens[screenId];
+        for (const id of uniqueIds) {
+          delete draft.screens[id];
+        }
         for (const [tid, tr] of Object.entries(draft.transitions)) {
-          if (tr.sourceScreenId === screenId || tr.targetScreenId === screenId) {
+          if (
+            toDelete.has(tr.sourceScreenId) ||
+            (tr.targetScreenId && toDelete.has(tr.targetScreenId))
+          ) {
             delete draft.transitions[tid];
           }
         }
+        for (const sc of Object.values(draft.screens)) {
+          if (
+            sc.popupOptions?.previewBackdropScreenId &&
+            toDelete.has(sc.popupOptions.previewBackdropScreenId)
+          ) {
+            sc.popupOptions.previewBackdropScreenId = null;
+          }
+          if (sc.alternatives) {
+            for (const alt of Object.values(sc.alternatives)) {
+              if (
+                alt.popupOptions?.previewBackdropScreenId &&
+                toDelete.has(alt.popupOptions.previewBackdropScreenId)
+              ) {
+                alt.popupOptions.previewBackdropScreenId = null;
+              }
+            }
+          }
+        }
       });
-      if (activeScreenId === screenId) {
-        const nextId = Object.keys(get().project.screens)[0] ?? null;
+
+      const updatedProject = get().project;
+      const remainingSelected = selectedScreenIds.filter(
+        (id) => !toDelete.has(id) && Boolean(updatedProject.screens[id])
+      );
+      const activeWasDeleted = Boolean(activeScreenId && toDelete.has(activeScreenId));
+
+      if (activeWasDeleted) {
+        const sameFeatScreen =
+          activeFeatureId && updatedProject.features[activeFeatureId]
+            ? updatedProject.features[activeFeatureId].screenIds.find((id) =>
+                Boolean(updatedProject.screens[id])
+              ) ?? null
+            : null;
+        const nextId =
+          remainingSelected[0] ??
+          sameFeatScreen ??
+          Object.keys(updatedProject.screens)[0] ??
+          null;
+        const nextScreen = nextId ? updatedProject.screens[nextId] : null;
         set({
           activeScreenId: nextId,
+          activeFeatureId: nextScreen?.featureId ?? activeFeatureId,
           activeAlternativeId: null,
           activeCommentId: null,
           hoveredCommentId: null,
-          selectedNodeIds: nextId
-            ? [get().project.screens[nextId].rootNodeId]
-            : [],
+          selectedScreenIds:
+            remainingSelected.length > 0
+              ? remainingSelected
+              : nextId
+                ? [nextId]
+                : [],
+          screenSelectionAnchorId: nextId,
+          selectedNodeIds: nextScreen ? [nextScreen.rootNodeId] : [],
         });
+      } else {
+        set({
+          selectedScreenIds:
+            remainingSelected.length > 0
+              ? remainingSelected
+              : activeScreenId && updatedProject.screens[activeScreenId]
+                ? [activeScreenId]
+                : [],
+          screenSelectionAnchorId:
+            remainingSelected[0] ?? activeScreenId ?? null,
+        });
+      }
+
+      if (uniqueIds.length > 1) {
+        get().showToast(
+          t('toast.deletedMultipleScreens', { count: uniqueIds.length })
+        );
       }
     },
 
@@ -3046,6 +3331,26 @@ export const useStudioStore = create<StudioState>((set, get) => {
             }
           }
         }
+
+        // Keep transitions attached to the layout/state they belonged to across the swap
+        for (const tr of Object.values(draft.transitions)) {
+          if (tr.sourceScreenId === screenId) {
+            const normSrc = tr.sourceAlternativeId || null;
+            if (normSrc === null) {
+              tr.sourceAlternativeId = alternativeId;
+            } else if (normSrc === alternativeId) {
+              delete tr.sourceAlternativeId;
+            }
+          }
+          if (tr.targetScreenId === screenId) {
+            const normTgt = tr.targetAlternativeId || null;
+            if (normTgt === null) {
+              tr.targetAlternativeId = alternativeId;
+            } else if (normTgt === alternativeId) {
+              delete tr.targetAlternativeId;
+            }
+          }
+        }
       });
       set({
         activeScreenId: screenId,
@@ -3076,6 +3381,26 @@ export const useStudioStore = create<StudioState>((set, get) => {
             }
             return !matches;
           });
+        }
+        for (const [tid, tr] of Object.entries(draft.transitions)) {
+          if (
+            tr.sourceScreenId === screenId &&
+            (tr.sourceAlternativeId || null) === alternativeId
+          ) {
+            delete draft.transitions[tid];
+          } else if (
+            tr.targetScreenId === screenId &&
+            (tr.targetAlternativeId || null) === alternativeId
+          ) {
+            const isSameScreenDefault =
+              tr.sourceScreenId === screenId &&
+              (tr.sourceAlternativeId || null) === null;
+            if (isSameScreenDefault) {
+              delete draft.transitions[tid];
+            } else {
+              delete tr.targetAlternativeId;
+            }
+          }
         }
       });
       if (activeScreenId === screenId && activeAlternativeId === alternativeId) {
@@ -3624,9 +3949,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
           }
           delete container.nodes[id];
           if (activeScreenId && !editingPrefabId) {
+            const normActiveAlt = activeAlternativeId || null;
             for (const [tid, tr] of Object.entries(draft.transitions)) {
               if (
                 tr.sourceScreenId === activeScreenId &&
+                (tr.sourceAlternativeId || null) === normActiveAlt &&
                 tr.sourceButtonNodeId === id
               ) {
                 delete draft.transitions[tid];
@@ -4454,6 +4781,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set({
         activeFeatureId: targetFeatureId,
         activeScreenId: screenId,
+        selectedScreenIds: [screenId],
+        screenSelectionAnchorId: screenId,
         activeAlternativeId: null,
         editingPrefabId: null,
         selectedNodeIds: [prefab.rootNodeId],
@@ -4494,23 +4823,50 @@ export const useStudioStore = create<StudioState>((set, get) => {
       sourceButtonNodeId,
       action,
       targetScreenId,
-      label
+      label,
+      options
     ) => {
       const screen = get().project.screens[sourceScreenId];
       if (!screen) return;
+
+      const normSourceAlt =
+        options?.sourceAlternativeId &&
+        screen.alternatives?.[options.sourceAlternativeId]
+          ? options.sourceAlternativeId
+          : null;
+
+      const resolvedTargetScreenId =
+        action === 'closePopup' || action === 'goBack' ? null : targetScreenId;
+      const targetScreen = resolvedTargetScreenId
+        ? get().project.screens[resolvedTargetScreenId]
+        : null;
+      const normTargetAlt =
+        targetScreen &&
+        options?.targetAlternativeId &&
+        targetScreen.alternatives?.[options.targetAlternativeId]
+          ? options.targetAlternativeId
+          : null;
 
       get().commitProject((draft) => {
         const existing = Object.values(draft.transitions).find(
           (t) =>
             t.sourceScreenId === sourceScreenId &&
+            (t.sourceAlternativeId || null) === normSourceAlt &&
             t.sourceButtonNodeId === sourceButtonNodeId
         );
         if (existing) {
           existing.action = action;
-          existing.targetScreenId =
-            action === 'closePopup' || action === 'goBack'
-              ? null
-              : targetScreenId;
+          existing.targetScreenId = resolvedTargetScreenId;
+          if (normSourceAlt) {
+            existing.sourceAlternativeId = normSourceAlt;
+          } else {
+            delete existing.sourceAlternativeId;
+          }
+          if (normTargetAlt) {
+            existing.targetAlternativeId = normTargetAlt;
+          } else {
+            delete existing.targetAlternativeId;
+          }
           if (label !== undefined) existing.label = label;
         } else {
           const id = createId('tr');
@@ -4518,13 +4874,12 @@ export const useStudioStore = create<StudioState>((set, get) => {
             id,
             featureId: screen.featureId,
             sourceScreenId,
+            ...(normSourceAlt ? { sourceAlternativeId: normSourceAlt } : {}),
             sourceButtonNodeId,
             action,
-            targetScreenId:
-              action === 'closePopup' || action === 'goBack'
-                ? null
-                : targetScreenId,
-            label,
+            targetScreenId: resolvedTargetScreenId,
+            ...(normTargetAlt ? { targetAlternativeId: normTargetAlt } : {}),
+            ...(label !== undefined ? { label } : {}),
           };
         }
       });
@@ -4753,6 +5108,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
         mode: 'design',
         activeFeatureId: screen.featureId,
         activeScreenId: screenId,
+        selectedScreenIds: [screenId],
+        screenSelectionAnchorId: screenId,
+        screenSelectionFocused: false,
         activeAlternativeId: validAltId,
         editingPrefabId: null,
         selectedNodeIds: nextSelected,

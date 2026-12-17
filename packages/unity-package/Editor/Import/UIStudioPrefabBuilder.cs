@@ -511,7 +511,7 @@ namespace UnityUIStudio.Editor.Import
                                 assetResolver,
                                 prefabAssets,
                                 result.Warnings,
-                                out _,
+                                out var altNodeMap,
                                 out var altHolder);
 
                             if (kind == UIStudioScreenKind.Screen && link == null)
@@ -526,6 +526,8 @@ namespace UnityUIStudio.Editor.Import
                                     altRt.pivot = new Vector2(0.5f, 0.5f);
                                 }
                             }
+
+                            WireScreenTransitions(altGo, screenDto, project, altNodeMap, manifest, result, altDto.id);
 
                             var altPrefabName = $"{UIStudioAssetResolver.SanitizeAssetName(screenDto.name)}__{UIStudioAssetResolver.SanitizeAssetName(altDto.name)}.prefab";
                             var savedAltPrefab = PrefabUtility.SaveAsPrefabAsset(altGo, $"{altsFolder}/{altPrefabName}");
@@ -594,13 +596,31 @@ namespace UnityUIStudio.Editor.Import
             UIStudioProjectDto project,
             Dictionary<string, GameObject> nodeMap,
             UIStudioFlowManifest manifest,
-            UIStudioImportResult result)
+            UIStudioImportResult result,
+            string sourceAlternativeId = null)
         {
             if (rootGo == null || project?.transitions == null || nodeMap == null) return;
 
+            var normalizedSourceAlt = string.IsNullOrEmpty(sourceAlternativeId) ? null : sourceAlternativeId;
+
+            // Collect button -> transition bindings for this variant (exact variant overrides Default)
+            var resolvedByButton = new Dictionary<string, ScreenTransitionDto>();
             foreach (var tr in project.transitions.Values)
             {
                 if (tr.sourceScreenId != screenDto.id) continue;
+                var trSrcAlt = string.IsNullOrEmpty(tr.sourceAlternativeId) ? null : tr.sourceAlternativeId;
+                if (trSrcAlt == normalizedSourceAlt)
+                {
+                    resolvedByButton[tr.sourceButtonNodeId] = tr;
+                }
+                else if (normalizedSourceAlt != null && trSrcAlt == null && !resolvedByButton.ContainsKey(tr.sourceButtonNodeId))
+                {
+                    resolvedByButton[tr.sourceButtonNodeId] = tr;
+                }
+            }
+
+            foreach (var tr in resolvedByButton.Values)
+            {
                 if (!nodeMap.TryGetValue(tr.sourceButtonNodeId, out var btnGo) || btnGo == null) continue;
 
                 var button = btnGo.GetComponent<Button>();
@@ -611,6 +631,7 @@ namespace UnityUIStudio.Editor.Import
                 trigger.transitionId = tr.id;
                 trigger.action = parsedAction;
                 trigger.targetScreenId = tr.targetScreenId;
+                trigger.targetAlternativeId = tr.targetAlternativeId;
 
                 bool alreadyWired = false;
                 int existingCount = button.onClick.GetPersistentEventCount();
@@ -628,16 +649,22 @@ namespace UnityUIStudio.Editor.Import
                     UnityEventTools.AddPersistentListener(button.onClick, trigger.Trigger);
                 }
 
-                manifest.transitions.Add(new UIStudioTransitionEntry
+                var trSrcAlt = string.IsNullOrEmpty(tr.sourceAlternativeId) ? null : tr.sourceAlternativeId;
+                if (trSrcAlt == normalizedSourceAlt)
                 {
-                    transitionId = tr.id,
-                    featureId = tr.featureId,
-                    sourceScreenId = tr.sourceScreenId,
-                    sourceButtonHierarchyPath = GetHierarchyPath(rootGo.transform, btnGo.transform),
-                    action = parsedAction,
-                    targetScreenId = tr.targetScreenId,
-                    label = tr.label
-                });
+                    manifest.transitions.Add(new UIStudioTransitionEntry
+                    {
+                        transitionId = tr.id,
+                        featureId = tr.featureId,
+                        sourceScreenId = tr.sourceScreenId,
+                        sourceAlternativeId = tr.sourceAlternativeId,
+                        sourceButtonHierarchyPath = GetHierarchyPath(rootGo.transform, btnGo.transform),
+                        action = parsedAction,
+                        targetScreenId = tr.targetScreenId,
+                        targetAlternativeId = tr.targetAlternativeId,
+                        label = tr.label
+                    });
+                }
                 result.TransitionsWired++;
             }
         }

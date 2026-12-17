@@ -1,5 +1,10 @@
-import React, { useMemo, useState } from 'react';
-import { Handle, NodeProps, Position } from '@xyflow/react';
+import React, { useEffect, useMemo } from 'react';
+import {
+  Handle,
+  NodeProps,
+  Position,
+  useUpdateNodeInternals,
+} from '@xyflow/react';
 import {
   computeCanvasMetrics,
   expandNodeTreeWithPrefabs,
@@ -33,24 +38,35 @@ export interface ScreenFlowNodeData extends Record<string, unknown> {
   featureName: string;
   featureColor: string;
   transitions: ScreenTransition[];
+  previewAltId: string | null;
+  onChangePreviewAlt: (screenId: string, altId: string | null) => void;
 }
 
-export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
+export const ScreenFlowNode: React.FC<NodeProps> = ({
+  id,
+  data,
+  selected,
+}) => {
   const { t } = useI18n();
-  const { screen, featureName, featureColor, transitions } =
-    data as ScreenFlowNodeData;
+  const updateNodeInternals = useUpdateNodeInternals();
+  const {
+    screen,
+    featureName,
+    featureColor,
+    transitions,
+    previewAltId,
+    onChangePreviewAlt,
+  } = data as ScreenFlowNodeData;
 
   const project = useStudioStore((s) => s.project);
   const selectScreen = useStudioStore((s) => s.selectScreen);
   const addScreenAlternative = useStudioStore((s) => s.addScreenAlternative);
   const setMode = useStudioStore((s) => s.setMode);
 
-  const [previewAltId, setPreviewAltId] = useState<string | null>(null);
-
   const altOrder =
     screen.alternativeOrder ?? Object.keys(screen.alternatives ?? {});
   const alternatives = altOrder
-    .map((id) => screen.alternatives?.[id])
+    .map((altId) => screen.alternatives?.[altId])
     .filter((a): a is NonNullable<typeof a> => Boolean(a));
 
   const effectiveAltId =
@@ -99,22 +115,19 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
     ]
   );
 
-  // Collect button nodes from the Default screen so Flow edges remain stable across variant previews
-  const defaultExpanded = useMemo(
-    () =>
-      expandNodeTreeWithPrefabs(
-        screen.rootNodeId,
-        screen.nodes,
-        project.prefabs
-      ),
-    [screen.rootNodeId, screen.nodes, project.prefabs]
-  );
-
+  // Collect button nodes from the currently previewed variant (Default or Alternative/State)
   const buttonNodes = useMemo(() => {
-    return Object.values(defaultExpanded.nodes).filter((n) =>
+    return Object.values(expanded.nodes).filter((n) =>
       n.components.some((c) => c.type === 'Button' && c.enabled)
     );
-  }, [defaultExpanded.nodes]);
+  }, [expanded.nodes]);
+
+  const altIdsKey = alternatives.map((a) => a.id).join(',');
+  const buttonIdsKey = buttonNodes.map((b) => b.id).join(',');
+
+  useEffect(() => {
+    updateNodeInternals(id);
+  }, [id, effectiveAltId, altIdsKey, buttonIdsKey, updateNodeInternals]);
 
   const previewMaxW = 180;
   const previewMaxH = 290;
@@ -133,7 +146,11 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
   return (
     <div
       onDoubleClick={openInDesign}
-      className="w-[248px] rounded-xl bg-[#1d1f27] border border-zinc-700/90 shadow-[0_14px_38px_rgba(0,0,0,0.55)] overflow-visible hover:border-blue-400/70 transition"
+      className={`w-[248px] rounded-xl bg-[#1d1f27] border shadow-[0_14px_38px_rgba(0,0,0,0.55)] overflow-visible transition ${
+        selected
+          ? 'border-blue-400 ring-2 ring-blue-500/60'
+          : 'border-zinc-700/90 hover:border-blue-400/70'
+      }`}
     >
       {/* Incoming Target Handle */}
       <Handle
@@ -217,74 +234,141 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
         </button>
       </div>
 
-      {/* Alternatives / States Switcher Strip */}
+      {/* Alternatives / States Switcher + Direct Variant Target Handles */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="px-2.5 py-1.5 bg-[#181a21] border-b border-zinc-800 flex items-center gap-1 flex-wrap"
+        className="px-2.5 py-1.5 bg-[#181a21] border-b border-zinc-800 space-y-1"
       >
-        <button
-          onClick={() => setPreviewAltId(null)}
-          className={`px-1.5 py-0.5 rounded text-[9px] font-semibold cursor-pointer ${
-            !effectiveAltId
-              ? 'bg-blue-600/30 text-blue-200 border border-blue-500/40'
-              : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          {t('common.default')}
-        </button>
-        {alternatives.map((alt) => {
-          const isSel = effectiveAltId === alt.id;
-          const isState = alt.kind === 'state';
-          return (
-            <button
-              key={alt.id}
-              onClick={() => setPreviewAltId(alt.id)}
-              className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-medium cursor-pointer ${
-                isSel
-                  ? isState
-                    ? 'bg-cyan-600/30 text-cyan-100 border border-cyan-500/50'
-                    : 'bg-purple-600/30 text-purple-100 border border-purple-500/50'
-                  : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              {isState ? (
-                <Activity className="w-2.5 h-2.5 text-cyan-400" />
-              ) : (
-                <Palette className="w-2.5 h-2.5 text-purple-400" />
-              )}
-              <span className="max-w-[70px] truncate">{alt.name}</span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => {
-            void (async () => {
-              const name = await openPromptDialog({
-                title: t('dialog.addAlternativeTitle'),
-                message: t('flow.node.addAltPrompt', { name: screen.name }),
-                defaultValue: t('sidebar.addAlternativeDefault'),
-                confirmLabel: t('common.add'),
-              });
-              if (!name) return;
-              const isState =
-                /state|estado|empty|vazio|vacío|vacio|load|carreg|carg|error|erro|disabled|desativ|deshab/i.test(
-                  name
+        <div className="relative flex items-center justify-between gap-1">
+          <button
+            type="button"
+            onClick={() => onChangePreviewAlt(screen.id, null)}
+            className={`px-1.5 py-0.5 rounded text-[9px] font-semibold cursor-pointer ${
+              !effectiveAltId
+                ? 'bg-blue-600/30 text-blue-200 border border-blue-500/40'
+                : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            {t('common.default')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void (async () => {
+                const name = await openPromptDialog({
+                  title: t('dialog.addAlternativeTitle'),
+                  message: t('flow.node.addAltPrompt', { name: screen.name }),
+                  defaultValue: t('sidebar.addAlternativeDefault'),
+                  confirmLabel: t('common.add'),
+                });
+                if (!name) return;
+                const isState =
+                  /state|estado|empty|vazio|vacío|vacio|load|carreg|carg|error|erro|disabled|desativ|deshab/i.test(
+                    name
+                  );
+                const newAltId = addScreenAlternative(
+                  screen.id,
+                  name,
+                  isState ? 'state' : 'visual',
+                  'default'
                 );
-              const id = addScreenAlternative(
-                screen.id,
-                name,
-                isState ? 'state' : 'visual',
-                'default'
+                if (newAltId) onChangePreviewAlt(screen.id, newAltId);
+              })();
+            }}
+            title={t('flow.node.addAltTooltip')}
+            className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[9px] flex items-center gap-0.5 cursor-pointer"
+          >
+            <Plus className="w-2.5 h-2.5" /> {t('flow.node.altShort')}
+          </button>
+          <Handle
+            type="source"
+            position={Position.Right}
+            id="default-out"
+            isConnectable={false}
+            style={{
+              width: 6,
+              height: 6,
+              right: -11,
+              opacity: effectiveAltId ? 0.5 : 0,
+              background: '#3b82f6',
+              border: '1px solid #18181b',
+              pointerEvents: 'none',
+            }}
+          />
+        </div>
+
+        {alternatives.length > 0 && (
+          <div className="space-y-1 pt-0.5">
+            {alternatives.map((alt) => {
+              const isSel = effectiveAltId === alt.id;
+              const isState = alt.kind === 'state';
+              const hasAltOutgoing = transitions.some(
+                (trItem) =>
+                  trItem.sourceScreenId === screen.id &&
+                  (trItem.sourceAlternativeId || null) === alt.id
               );
-              if (id) setPreviewAltId(id);
-            })();
-          }}
-          title={t('flow.node.addAltTooltip')}
-          className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[9px] flex items-center gap-0.5 cursor-pointer"
-        >
-          <Plus className="w-2.5 h-2.5" /> {t('flow.node.altShort')}
-        </button>
+              return (
+                <div
+                  key={alt.id}
+                  className={`relative flex items-center justify-between gap-1 px-2 py-0.5 rounded text-[10px] border transition ${
+                    isSel
+                      ? isState
+                        ? 'bg-cyan-600/25 text-cyan-100 border-cyan-500/50'
+                        : 'bg-purple-600/25 text-purple-100 border-purple-500/50'
+                      : 'bg-zinc-900/90 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+                  }`}
+                >
+                  <Handle
+                    type="target"
+                    position={Position.Left}
+                    id={`alt-in:${alt.id}`}
+                    style={{
+                      width: 10,
+                      height: 10,
+                      left: -13,
+                      background: isState ? '#06b6d4' : '#a855f7',
+                      border: '2px solid #18181b',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onChangePreviewAlt(screen.id, alt.id)}
+                    className="flex-1 min-w-0 flex items-center gap-1 text-left cursor-pointer"
+                  >
+                    {isState ? (
+                      <Activity className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
+                    ) : (
+                      <Palette className="w-2.5 h-2.5 text-purple-400 shrink-0" />
+                    )}
+                    <span className="truncate">{alt.name}</span>
+                  </button>
+                  <span
+                    className={`text-[8px] uppercase font-semibold shrink-0 ${
+                      isState ? 'text-cyan-300/80' : 'text-purple-300/80'
+                    }`}
+                  >
+                    {isState ? t('common.state') : t('common.visual')}
+                  </span>
+                  <Handle
+                    type="source"
+                    position={Position.Right}
+                    id={`alt-out:${alt.id}`}
+                    isConnectable={false}
+                    style={{
+                      width: 6,
+                      height: 6,
+                      right: -11,
+                      opacity: !isSel && hasAltOutgoing ? 0.85 : 0,
+                      background: isState ? '#06b6d4' : '#a855f7',
+                      border: '1px solid #18181b',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Live Miniature Canvas Preview */}
@@ -343,36 +427,61 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({ data }) => {
             const tr = transitions.find(
               (trItem) =>
                 trItem.sourceScreenId === screen.id &&
+                (trItem.sourceAlternativeId || null) === effectiveAltId &&
                 trItem.sourceButtonNodeId === btn.id
             );
+            const targetScreen = tr?.targetScreenId
+              ? project.screens[tr.targetScreenId]
+              : null;
+            const targetAlt =
+              targetScreen && tr?.targetAlternativeId
+                ? targetScreen.alternatives?.[tr.targetAlternativeId] ?? null
+                : null;
+            const sourceHandleId = effectiveAltId
+              ? `altbtn:${effectiveAltId}:${btn.id}`
+              : `btn:${btn.id}`;
             return (
               <div
                 key={btn.id}
-                className="relative flex items-center justify-between px-2 py-1 rounded bg-zinc-900 border border-zinc-800 text-[11px]"
+                className="relative flex items-center justify-between gap-1 px-2 py-1 rounded bg-zinc-900 border border-zinc-800 text-[11px]"
               >
-                <span className="truncate text-zinc-200 max-w-[145px]">
+                <span className="truncate text-zinc-200 max-w-[130px]">
                   {btn.name}
                 </span>
                 {tr?.action === 'closePopup' ? (
-                  <span className="flex items-center gap-0.5 text-[9px] text-amber-300 font-semibold">
+                  <span className="flex items-center gap-0.5 text-[9px] text-amber-300 font-semibold shrink-0">
                     <XCircle className="w-3 h-3" /> {t('common.close')}
                   </span>
                 ) : tr?.action === 'goBack' ? (
-                  <span className="flex items-center gap-0.5 text-[9px] text-zinc-300 font-semibold">
+                  <span className="flex items-center gap-0.5 text-[9px] text-zinc-300 font-semibold shrink-0">
                     <CornerDownLeft className="w-3 h-3" /> {t('common.back')}
+                  </span>
+                ) : targetAlt ? (
+                  <span
+                    className={`truncate max-w-[78px] px-1 rounded text-[9px] font-semibold shrink-0 ${
+                      targetAlt.kind === 'state'
+                        ? 'bg-cyan-500/20 text-cyan-200'
+                        : 'bg-purple-500/20 text-purple-200'
+                    }`}
+                    title={targetAlt.name}
+                  >
+                    {targetAlt.name}
                   </span>
                 ) : null}
 
                 <Handle
                   type="source"
                   position={Position.Right}
-                  id={`btn:${btn.id}`}
+                  id={sourceHandleId}
                   style={{
                     width: 10,
                     height: 10,
                     right: -13,
-                    background:
-                      tr?.action === 'openPopup'
+                    background: targetAlt
+                      ? targetAlt.kind === 'state'
+                        ? '#06b6d4'
+                        : '#a855f7'
+                      : tr?.action === 'openPopup'
                         ? '#f59e0b'
                         : tr?.action === 'openScreen'
                           ? '#3b82f6'

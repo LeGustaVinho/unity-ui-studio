@@ -262,7 +262,10 @@ export function getBatchSchemaInfo() {
       { op: 'template.apply', fields: ['screen', 'node'] },
       { op: 'template.unpack', fields: ['screen', 'node'] },
       { op: 'asset.sprite.nineSlice', fields: ['sprite', 'border ({left,bottom,right,top})', 'pixelsPerUnit?'] },
-      { op: 'flow.connect', fields: ['screen', 'button', 'action', 'target?', 'label?'] },
+      {
+        op: 'flow.connect',
+        fields: ['screen', 'button', 'action', 'sourceAlt?', 'target?', 'targetAlt?', 'label?'],
+      },
       { op: 'flow.disconnect', fields: ['transition'] },
       { op: 'comment.add', fields: ['screen', 'body', 'category?', 'node?', 'author?'] },
       { op: 'comment.reply', fields: ['screen', 'comment', 'body', 'author?'] },
@@ -369,7 +372,7 @@ export function getDslSchemaInfo() {
       components:
         'Array<{ type: UIComponentType, ...fields }> (supports hex colors, sprite/font names, padding shorthands, @ref nodeIds)',
       transition:
-        "{ action: 'openScreen'|'openPopup'|'closePopup'|'goBack', target?: string, label?: string }",
+        "{ action: 'openScreen'|'openPopup'|'closePopup'|'goBack', target?: string, targetAlternative?: string, label?: string }",
       children: 'DslNodeSpec[]',
     },
   };
@@ -394,7 +397,7 @@ export function getWebContractInfo() {
       'data-uistudio-widget':
         'Explicit Unity widget hint (Button, Toggle, Slider, TMP_InputField, TMP_Dropdown, ScrollRect)',
       'data-transition':
-        'Transition shorthand e.g. "openPopup:ConfirmModal" or "closePopup"',
+        'Transition shorthand e.g. "openPopup:ConfirmModal", "openScreen:Shop@Empty", or "closePopup"',
       'data-uistudio-ignore':
         'Exclude element from import (used for preview backdrop layers)',
     },

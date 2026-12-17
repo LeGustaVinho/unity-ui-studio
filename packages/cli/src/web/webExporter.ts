@@ -69,6 +69,8 @@ export interface WebExportMeta {
       action: string;
       targetScreenId: string | null;
       targetScreenName?: string;
+      targetAlternativeId?: string | null;
+      targetAlternativeName?: string;
       label?: string;
     }
   >;
@@ -293,20 +295,39 @@ export async function exportScreenToWeb(opts: {
     }
   }
 
-  // Transition lookup by sourceButtonNodeId
+  // Transition lookup by sourceButtonNodeId (scoped to exported variant)
   const transitionsByNodeId = new Map<
     string,
-    { id: string; action: string; targetScreenId: string | null; targetScreenName?: string; label?: string }
+    {
+      id: string;
+      action: string;
+      targetScreenId: string | null;
+      targetScreenName?: string;
+      targetAlternativeId?: string | null;
+      targetAlternativeName?: string;
+      label?: string;
+    }
   >();
+  const exportedAltId = target.alternative?.id ?? null;
   for (const tr of Object.values(opts.project.transitions)) {
-    if (tr.sourceScreenId === screen.id) {
+    if (
+      tr.sourceScreenId === screen.id &&
+      (tr.sourceAlternativeId || null) === exportedAltId
+    ) {
+      const targetScreen = tr.targetScreenId
+        ? opts.project.screens[tr.targetScreenId]
+        : undefined;
+      const targetAlt =
+        targetScreen && tr.targetAlternativeId
+          ? targetScreen.alternatives?.[tr.targetAlternativeId]
+          : undefined;
       transitionsByNodeId.set(tr.sourceButtonNodeId, {
         id: tr.id,
         action: tr.action,
         targetScreenId: tr.targetScreenId,
-        targetScreenName: tr.targetScreenId
-          ? opts.project.screens[tr.targetScreenId]?.name
-          : undefined,
+        targetScreenName: targetScreen?.name,
+        targetAlternativeId: tr.targetAlternativeId ?? null,
+        targetAlternativeName: targetAlt?.name,
         label: tr.label,
       });
     }
@@ -616,7 +637,14 @@ export async function exportScreenToWeb(opts: {
       attrs.push('data-uistudio-widget="Button"');
       const tr = transitionsByNodeId.get(node.id);
       if (tr) {
-        const targetStr = tr.targetScreenName ?? tr.targetScreenId ?? '';
+        const targetScreenStr = tr.targetScreenName ?? tr.targetScreenId ?? '';
+        const targetAltStr =
+          tr.targetAlternativeName ?? tr.targetAlternativeId ?? '';
+        const targetStr = targetScreenStr
+          ? targetAltStr
+            ? `${targetScreenStr}@${targetAltStr}`
+            : targetScreenStr
+          : '';
         attrs.push(
           `data-transition="${escapeAttr(targetStr ? `${tr.action}:${targetStr}` : tr.action)}"`
         );

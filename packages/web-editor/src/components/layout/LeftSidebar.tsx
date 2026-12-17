@@ -36,6 +36,7 @@ import {
   Type,
   Unlock,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   AssetFavoriteKind,
@@ -52,6 +53,7 @@ import {
 } from '../../store/useStudioStore';
 import { detectNodeSpecialFx } from '../../utils/specialFx';
 import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
+import { confirmAndDeleteScreens } from '../../utils/screenDeletion';
 import { bridgeApi, UnityPrefabSummary } from '../../services/bridgeApi';
 import { PrefabThumbnail } from '../canvas/PrefabThumbnail';
 import { SpriteThumbnail } from '../common/SpriteThumbnail';
@@ -167,12 +169,21 @@ export const LeftSidebar: React.FC = () => {
   const leftTab = useStudioStore((s) => s.leftTab);
   const leftPanelWidth = useStudioStore((s) => s.leftPanelWidth);
   const activeScreenId = useStudioStore((s) => s.activeScreenId);
+  const selectedScreenIds = useStudioStore((s) => s.selectedScreenIds);
   const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
   const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
   const selectedNodeIds = useStudioStore((s) => s.selectedNodeIds);
 
   const setLeftTab = useStudioStore((s) => s.setLeftTab);
   const selectScreen = useStudioStore((s) => s.selectScreen);
+  const toggleScreenSelection = useStudioStore((s) => s.toggleScreenSelection);
+  const selectScreenRange = useStudioStore((s) => s.selectScreenRange);
+  const clearMultiScreenSelection = useStudioStore(
+    (s) => s.clearMultiScreenSelection
+  );
+  const setScreenSelectionFocused = useStudioStore(
+    (s) => s.setScreenSelectionFocused
+  );
   const addFeature = useStudioStore((s) => s.addFeature);
   const deleteFeature = useStudioStore((s) => s.deleteFeature);
   const addScreenOrPopup = useStudioStore((s) => s.addScreenOrPopup);
@@ -241,6 +252,25 @@ export const LeftSidebar: React.FC = () => {
     }
   }, [hierarchySearchFocusTrigger, leftTab]);
   const [collapsedFeatures, setCollapsedFeatures] = useState<Record<string, boolean>>({});
+  const featuresListRef = useRef<HTMLDivElement>(null);
+
+  const visibleOrderedScreenIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const featId of project.featureOrder) {
+      const feat = project.features[featId];
+      if (!feat || collapsedFeatures[feat.id]) continue;
+      for (const sid of feat.screenIds) {
+        if (project.screens[sid]) ids.push(sid);
+      }
+    }
+    return ids;
+  }, [project.featureOrder, project.features, project.screens, collapsedFeatures]);
+
+  const selectedScreenIdSet = useMemo(
+    () => new Set(selectedScreenIds),
+    [selectedScreenIds]
+  );
+  const isMultiSelectingScreens = selectedScreenIds.length > 1;
   const [collapsedScreenAlts, setCollapsedScreenAlts] = useState<
     Record<string, boolean>
   >(() => {
@@ -1571,7 +1601,48 @@ export const LeftSidebar: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3">
+          {isMultiSelectingScreens && (
+            <div
+              data-testid="screens-multiselect-bar"
+              className="flex items-center justify-between gap-2 px-3 py-1.5 bg-blue-950/50 border-b border-blue-500/35 shrink-0"
+            >
+              <span className="text-[11px] font-semibold text-blue-200 truncate">
+                {t('sidebar.selectedCount', { count: selectedScreenIds.length })}
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  data-testid="screens-multiselect-clear-btn"
+                  onClick={() => clearMultiScreenSelection()}
+                  title={t('sidebar.clearSelectionTooltip')}
+                  className="p-1 rounded hover:bg-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="screens-multiselect-delete-btn"
+                  onClick={() => {
+                    void confirmAndDeleteScreens(selectedScreenIds, t);
+                  }}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-red-600/80 hover:bg-red-500 text-white text-[10.5px] font-semibold cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  {t('sidebar.deleteSelectedButton', {
+                    count: selectedScreenIds.length,
+                  })}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div
+            ref={featuresListRef}
+            data-testid="features-screens-list"
+            tabIndex={-1}
+            onFocus={() => setScreenSelectionFocused(true)}
+            className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3 focus:outline-none"
+          >
             {project.featureOrder.map((featId) => {
               const feat = project.features[featId];
               if (!feat) return null;
@@ -1685,6 +1756,7 @@ export const LeftSidebar: React.FC = () => {
                         !editingPrefabId &&
                         activeScreenId === sc.id &&
                         !activeAlternativeId;
+                      const isMultiSelected = selectedScreenIdSet.has(sc.id);
                       const altOrder =
                         sc.alternativeOrder ??
                         Object.keys(sc.alternatives ?? {});
@@ -1702,16 +1774,50 @@ export const LeftSidebar: React.FC = () => {
                       return (
                         <div key={sc.id} className="space-y-0.5">
                           <div
-                            onClick={() => selectScreen(sc.id, null)}
-                            className={`group flex items-center justify-between gap-1 px-1.5 py-1.5 rounded text-xs cursor-pointer ${
-                              isActiveDefault
-                                ? 'bg-blue-600/25 text-white border border-blue-500/40'
-                                : activeScreenId === sc.id && !editingPrefabId
-                                  ? 'bg-zinc-800/90 text-zinc-100'
-                                  : 'hover:bg-zinc-800 text-zinc-300'
+                            data-testid={`sidebar-screen-item-${sc.id}`}
+                            data-selected={isMultiSelected ? 'true' : 'false'}
+                            onClick={(e) => {
+                              featuresListRef.current?.focus({ preventScroll: true });
+                              if (e.shiftKey) {
+                                e.preventDefault();
+                                selectScreenRange(visibleOrderedScreenIds, sc.id);
+                              } else if (e.ctrlKey || e.metaKey) {
+                                e.preventDefault();
+                                toggleScreenSelection(sc.id);
+                              } else {
+                                selectScreen(sc.id, null);
+                                setScreenSelectionFocused(true);
+                              }
+                            }}
+                            className={`group flex items-center justify-between gap-1 px-1.5 py-1.5 rounded text-xs cursor-pointer select-none border ${
+                              isMultiSelectingScreens && isMultiSelected
+                                ? 'bg-blue-600/25 text-white border-blue-400/70'
+                                : isActiveDefault
+                                  ? 'bg-blue-600/25 text-white border-blue-500/40'
+                                  : activeScreenId === sc.id && !editingPrefabId
+                                    ? 'bg-zinc-800/90 text-zinc-100 border-transparent'
+                                    : 'hover:bg-zinc-800 text-zinc-300 border-transparent'
                             }`}
                           >
                             <div className="flex items-center gap-1 min-w-0">
+                              <input
+                                type="checkbox"
+                                data-testid={`sidebar-screen-checkbox-${sc.id}`}
+                                checked={isMultiSelected}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                }}
+                                onChange={() => {
+                                  toggleScreenSelection(sc.id);
+                                  featuresListRef.current?.focus({ preventScroll: true });
+                                }}
+                                title={t('sidebar.selectScreenCheckboxTooltip')}
+                                className={`w-3 h-3 accent-blue-500 cursor-pointer shrink-0 transition ${
+                                  isMultiSelectingScreens
+                                    ? 'opacity-100'
+                                    : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                }`}
+                              />
                               {altList.length > 0 && (
                                 <button
                                   type="button"

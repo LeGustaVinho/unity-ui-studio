@@ -1274,9 +1274,11 @@ export async function importWebToStudio(
       targetScreen.nodes = newNodes;
     }
 
-    // Wire transitions from data-transition hints
+    // Wire transitions from data-transition hints (supports "action:Screen@Alt")
     for (const pt of pendingTransitions) {
-      const [actionRaw, targetRaw] = pt.raw.split(':');
+      const colonIdx = pt.raw.indexOf(':');
+      const actionRaw = colonIdx >= 0 ? pt.raw.slice(0, colonIdx) : pt.raw;
+      const targetRaw = colonIdx >= 0 ? pt.raw.slice(colonIdx + 1).trim() : '';
       const action = actionRaw.trim() as TransitionAction;
       if (
         action === 'openScreen' ||
@@ -1284,12 +1286,25 @@ export async function importWebToStudio(
         action === 'closePopup' ||
         action === 'goBack'
       ) {
+        let targetScreenRef: string | null = null;
+        let targetAlternativeRef: string | null = null;
+        if (targetRaw) {
+          const atIdx = targetRaw.indexOf('@');
+          if (atIdx >= 0) {
+            targetScreenRef = targetRaw.slice(0, atIdx).trim() || null;
+            targetAlternativeRef = targetRaw.slice(atIdx + 1).trim() || null;
+          } else {
+            targetScreenRef = targetRaw;
+          }
+        }
         try {
           upsertTransitionOp(opts.project, {
             sourceScreenRef: targetScreen.id,
+            sourceAlternativeRef: alternativeId ?? null,
             sourceButtonNodeRef: pt.nodeId,
             action,
-            targetScreenRef: targetRaw?.trim() || null,
+            targetScreenRef,
+            targetAlternativeRef,
           });
         } catch (err) {
           issues.push({

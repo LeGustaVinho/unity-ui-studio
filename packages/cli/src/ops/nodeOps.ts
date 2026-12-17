@@ -527,11 +527,13 @@ export function deleteNodesOp(
     delete container.nodes[id];
   }
 
-  // Clean up orphaned transitions pointing from deleted button nodes on default screen
-  if (container.kind === 'screen' && container.screenId && !container.alternativeId) {
+  // Clean up orphaned transitions pointing from deleted button nodes in this screen/variant
+  if (container.kind === 'screen' && container.screenId) {
+    const normContainerAlt = container.alternativeId || null;
     for (const [tid, tr] of Object.entries(project.transitions)) {
       if (
         tr.sourceScreenId === container.screenId &&
+        (tr.sourceAlternativeId || null) === normContainerAlt &&
         toDelete.has(tr.sourceButtonNodeId)
       ) {
         delete project.transitions[tid];

@@ -48,7 +48,9 @@ export const PrototypePlayer: React.FC = () => {
   const [currentScreenId, setCurrentScreenId] = useState<string | null>(
     initialScreenId
   );
-  const [screenHistory, setScreenHistory] = useState<string[]>([]);
+  const [screenHistory, setScreenHistory] = useState<
+    Array<{ screenId: string; alternativeId: string | null }>
+  >([]);
   const [popupStack, setPopupStack] = useState<string[]>([]);
   /** Active alternative/state override per screenId during Play testing */
   const [activeAltByScreen, setActiveAltByScreen] = useState<
@@ -115,6 +117,7 @@ export const PrototypePlayer: React.FC = () => {
 
   const makePlayStateForScreen = (
     ownerScreenId: string,
+    ownerAltId: string | null,
     expandedNodes: Record<string, import('@unity-ui-studio/schema').UINode>
   ): PlayRuntimeState => ({
     toggles,
@@ -128,11 +131,23 @@ export const PrototypePlayer: React.FC = () => {
     setHoveredNodeId,
     setPressedNodeId,
     onButtonClick: (btnNodeId) => {
-      const tr = Object.values(project.transitions).find(
-        (t) =>
-          t.sourceScreenId === ownerScreenId &&
-          t.sourceButtonNodeId === btnNodeId
+      const transitions = Object.values(project.transitions);
+      const exactTr = transitions.find(
+        (trItem) =>
+          trItem.sourceScreenId === ownerScreenId &&
+          (trItem.sourceAlternativeId || null) === ownerAltId &&
+          trItem.sourceButtonNodeId === btnNodeId
       );
+      const tr =
+        exactTr ??
+        (ownerAltId !== null
+          ? transitions.find(
+              (trItem) =>
+                trItem.sourceScreenId === ownerScreenId &&
+                (trItem.sourceAlternativeId || null) === null &&
+                trItem.sourceButtonNodeId === btnNodeId
+            )
+          : undefined);
       if (!tr) {
         pushLog(t('play.log.clickedUnbound', { node: btnNodeId }));
         return;
@@ -141,19 +156,64 @@ export const PrototypePlayer: React.FC = () => {
       if (tr.action === 'openScreen' && tr.targetScreenId) {
         const dest = project.screens[tr.targetScreenId];
         if (!dest) return;
-        if (currentScreenId) {
-          setScreenHistory((h) => [...h, currentScreenId]);
+        const validTargetAltId =
+          tr.targetAlternativeId && dest.alternatives?.[tr.targetAlternativeId]
+            ? tr.targetAlternativeId
+            : null;
+        const currentAlt = currentScreenId
+          ? (activeAltByScreen[currentScreenId] ?? null)
+          : null;
+        if (
+          currentScreenId &&
+          (currentScreenId !== dest.id || currentAlt !== validTargetAltId)
+        ) {
+          setScreenHistory((h) => [
+            ...h,
+            { screenId: currentScreenId, alternativeId: currentAlt },
+          ]);
         }
         setCurrentScreenId(dest.id);
+        setActiveAltByScreen((prev) => ({
+          ...prev,
+          [dest.id]: validTargetAltId,
+        }));
         setPopupStack([]);
-        pushLog(t('play.log.openScreen', { name: dest.name }));
+        const targetAlt = validTargetAltId
+          ? dest.alternatives?.[validTargetAltId]
+          : null;
+        pushLog(
+          targetAlt
+            ? t('play.log.openScreenVariant', {
+                name: dest.name,
+                variant: targetAlt.name,
+              })
+            : t('play.log.openScreen', { name: dest.name })
+        );
       } else if (tr.action === 'openPopup' && tr.targetScreenId) {
         const dest = project.screens[tr.targetScreenId];
         if (!dest) return;
+        const validTargetAltId =
+          tr.targetAlternativeId && dest.alternatives?.[tr.targetAlternativeId]
+            ? tr.targetAlternativeId
+            : null;
+        setActiveAltByScreen((prev) => ({
+          ...prev,
+          [dest.id]: validTargetAltId,
+        }));
         setPopupStack((stack) =>
           stack.includes(dest.id) ? stack : [...stack, dest.id]
         );
-        pushLog(t('play.log.openPopup', { name: dest.name }));
+        const targetAlt = validTargetAltId
+          ? dest.alternatives?.[validTargetAltId]
+          : null;
+        pushLog(
+          targetAlt
+            ? t('play.log.openPopupVariant', {
+                name: dest.name,
+                variant: targetAlt.name,
+              })
+            : t('play.log.openPopup', { name: dest.name })
+        );
       } else if (tr.action === 'closePopup') {
         if (popupStack.length > 0) {
           const closedId = popupStack[popupStack.length - 1];
@@ -169,13 +229,27 @@ export const PrototypePlayer: React.FC = () => {
           setPopupStack((s) => s.slice(0, -1));
           pushLog(t('play.log.backClosedPopup'));
         } else if (screenHistory.length > 0) {
-          const prevId = screenHistory[screenHistory.length - 1];
+          const prevEntry = screenHistory[screenHistory.length - 1];
           setScreenHistory((h) => h.slice(0, -1));
-          setCurrentScreenId(prevId);
+          setCurrentScreenId(prevEntry.screenId);
+          setActiveAltByScreen((prev) => ({
+            ...prev,
+            [prevEntry.screenId]: prevEntry.alternativeId,
+          }));
+          const prevScreen = project.screens[prevEntry.screenId];
+          const prevAlt =
+            prevScreen && prevEntry.alternativeId
+              ? prevScreen.alternatives?.[prevEntry.alternativeId]
+              : null;
           pushLog(
-            t('play.log.backToScreen', {
-              name: project.screens[prevId]?.name ?? prevId,
-            })
+            prevAlt
+              ? t('play.log.backToScreenVariant', {
+                  name: prevScreen?.name ?? prevEntry.screenId,
+                  variant: prevAlt.name,
+                })
+              : t('play.log.backToScreen', {
+                  name: prevScreen?.name ?? prevEntry.screenId,
+                })
           );
         }
       }
@@ -264,7 +338,12 @@ export const PrototypePlayer: React.FC = () => {
 
   const renderLayer = (screenId: string) => {
     const sc = project.screens[screenId];
-    const view = getScreenVariantView(sc, activeAltByScreen[screenId]);
+    const currentAltId =
+      activeAltByScreen[screenId] &&
+      sc?.alternatives?.[activeAltByScreen[screenId]!]
+        ? activeAltByScreen[screenId]!
+        : null;
+    const view = getScreenVariantView(sc, currentAltId);
     if (!sc || !view) return null;
     const exp = expandNodeTreeWithPrefabs(
       view.rootNodeId,
@@ -297,7 +376,7 @@ export const PrototypePlayer: React.FC = () => {
         referencePixelsPerUnit={metrics.referencePixelsPerUnit}
         interactive
         showSpecialFxPlaceholders={false}
-        playState={makePlayStateForScreen(sc.id, exp.nodes)}
+        playState={makePlayStateForScreen(sc.id, currentAltId, exp.nodes)}
       />
     );
   };

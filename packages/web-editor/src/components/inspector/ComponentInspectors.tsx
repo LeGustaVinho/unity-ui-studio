@@ -16,6 +16,7 @@ import { SpritePickerField } from './pickers/SpritePickerField';
 import { FontPickerField } from './pickers/FontPickerField';
 import { NodePickerField } from './pickers/NodePickerField';
 import { ScreenPickerField } from './pickers/ScreenPickerField';
+import { getOrderedScreenAlternatives } from '../../utils/assetPicker';
 
 const TEXT_ANCHOR_GRID: TextAnchor[] = [
   'UpperLeft',
@@ -283,6 +284,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
   const { t } = useI18n();
   const project = useStudioStore((s) => s.project);
   const activeScreenId = useStudioStore((s) => s.activeScreenId);
+  const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
   const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
   const updateNodeComponent = useStudioStore((s) => s.updateNodeComponent);
   const removeComponentFromNode = useStudioStore(
@@ -297,15 +299,36 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
   const upd = (fieldPath: string, value: unknown) =>
     updateNodeComponent(nodeId, component.type, fieldPath, value);
 
-  // Find transition bound to this Button on the current screen
+  // Find transition bound to this Button on the current screen & variant
+  const normalizedActiveAltId = activeAlternativeId || null;
   const existingTransition =
     !editingPrefabId && activeScreenId && component.type === 'Button'
       ? Object.values(project.transitions).find(
           (t) =>
             t.sourceScreenId === activeScreenId &&
+            (t.sourceAlternativeId || null) === normalizedActiveAltId &&
             t.sourceButtonNodeId === nodeId
         )
       : undefined;
+
+  const inheritedDefaultTransition =
+    !editingPrefabId &&
+    activeScreenId &&
+    normalizedActiveAltId !== null &&
+    !existingTransition &&
+    component.type === 'Button'
+      ? Object.values(project.transitions).find(
+          (t) =>
+            t.sourceScreenId === activeScreenId &&
+            (t.sourceAlternativeId || null) === null &&
+            t.sourceButtonNodeId === nodeId
+        )
+      : undefined;
+
+  const targetScreenDoc = existingTransition?.targetScreenId
+    ? project.screens[existingTransition.targetScreenId] ?? null
+    : null;
+  const targetScreenAlternatives = getOrderedScreenAlternatives(targetScreenDoc);
 
   return (
     <div className="border-b border-zinc-800 p-3 space-y-2.5 text-xs">
@@ -782,6 +805,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
               </div>
 
               <select
+                data-testid="button-transition-action-select"
                 value={existingTransition?.action ?? ''}
                 onChange={(e) => {
                   const act = e.target.value as TransitionAction | '';
@@ -790,19 +814,45 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                     return;
                   }
                   const screens = Object.values(project.screens);
+                  const expectedKind =
+                    act === 'openPopup'
+                      ? 'popup'
+                      : act === 'openScreen'
+                        ? 'screen'
+                        : null;
+                  const existingTarget = existingTransition?.targetScreenId
+                    ? project.screens[existingTransition.targetScreenId]
+                    : null;
+                  const keepExistingTarget =
+                    Boolean(existingTarget) &&
+                    expectedKind !== null &&
+                    existingTarget!.kind === expectedKind;
                   const defaultTarget =
                     act === 'openPopup'
                       ? screens.find((s) => s.kind === 'popup')?.id ?? null
                       : act === 'openScreen'
                         ? screens.find(
                             (s) => s.kind === 'screen' && s.id !== activeScreenId
-                          )?.id ?? null
+                          )?.id ??
+                          screens.find((s) => s.kind === 'screen')?.id ??
+                          null
                         : null;
+                  const nextTargetId = keepExistingTarget
+                    ? existingTransition!.targetScreenId
+                    : defaultTarget;
+                  const nextTargetAltId = keepExistingTarget
+                    ? existingTransition?.targetAlternativeId ?? null
+                    : null;
                   upsertButtonTransition(
                     activeScreenId,
                     nodeId,
                     act,
-                    existingTransition?.targetScreenId ?? defaultTarget
+                    nextTargetId,
+                    existingTransition?.label,
+                    {
+                      sourceAlternativeId: normalizedActiveAltId,
+                      targetAlternativeId: nextTargetAltId,
+                    }
                   );
                 }}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
@@ -820,28 +870,100 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 <option value="goBack">{t('components.button.goBack')}</option>
               </select>
 
+              {inheritedDefaultTransition && (
+                <div className="text-[10px] text-zinc-400 bg-zinc-900/70 border border-zinc-800 rounded px-2 py-1">
+                  {t('components.button.inheritsDefaultTransition', {
+                    action: inheritedDefaultTransition.action,
+                    target: inheritedDefaultTransition.targetScreenId
+                      ? project.screens[inheritedDefaultTransition.targetScreenId]
+                          ?.name ?? inheritedDefaultTransition.targetScreenId
+                      : t('common.none'),
+                  })}
+                </div>
+              )}
+
               {existingTransition &&
                 (existingTransition.action === 'openScreen' ||
                   existingTransition.action === 'openPopup') && (
-                  <ScreenPickerField
-                    testId="button-transition-target-picker"
-                    value={existingTransition.targetScreenId ?? null}
-                    kindFilter={
-                      existingTransition.action === 'openPopup'
-                        ? 'popup'
-                        : 'screen'
-                    }
-                    placeholder={t('components.button.selectDestination')}
-                    onChange={(targetId) =>
-                      upsertButtonTransition(
-                        activeScreenId,
-                        nodeId,
-                        existingTransition.action,
-                        targetId,
-                        existingTransition.label
-                      )
-                    }
-                  />
+                  <div className="space-y-1.5">
+                    <ScreenPickerField
+                      testId="button-transition-target-picker"
+                      allowAlternatives
+                      value={existingTransition.targetScreenId ?? null}
+                      alternativeValue={
+                        existingTransition.targetAlternativeId ?? null
+                      }
+                      kindFilter={
+                        existingTransition.action === 'openPopup'
+                          ? 'popup'
+                          : 'screen'
+                      }
+                      placeholder={t('components.button.selectDestination')}
+                      onChange={(targetId) =>
+                        upsertButtonTransition(
+                          activeScreenId,
+                          nodeId,
+                          existingTransition.action,
+                          targetId,
+                          existingTransition.label,
+                          {
+                            sourceAlternativeId: normalizedActiveAltId,
+                            targetAlternativeId: null,
+                          }
+                        )
+                      }
+                      onSelectTarget={(targetId, targetAltId) =>
+                        upsertButtonTransition(
+                          activeScreenId,
+                          nodeId,
+                          existingTransition.action,
+                          targetId,
+                          existingTransition.label,
+                          {
+                            sourceAlternativeId: normalizedActiveAltId,
+                            targetAlternativeId: targetAltId,
+                          }
+                        )
+                      }
+                    />
+
+                    {targetScreenDoc && targetScreenAlternatives.length > 0 && (
+                      <label className="block space-y-1">
+                        <span className="text-[10px] text-zinc-400">
+                          {t('components.button.targetVariantLabel')}
+                        </span>
+                        <select
+                          data-testid="button-transition-target-alt-select"
+                          value={existingTransition.targetAlternativeId ?? ''}
+                          onChange={(e) =>
+                            upsertButtonTransition(
+                              activeScreenId,
+                              nodeId,
+                              existingTransition.action,
+                              existingTransition.targetScreenId,
+                              existingTransition.label,
+                              {
+                                sourceAlternativeId: normalizedActiveAltId,
+                                targetAlternativeId: e.target.value || null,
+                              }
+                            )
+                          }
+                          className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-[11px] text-zinc-100"
+                        >
+                          <option value="">{t('common.default')}</option>
+                          {targetScreenAlternatives.map((alt) => (
+                            <option key={alt.id} value={alt.id}>
+                              [
+                              {alt.kind === 'state'
+                                ? t('common.state')
+                                : t('common.visual')}
+                              ] {alt.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
                 )}
             </div>
           )}

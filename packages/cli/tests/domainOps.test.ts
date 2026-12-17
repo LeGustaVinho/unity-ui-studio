@@ -151,4 +151,129 @@ describe('headless domain operations (full app parity)', () => {
     const blank = createBlankProject('Blank');
     expect(validateProject(blank).success).toBe(true);
   });
+
+  it('connects, validates, and simulates button transitions to/from Alternative UI States and Visual Options', () => {
+    const proj = createBlankProject('Variant Flow CLI');
+    const feature = proj.features[proj.featureOrder[0]];
+    const lobby = proj.screens[feature.screenIds[0]];
+    const popup = addScreenOrPopupOp(proj, feature.id, 'PurchasePopup', 'popup');
+
+    // Lobby State ("Empty") and Visual Option ("Dark")
+    const lobbyEmpty = addScreenAlternativeOp(proj, lobby.id, {
+      name: 'Empty',
+      kind: 'state',
+      from: 'default',
+    });
+    const lobbyDark = addScreenAlternativeOp(proj, lobby.id, {
+      name: 'Dark',
+      kind: 'visual',
+      from: 'default',
+    });
+    // Popup State ("Success")
+    const popupSuccess = addScreenAlternativeOp(proj, popup.id, {
+      name: 'Success',
+      kind: 'state',
+      from: 'default',
+    });
+
+    // Buttons across Default and Alternatives
+    const lobbyDefaultC = resolveEditableContainer(proj, { screenRef: lobby.id });
+    const { rootNode: toEmptyBtn } = addWidgetNodeOp(proj, lobbyDefaultC, {
+      widget: 'Button',
+      name: 'ToEmptyBtn',
+    });
+
+    const lobbyEmptyC = resolveEditableContainer(proj, {
+      screenRef: lobby.id,
+      alternativeRef: lobbyEmpty.id,
+    });
+    const { rootNode: toPopupBtn } = addWidgetNodeOp(proj, lobbyEmptyC, {
+      widget: 'Button',
+      name: 'ToPopupBtn',
+    });
+
+    const popupDefaultC = resolveEditableContainer(proj, { screenRef: popup.id });
+    const { rootNode: confirmBtn } = addWidgetNodeOp(proj, popupDefaultC, {
+      widget: 'Button',
+      name: 'ConfirmPurchaseBtn',
+    });
+
+    const popupSuccessC = resolveEditableContainer(proj, {
+      screenRef: popup.id,
+      alternativeRef: popupSuccess.id,
+    });
+    const { rootNode: doneBtn } = addWidgetNodeOp(proj, popupSuccessC, {
+      widget: 'Button',
+      name: 'DoneToDarkBtn',
+    });
+
+    const lobbyDarkC = resolveEditableContainer(proj, {
+      screenRef: lobby.id,
+      alternativeRef: lobbyDark.id,
+    });
+    const { rootNode: backBtn } = addWidgetNodeOp(proj, lobbyDarkC, {
+      widget: 'Button',
+      name: 'BackBtn',
+    });
+
+    // Wire transitions targeting/originating from alternatives
+    upsertTransitionOp(proj, {
+      sourceScreenRef: lobby.id,
+      sourceButtonNodeRef: toEmptyBtn.id,
+      action: 'openScreen',
+      targetScreenRef: lobby.id,
+      targetAlternativeRef: lobbyEmpty.id,
+    });
+    upsertTransitionOp(proj, {
+      sourceScreenRef: lobby.id,
+      sourceAlternativeRef: lobbyEmpty.id,
+      sourceButtonNodeRef: toPopupBtn.id,
+      action: 'openPopup',
+      targetScreenRef: popup.id,
+    });
+    upsertTransitionOp(proj, {
+      sourceScreenRef: popup.id,
+      sourceButtonNodeRef: confirmBtn.id,
+      action: 'openPopup',
+      targetScreenRef: popup.id,
+      targetAlternativeRef: popupSuccess.id,
+    });
+    upsertTransitionOp(proj, {
+      sourceScreenRef: popup.id,
+      sourceAlternativeRef: popupSuccess.id,
+      sourceButtonNodeRef: doneBtn.id,
+      action: 'openScreen',
+      targetScreenRef: lobby.id,
+      targetAlternativeRef: lobbyDark.id,
+    });
+    upsertTransitionOp(proj, {
+      sourceScreenRef: lobby.id,
+      sourceAlternativeRef: lobbyDark.id,
+      sourceButtonNodeRef: backBtn.id,
+      action: 'goBack',
+    });
+
+    const validation = validateFlowOp(proj);
+    expect(validation.valid).toBe(true);
+
+    // Simulate: Lobby(Default) -> Lobby(Empty) -> Popup(Default) -> Popup(Success, in-place) -> Lobby(Dark) -> GoBack -> Lobby(Empty)
+    const sim = simulateFlowOp(proj, feature.id, [
+      'ToEmptyBtn',
+      'ToPopupBtn',
+      'ConfirmPurchaseBtn',
+      'DoneToDarkBtn',
+      'BackBtn',
+    ]);
+    expect(sim.history[1].activeAlternativeId).toBe(lobbyEmpty.id);
+    expect(sim.history[2].popupStack).toHaveLength(1);
+    // In-place popup transition does NOT stack a duplicate popup
+    expect(sim.history[3].popupStack).toHaveLength(1);
+    expect(sim.history[3].popupStack[0]).toContain('Success');
+    expect(sim.history[4].activeAlternativeId).toBe(lobbyDark.id);
+    expect(sim.history[4].popupStack).toHaveLength(0);
+    // GoBack restores Lobby(Empty)
+    expect(sim.activeScreenId).toBe(lobby.id);
+    expect(sim.activeAlternativeId).toBe(lobbyEmpty.id);
+    expect(validateProject(proj).success).toBe(true);
+  });
 });

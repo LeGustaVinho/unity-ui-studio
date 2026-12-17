@@ -7,6 +7,11 @@ namespace UnityUIStudio.Runtime
         void ExecuteTransition(UIStudioTransitionAction action, string targetScreenId);
     }
 
+    public interface IUIStudioVariantNavigator : IUIStudioNavigator
+    {
+        void ExecuteTransition(UIStudioTransitionAction action, string targetScreenId, string targetAlternativeId);
+    }
+
     /// <summary>
     /// Agnostic transition component persistently wired to Button.onClick by Unity UI Studio Importer.
     /// Delegates navigation to the nearest IUIStudioNavigator in the hierarchy (or global handler).
@@ -19,17 +24,25 @@ namespace UnityUIStudio.Runtime
         public string transitionId;
         public UIStudioTransitionAction action;
         public string targetScreenId;
+        public string targetAlternativeId;
 
         public void Trigger()
         {
             var nav = GetComponentInParent<IUIStudioNavigator>() ?? GlobalNavigator;
-            if (nav != null)
+            if (nav is IUIStudioVariantNavigator variantNav)
+            {
+                variantNav.ExecuteTransition(action, targetScreenId, targetAlternativeId);
+            }
+            else if (nav != null)
             {
                 nav.ExecuteTransition(action, targetScreenId);
             }
             else
             {
-                Debug.Log($"[UnityUIStudio] Trigger '{transitionId}': {action} -> {targetScreenId}", this);
+                var targetDesc = string.IsNullOrEmpty(targetAlternativeId)
+                    ? targetScreenId
+                    : $"{targetScreenId}@{targetAlternativeId}";
+                Debug.Log($"[UnityUIStudio] Trigger '{transitionId}': {action} -> {targetDesc}", this);
             }
         }
     }
