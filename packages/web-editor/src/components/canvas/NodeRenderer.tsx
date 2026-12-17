@@ -155,6 +155,118 @@ export interface PlayRuntimeState {
   setPressedNodeId: (id: string | null) => void;
 }
 
+export interface PlayInteractionState {
+  blocksRaycasts: boolean;
+  interactable: boolean;
+  pointerEvents: 'auto' | 'none';
+}
+
+function hasActiveRaycastableGraphicDescendant(
+  node: UINode,
+  nodes: Record<string, UINode>,
+  parentBlocksRaycasts: boolean
+): boolean {
+  for (let i = 0; i < node.childrenIds.length; i++) {
+    const child = nodes[node.childrenIds[i]];
+    if (!child || !child.active) continue;
+    let childCanvasGroup: CanvasGroupComponent | undefined;
+    let childHasRaycastGraphic = false;
+    for (let j = 0; j < child.components.length; j++) {
+      const c = child.components[j];
+      if (!c.enabled) continue;
+      if (c.type === 'CanvasGroup' && !childCanvasGroup) {
+        childCanvasGroup = c;
+      } else if (
+        (c.type === 'Image' || c.type === 'RawImage' || c.type === 'TMP_Text') &&
+        c.raycastTarget !== false
+      ) {
+        childHasRaycastGraphic = true;
+      }
+    }
+    const childBlocks = childCanvasGroup
+      ? childCanvasGroup.ignoreParentGroups
+        ? childCanvasGroup.blocksRaycasts
+        : parentBlocksRaycasts && childCanvasGroup.blocksRaycasts
+      : parentBlocksRaycasts;
+    if (childBlocks && childHasRaycastGraphic) return true;
+    if (hasActiveRaycastableGraphicDescendant(child, nodes, childBlocks)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves Unity uGUI GraphicRaycaster & CanvasGroup hit-testing semantics for Play Mode:
+ * - Empty RectTransform containers (no Image/RawImage/TMP_Text) never block raycasts.
+ * - Graphics with `raycastTarget: false` never block raycasts.
+ * - CanvasGroup `blocksRaycasts` / `interactable` cascade down the hierarchy (respecting `ignoreParentGroups`).
+ * - Interactive widgets without any raycastable graphic in their subtree fall back to `auto` so
+ *   invisible hit-box buttons created in Studio remain clickable.
+ */
+export function resolvePlayInteractionState(
+  node: UINode,
+  nodes: Record<string, UINode>,
+  parentBlocksRaycasts = true,
+  parentInteractable = true
+): PlayInteractionState {
+  let canvasGroup: CanvasGroupComponent | undefined;
+  let hasRaycastableGraphic = false;
+  let hasInteractiveWidget = false;
+
+  for (let i = 0; i < node.components.length; i++) {
+    const c = node.components[i];
+    if (!c.enabled) continue;
+    switch (c.type) {
+      case 'CanvasGroup':
+        if (!canvasGroup) canvasGroup = c;
+        break;
+      case 'Image':
+      case 'RawImage':
+      case 'TMP_Text':
+        if (c.raycastTarget !== false) hasRaycastableGraphic = true;
+        break;
+      case 'Button':
+      case 'Toggle':
+      case 'Slider':
+      case 'TMP_Dropdown':
+      case 'TMP_InputField':
+      case 'ScrollRect':
+        hasInteractiveWidget = true;
+        break;
+    }
+  }
+
+  const blocksRaycasts = canvasGroup
+    ? canvasGroup.ignoreParentGroups
+      ? canvasGroup.blocksRaycasts
+      : parentBlocksRaycasts && canvasGroup.blocksRaycasts
+    : parentBlocksRaycasts;
+
+  const interactable = canvasGroup
+    ? canvasGroup.ignoreParentGroups
+      ? canvasGroup.interactable
+      : parentInteractable && canvasGroup.interactable
+    : parentInteractable;
+
+  if (!blocksRaycasts) {
+    return { blocksRaycasts, interactable, pointerEvents: 'none' };
+  }
+
+  if (hasRaycastableGraphic) {
+    return { blocksRaycasts, interactable, pointerEvents: 'auto' };
+  }
+
+  if (
+    hasInteractiveWidget &&
+    !hasActiveRaycastableGraphicDescendant(node, nodes, blocksRaycasts)
+  ) {
+    return { blocksRaycasts, interactable, pointerEvents: 'auto' };
+  }
+
+  return { blocksRaycasts, interactable, pointerEvents: 'none' };
+}
+
 interface NodeRendererProps {
   nodeId: string;
   nodes: Record<string, UINode>;
@@ -165,6 +277,10 @@ interface NodeRendererProps {
   referencePixelsPerUnit: number;
   interactive?: boolean;
   playState?: PlayRuntimeState;
+  /** Inherited CanvasGroup.blocksRaycasts state in Play Mode */
+  parentBlocksRaycasts?: boolean;
+  /** Inherited CanvasGroup.interactable state in Play Mode */
+  parentInteractable?: boolean;
   /** Editor-only visually hidden node IDs (never mutates Unity SetActive / node.active) */
   editorHiddenNodeIds?: ReadonlySet<string>;
   showSpecialFxPlaceholders?: boolean;
@@ -192,6 +308,8 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   referencePixelsPerUnit,
   interactive = false,
   playState,
+  parentBlocksRaycasts = true,
+  parentInteractable = true,
   editorHiddenNodeIds,
   showSpecialFxPlaceholders = true,
   onNodePointerDown,
@@ -266,6 +384,31 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   const maskConfig = resolveNodeMaskingConfig(node);
   const maskingShape = resolveNodeMaskingShape(node);
   const specialFx = detectNodeSpecialFx(node);
+  const playInteraction = interactive
+    ? resolvePlayInteractionState(
+        node,
+        nodes,
+        parentBlocksRaycasts,
+        parentInteractable
+      )
+    : null;
+  const effectiveBlocksRaycasts = playInteraction?.blocksRaycasts ?? true;
+  const effectiveGroupInteractable = playInteraction?.interactable ?? true;
+  const btnInteractable = Boolean(
+    btnComp && btnComp.interactable && effectiveGroupInteractable
+  );
+  const toggleInteractable = Boolean(
+    toggleComp && toggleComp.interactable && effectiveGroupInteractable
+  );
+  const sliderInteractable = Boolean(
+    sliderComp && sliderComp.interactable && effectiveGroupInteractable
+  );
+  const dropdownInteractable = Boolean(
+    dropdownComp && dropdownComp.interactable && effectiveGroupInteractable
+  );
+  const inputInteractable = Boolean(
+    inputComp && inputComp.interactable && effectiveGroupInteractable
+  );
 
   // O(1) reverse-lookup via WeakMap-cached NodeRelationIndex (eliminates O(N^2) loops!)
   const rel = getNodeRelationIndex(nodes);
@@ -351,7 +494,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   if (interactive && playState && imgComp) {
     const ownerBtn = btnComp ? { id: nodeId, comp: btnComp } : null;
     if (ownerBtn && ownerBtn.comp.transition === 'ColorTint') {
-      if (!ownerBtn.comp.interactable) {
+      if (!btnInteractable) {
         effectiveImageColor = multiplyRgba(
           imgComp.color,
           ownerBtn.comp.colors.disabledColor
@@ -447,8 +590,13 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
         ? nestedCanvas.sortingOrder
         : undefined,
     overflow: isClipped ? 'hidden' : 'visible',
+    pointerEvents: interactive ? playInteraction?.pointerEvents : undefined,
     cursor:
-      interactive && (btnComp || toggleComp || sliderComp || dropdownComp)
+      interactive &&
+      (btnInteractable ||
+        toggleInteractable ||
+        sliderInteractable ||
+        dropdownInteractable)
         ? 'pointer'
         : undefined,
   };
@@ -456,7 +604,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   const handleSliderPointer = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!interactive || !playState || !sliderComp || sliderComp.type !== 'Slider')
       return;
-    if (!sliderComp.interactable) return;
+    if (!sliderInteractable) return;
     const bounds = e.currentTarget.getBoundingClientRect();
     let t = 0;
     if (sliderComp.direction === 'LeftToRight') {
@@ -503,10 +651,10 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
       style={style}
       onPointerDown={(e) => {
         if (interactive && playState) {
-          if (btnComp && btnComp.type === 'Button' && btnComp.interactable) {
+          if (btnInteractable) {
             e.stopPropagation();
             playState.setPressedNodeId(nodeId);
-          } else if (sliderComp && sliderComp.type === 'Slider') {
+          } else if (sliderInteractable) {
             e.stopPropagation();
             e.currentTarget.setPointerCapture(e.pointerId);
             handleSliderPointer(e);
@@ -519,7 +667,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
         if (
           interactive &&
           playState &&
-          sliderComp &&
+          sliderInteractable &&
           e.buttons === 1
         ) {
           handleSliderPointer(e);
@@ -530,22 +678,14 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
           if (playState.pressedNodeId === nodeId) {
             playState.setPressedNodeId(null);
           }
-          if (btnComp && btnComp.type === 'Button' && btnComp.interactable) {
+          if (btnInteractable) {
             e.stopPropagation();
             playState.onButtonClick(nodeId);
-          } else if (
-            toggleComp &&
-            toggleComp.type === 'Toggle' &&
-            toggleComp.interactable
-          ) {
+          } else if (toggleInteractable && toggleComp) {
             e.stopPropagation();
             const cur = playState.toggles[nodeId] ?? toggleComp.isOn;
             playState.onToggleChange(nodeId, !cur);
-          } else if (
-            dropdownComp &&
-            dropdownComp.type === 'TMP_Dropdown' &&
-            dropdownComp.interactable
-          ) {
+          } else if (dropdownInteractable) {
             e.stopPropagation();
             playState.onToggleDropdownOpen(
               playState.openDropdownId === nodeId ? null : nodeId
@@ -554,7 +694,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
         }
       }}
       onPointerEnter={() => {
-        if (interactive && playState && btnComp) {
+        if (interactive && playState && btnInteractable) {
           playState.setHoveredNodeId(nodeId);
         }
       }}
@@ -629,6 +769,8 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
             referencePixelsPerUnit={referencePixelsPerUnit}
             interactive={interactive}
             playState={playState}
+            parentBlocksRaycasts={effectiveBlocksRaycasts}
+            parentInteractable={effectiveGroupInteractable}
             editorHiddenNodeIds={editorHiddenNodeIds}
             showSpecialFxPlaceholders={showSpecialFxPlaceholders}
             onNodePointerDown={onNodePointerDown}
@@ -718,7 +860,8 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
         playState &&
         inputComp &&
         inputComp.type === 'TMP_InputField' &&
-        inputComp.interactable && (
+        inputInteractable &&
+        effectiveBlocksRaycasts && (
           <input
             type={inputComp.contentType === 'Password' ? 'password' : 'text'}
             value={playState.inputs[nodeId] ?? inputComp.text}
@@ -727,6 +870,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
             }
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => playState.onInputChange(nodeId, e.target.value)}
+            style={{ pointerEvents: 'auto' }}
             className="absolute inset-0 w-full h-full opacity-0 cursor-text"
             aria-label={node.name}
           />
@@ -741,7 +885,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
           <div
             onPointerUp={(e) => e.stopPropagation()}
             className="absolute left-0 right-0 top-full mt-1 rounded-md bg-[#1f2432] border border-zinc-600 shadow-2xl overflow-hidden"
-            style={{ zIndex: 30000 }}
+            style={{ zIndex: 30000, pointerEvents: 'auto' }}
           >
             {dropdownComp.options.map((opt, idx) => {
               const active =

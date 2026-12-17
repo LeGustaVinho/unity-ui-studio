@@ -93,6 +93,57 @@ export const PrototypePlayer: React.FC = () => {
   ]);
 
   useEffect(() => {
+    if (playStartTarget && project.screens[playStartTarget.screenId]) return;
+    const hasValidScreen = Boolean(
+      currentScreenId && project.screens[currentScreenId]
+    );
+    const hasValidFeature = Boolean(featureId && project.features[featureId]);
+    if (hasValidScreen && hasValidFeature) return;
+
+    const nextFeatureId =
+      (activeFeatureId && project.features[activeFeatureId]
+        ? activeFeatureId
+        : null) ??
+      project.featureOrder.find((id) => Boolean(project.features[id])) ??
+      Object.keys(project.features)[0] ??
+      '';
+    const nextFeature = project.features[nextFeatureId];
+    const nextStartScreenId =
+      (nextFeature?.entryScreenId && project.screens[nextFeature.entryScreenId]
+        ? nextFeature.entryScreenId
+        : null) ??
+      nextFeature?.screenIds.find(
+        (id) => project.screens[id]?.kind === 'screen'
+      ) ??
+      Object.values(project.screens).find((s) => s.kind === 'screen')?.id ??
+      Object.keys(project.screens)[0] ??
+      null;
+
+    setFeatureId(nextFeatureId);
+    setCurrentScreenId(nextStartScreenId);
+    setScreenHistory([]);
+    setPopupStack([]);
+    setActiveAltByScreen({});
+    setToggles({});
+    setSliders({});
+    setInputs({});
+    setDropdowns({});
+    setOpenDropdownId(null);
+    setScrollOffsets({});
+    setHoveredNodeId(null);
+    setPressedNodeId(null);
+  }, [
+    project.id,
+    project.features,
+    project.featureOrder,
+    project.screens,
+    activeFeatureId,
+    featureId,
+    currentScreenId,
+    playStartTarget,
+  ]);
+
+  useEffect(() => {
     if (!playStartTarget) return;
     const targetScreen = project.screens[playStartTarget.screenId];
     if (targetScreen) {
