@@ -16,7 +16,11 @@ import {
   getScreenVariantView,
   useStudioStore,
 } from '../../store/useStudioStore';
-import { openPromptDialog } from '../../store/useDialogStore';
+import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
+import {
+  ContextMenuEntry,
+  openContextMenuFromEvent,
+} from '../../store/useContextMenuStore';
 import { NodeRenderer } from '../../components/canvas/NodeRenderer';
 import { rgbaToCss } from '../../utils/color';
 import { measureBrowserText } from '../../utils/textMeasure';
@@ -30,13 +34,17 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronRight,
+  Copy,
   CornerDownLeft,
+  Eye,
   GitBranch,
   Palette,
   Pencil,
   Plus,
   Smartphone,
+  Sparkles,
   SquareStack,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -77,7 +85,22 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
 
   const project = useStudioStore((s) => s.project);
   const selectScreen = useStudioStore((s) => s.selectScreen);
+  const selectNodes = useStudioStore((s) => s.selectNodes);
   const addScreenAlternative = useStudioStore((s) => s.addScreenAlternative);
+  const renameScreenAlternative = useStudioStore(
+    (s) => s.renameScreenAlternative
+  );
+  const duplicateScreenAlternative = useStudioStore(
+    (s) => s.duplicateScreenAlternative
+  );
+  const promoteAlternativeToDefault = useStudioStore(
+    (s) => s.promoteAlternativeToDefault
+  );
+  const deleteScreenAlternative = useStudioStore(
+    (s) => s.deleteScreenAlternative
+  );
+  const upsertButtonTransition = useStudioStore((s) => s.upsertButtonTransition);
+  const deleteTransition = useStudioStore((s) => s.deleteTransition);
   const setMode = useStudioStore((s) => s.setMode);
 
   const isEditMode = flowViewMode === 'edit';
@@ -307,6 +330,175 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
     setMode('design');
   };
 
+  const handleAlternativeContextMenu = (
+    e: React.MouseEvent,
+    alt: NonNullable<ScreenDocument['alternatives']>[string]
+  ) => {
+    const items: ContextMenuEntry[] = [
+      {
+        type: 'item',
+        id: 'preview-alt',
+        label: t('contextMenu.previewVariant'),
+        icon: <Eye className="w-3.5 h-3.5" />,
+        onSelect: () => onChangePreviewAlt(screen.id, alt.id),
+      },
+      {
+        type: 'item',
+        id: 'edit-alt-design',
+        label: t('contextMenu.editVariantInDesign'),
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          selectScreen(screen.id, alt.id);
+          setMode('design');
+        },
+      },
+      { type: 'separator', id: 'sep-alt-1' },
+      {
+        type: 'item',
+        id: 'rename-alt',
+        label: t('contextMenu.rename'),
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          void (async () => {
+            const nextName = await openPromptDialog({
+              title: t('dialog.renameAlternativeTitle'),
+              message: t('viewport.renamePrompt'),
+              defaultValue: alt.name,
+              confirmLabel: t('common.rename'),
+            });
+            if (nextName && nextName.trim()) {
+              renameScreenAlternative(screen.id, alt.id, nextName.trim());
+            }
+          })();
+        },
+      },
+      {
+        type: 'item',
+        id: 'duplicate-alt',
+        label: t('contextMenu.duplicate'),
+        icon: <Copy className="w-3.5 h-3.5" />,
+        onSelect: () => duplicateScreenAlternative(screen.id, alt.id),
+      },
+      {
+        type: 'item',
+        id: 'promote-alt',
+        label: t('contextMenu.promoteToDefault'),
+        icon: <Sparkles className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          void (async () => {
+            const ok = await openConfirmDialog({
+              title: t('contextMenu.promoteToDefault'),
+              message: t('viewport.promoteTooltip'),
+              confirmLabel: t('common.confirm'),
+            });
+            if (ok) {
+              promoteAlternativeToDefault(screen.id, alt.id);
+              onChangePreviewAlt(screen.id, null);
+            }
+          })();
+        },
+      },
+      { type: 'separator', id: 'sep-alt-2' },
+      {
+        type: 'item',
+        id: 'delete-alt',
+        label: t('contextMenu.delete'),
+        icon: <Trash2 className="w-3.5 h-3.5" />,
+        danger: true,
+        onSelect: () => {
+          void (async () => {
+            const ok = await openConfirmDialog({
+              title: t('dialog.deleteAlternativeTitle'),
+              message: t('sidebar.deleteAlternativeConfirm', { name: alt.name }),
+              confirmLabel: t('common.delete'),
+              tone: 'danger',
+            });
+            if (ok) {
+              deleteScreenAlternative(screen.id, alt.id);
+              if (effectiveAltId === alt.id) {
+                onChangePreviewAlt(screen.id, null);
+              }
+            }
+          })();
+        },
+      },
+    ];
+    openContextMenuFromEvent(e, items);
+  };
+
+  const handleButtonRowContextMenu = (
+    e: React.MouseEvent,
+    btn: { id: string; name: string },
+    tr: ScreenTransition | undefined
+  ) => {
+    const items: ContextMenuEntry[] = [
+      {
+        type: 'item',
+        id: 'edit-btn-design',
+        label: t('contextMenu.editButtonInDesign'),
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          selectScreen(screen.id, effectiveAltId);
+          selectNodes([btn.id]);
+          setMode('design');
+        },
+      },
+      { type: 'separator', id: 'sep-btn-1' },
+      {
+        type: 'submenu',
+        id: 'quick-action',
+        label: t('contextMenu.quickAction'),
+        icon: <ArrowRight className="w-3.5 h-3.5" />,
+        items: [
+          {
+            type: 'item',
+            id: 'action-close-popup',
+            label: t('contextMenu.actionClosePopup'),
+            icon: <XCircle className="w-3.5 h-3.5" />,
+            checked: tr?.action === 'closePopup',
+            onSelect: () =>
+              upsertButtonTransition(
+                screen.id,
+                btn.id,
+                'closePopup',
+                null,
+                undefined,
+                { sourceAlternativeId: effectiveAltId }
+              ),
+          },
+          {
+            type: 'item',
+            id: 'action-go-back',
+            label: t('contextMenu.actionGoBack'),
+            icon: <CornerDownLeft className="w-3.5 h-3.5" />,
+            checked: tr?.action === 'goBack',
+            onSelect: () =>
+              upsertButtonTransition(
+                screen.id,
+                btn.id,
+                'goBack',
+                null,
+                undefined,
+                { sourceAlternativeId: effectiveAltId }
+              ),
+          },
+        ],
+      },
+      {
+        type: 'item',
+        id: 'remove-transition',
+        label: t('contextMenu.removeTransition'),
+        icon: <Trash2 className="w-3.5 h-3.5" />,
+        danger: true,
+        disabled: !tr,
+        onSelect: () => {
+          if (tr) deleteTransition(tr.id);
+        },
+      },
+    ];
+    openContextMenuFromEvent(e, items);
+  };
+
   // ============================================================================
   // VIEW MODE — Screen-First Artboard Presentation (minimal surrounding chrome)
   // ============================================================================
@@ -501,6 +693,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
               return (
                 <div
                   key={alt.id}
+                  onContextMenu={(e) => handleAlternativeContextMenu(e, alt)}
                   className={`relative flex items-center justify-between gap-1 px-2 py-0.5 rounded text-[10px] border transition ${
                     isSel
                       ? isState
@@ -900,6 +1093,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
               return (
                 <div
                   key={alt.id}
+                  onContextMenu={(e) => handleAlternativeContextMenu(e, alt)}
                   className={`relative flex items-center justify-between gap-1 px-2 py-0.5 rounded text-[10px] border transition ${
                     isSel
                       ? isState
@@ -1029,6 +1223,9 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
               return (
                 <div
                   key={btn.id}
+                  onContextMenu={(e) =>
+                    handleButtonRowContextMenu(e, btn, tr)
+                  }
                   title={
                     targetTitle
                       ? t('flow.node.buttonTargetsTooltip', {

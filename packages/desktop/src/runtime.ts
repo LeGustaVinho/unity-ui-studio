@@ -1020,15 +1020,87 @@ export async function startDesktopRuntime(
     return `http://127.0.0.1:${ctx.bridgePort}`;
   }
 
+  const attachNativeTextContextMenu = (win: BrowserWindow) => {
+    win.webContents.on('context-menu', (_event, params) => {
+      const hasSelection = Boolean(params.selectionText?.trim());
+      if (!params.isEditable && !hasSelection) return;
+
+      const template: Electron.MenuItemConstructorOptions[] = [];
+
+      if (params.isEditable) {
+        if (params.dictionarySuggestions && params.dictionarySuggestions.length > 0) {
+          for (const suggestion of params.dictionarySuggestions.slice(0, 5)) {
+            template.push({
+              label: suggestion,
+              click: () => win.webContents.replaceMisspelling(suggestion),
+            });
+          }
+          template.push({ type: 'separator' });
+        }
+        template.push(
+          {
+            label: tDesktop(currentLocale, 'menu.undo'),
+            role: 'undo',
+            enabled: params.editFlags.canUndo,
+          },
+          {
+            label: tDesktop(currentLocale, 'menu.redo'),
+            role: 'redo',
+            enabled: params.editFlags.canRedo,
+          },
+          { type: 'separator' },
+          {
+            label: tDesktop(currentLocale, 'menu.cut'),
+            role: 'cut',
+            enabled: params.editFlags.canCut,
+          },
+          {
+            label: tDesktop(currentLocale, 'menu.copy'),
+            role: 'copy',
+            enabled: params.editFlags.canCopy,
+          },
+          {
+            label: tDesktop(currentLocale, 'menu.paste'),
+            role: 'paste',
+            enabled: params.editFlags.canPaste,
+          },
+          {
+            label: tDesktop(currentLocale, 'menu.pasteAsPlainText'),
+            role: 'pasteAndMatchStyle',
+            enabled: params.editFlags.canPaste,
+          },
+          { type: 'separator' },
+          {
+            label: tDesktop(currentLocale, 'menu.selectAll'),
+            role: 'selectAll',
+            enabled: params.editFlags.canSelectAll,
+          }
+        );
+      } else if (hasSelection) {
+        template.push({
+          label: tDesktop(currentLocale, 'menu.copy'),
+          role: 'copy',
+          enabled: params.editFlags.canCopy,
+        });
+      }
+
+      if (template.length > 0) {
+        Menu.buildFromTemplate(template).popup({ window: win });
+      }
+    });
+  };
+
   activeUrl = await ensureBackendRunning();
-  ctx.createMainWindow(activeUrl, () => {
+  const initialWindow = ctx.createMainWindow(activeUrl, () => {
     ctx.markBootHealthy();
   });
+  attachNativeTextContextMenu(initialWindow);
 
   return {
     handleActivate: () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        ctx.createMainWindow(activeUrl);
+        const reopened = ctx.createMainWindow(activeUrl);
+        attachNativeTextContextMenu(reopened);
       }
     },
     shutdown: async () => {

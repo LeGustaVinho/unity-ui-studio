@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   Folder,
   FolderOpen,
   FolderTree,
@@ -24,6 +25,8 @@ import {
   X,
 } from 'lucide-react';
 import { useStudioStore } from '../../../store/useStudioStore';
+import { openContextMenuFromEvent } from '../../../store/useContextMenuStore';
+import { copyTextToClipboard } from '../../../utils/clipboard';
 import { useI18n } from '../../../i18n';
 import { SpriteThumbnail } from '../../common/SpriteThumbnail';
 import { FloatingPickerPopover } from './FloatingPickerPopover';
@@ -367,6 +370,125 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
     setSourceFilter('all');
   };
 
+  const openSpriteTriggerMenu = (e: React.MouseEvent) => {
+    const st = useStudioStore.getState();
+    const isFav = selectedSprite
+      ? favoriteKeys.has(makeAssetFavoriteKey('sprite', selectedSprite.id))
+      : false;
+    openContextMenuFromEvent(
+      e,
+      [
+        ...(selectedSprite ? [{ type: 'label' as const, text: selectedSprite.name }] : []),
+        {
+          type: 'item',
+          id: 'sp-field-open',
+          label: t('contextMenu.openSpritePicker'),
+          icon: <Search className="w-3.5 h-3.5" />,
+          onSelect: () => openWithAtlas(spriteAtlasId ?? 'all'),
+        },
+        ...(selectedSprite
+          ? [
+              {
+                type: 'item' as const,
+                id: 'sp-field-9slice',
+                label: t('contextMenu.editNineSlice'),
+                icon: <Scissors className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  if (onEditNineSlice) onEditNineSlice(selectedSprite.id);
+                  else st.setNineSliceSpriteId(selectedSprite.id);
+                },
+              },
+              {
+                type: 'item' as const,
+                id: 'sp-field-fav',
+                label: isFav
+                  ? t('assets.favorite.remove')
+                  : t('assets.favorite.add'),
+                icon: <Star className="w-3.5 h-3.5" />,
+                onSelect: () => toggleFavoriteAsset('sprite', selectedSprite.id),
+              },
+              {
+                type: 'item' as const,
+                id: 'sp-field-copy',
+                label: selectedSprite.unityAssetPath
+                  ? t('contextMenu.copyAssetPath')
+                  : t('contextMenu.copyName'),
+                icon: <Copy className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void copyTextToClipboard(
+                    selectedSprite.unityAssetPath ?? selectedSprite.name
+                  ).then((ok) => {
+                    if (ok) st.showToast(t('contextMenu.toastCopied'));
+                  });
+                },
+              },
+              { type: 'separator' as const },
+              {
+                type: 'item' as const,
+                id: 'sp-field-clear',
+                label: t('contextMenu.clearSprite'),
+                icon: <X className="w-3.5 h-3.5" />,
+                danger: true,
+                onSelect: () => commitPick(null, false),
+              },
+            ]
+          : []),
+      ],
+      { testId: 'ctx-sprite-picker-field' }
+    );
+  };
+
+  const openSpriteTileMenu = (e: React.MouseEvent, sp: SpriteAsset, isFav: boolean) => {
+    const st = useStudioStore.getState();
+    openContextMenuFromEvent(
+      e,
+      [
+        { type: 'label', text: sp.name },
+        {
+          type: 'item',
+          id: 'sp-tile-select',
+          label: t('contextMenu.selectSprite'),
+          icon: <ImageIcon className="w-3.5 h-3.5" />,
+          onSelect: () => commitPick(sp.id, true),
+        },
+        {
+          type: 'item',
+          id: 'sp-tile-9slice',
+          label: t('contextMenu.editNineSlice'),
+          icon: <Scissors className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            setOpen(false);
+            if (onEditNineSlice) onEditNineSlice(sp.id);
+            else st.setNineSliceSpriteId(sp.id);
+          },
+        },
+        {
+          type: 'item',
+          id: 'sp-tile-fav',
+          label: isFav
+            ? t('assets.favorite.remove')
+            : t('assets.favorite.add'),
+          icon: <Star className="w-3.5 h-3.5" />,
+          onSelect: () => toggleFavoriteAsset('sprite', sp.id),
+        },
+        {
+          type: 'item',
+          id: 'sp-tile-copy',
+          label: sp.unityAssetPath
+            ? t('contextMenu.copyAssetPath')
+            : t('contextMenu.copyName'),
+          icon: <Copy className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            void copyTextToClipboard(sp.unityAssetPath ?? sp.name).then((ok) => {
+              if (ok) st.showToast(t('contextMenu.toastCopied'));
+            });
+          },
+        },
+      ],
+      { testId: `ctx-sprite-picker-tile-${sp.id}` }
+    );
+  };
+
   const renderSpriteTile = (sp: SpriteAsset, indexInFlat?: number) => {
     const isSelected = sp.id === spriteId;
     const isFocused = indexInFlat !== undefined && indexInFlat === focusedIdx;
@@ -386,6 +508,7 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
           aria-selected={isSelected}
           onClick={() => commitPick(sp.id, false)}
           onDoubleClick={() => commitPick(sp.id, true)}
+          onContextMenu={(e) => openSpriteTileMenu(e, sp, isFav)}
           onMouseEnter={() => setHoveredSpriteId(sp.id)}
           className={`group flex items-center gap-2.5 px-2 py-1.5 rounded-lg border cursor-pointer transition ${
             isSelected
@@ -458,6 +581,7 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
         title={`${sp.name} (${sp.width}×${sp.height})\n${sp.unityAssetPath ?? sp.path}`}
         onClick={() => commitPick(sp.id, false)}
         onDoubleClick={() => commitPick(sp.id, true)}
+        onContextMenu={(e) => openSpriteTileMenu(e, sp, isFav)}
         onMouseEnter={() => setHoveredSpriteId(sp.id)}
         className={`group relative flex flex-col rounded-lg border overflow-hidden cursor-pointer transition ${
           isSelected
@@ -622,6 +746,7 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
               : title ?? t('picker.sprite.pickIconTooltip')
           }
           onClick={() => openWithAtlas('all')}
+          onContextMenu={openSpriteTriggerMenu}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
@@ -657,6 +782,7 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
           <div
             data-testid={testId}
             onClick={() => openWithAtlas(spriteAtlasId ?? 'all')}
+            onContextMenu={openSpriteTriggerMenu}
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
@@ -717,6 +843,7 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
         <div
           data-testid={testId}
           onClick={() => openWithAtlas(spriteAtlasId ?? 'all')}
+          onContextMenu={openSpriteTriggerMenu}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}

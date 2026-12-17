@@ -44,6 +44,7 @@ interface CommentCanvasOverlayProps {
   canvasFrameRef: React.RefObject<HTMLDivElement | null>;
   onSelectComment: (commentId: string) => void;
   onHoverComment: (commentId: string | null) => void;
+  onCommentContextMenu?: (e: React.MouseEvent, comment: ScreenComment) => void;
   onMoveComment: (
     commentId: string,
     canvasCssX: number,
@@ -70,6 +71,7 @@ export const CommentCanvasOverlay: React.FC<CommentCanvasOverlayProps> = ({
   canvasFrameRef,
   onSelectComment,
   onHoverComment,
+  onCommentContextMenu,
   onMoveComment,
 }) => {
   const { t } = useI18n();
@@ -250,6 +252,7 @@ export const CommentCanvasOverlay: React.FC<CommentCanvasOverlayProps> = ({
             onPointerDown={(e) =>
               handlePinPointerDown(e, comment, resolvedPt.x, resolvedPt.y)
             }
+            onContextMenu={(e) => onCommentContextMenu?.(e, comment)}
           >
             {/* Teardrop Pin Marker */}
             <button

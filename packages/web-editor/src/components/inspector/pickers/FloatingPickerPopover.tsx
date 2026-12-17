@@ -122,6 +122,7 @@ export const FloatingPickerPopover: React.FC<FloatingPickerPopoverProps> = ({
     const handlePointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
+      if (target instanceof Element && target.closest('[data-studio-context-menu="true"]')) return;
       if (popoverRef.current?.contains(target)) return;
       if (anchorRef.current?.contains(target)) return;
       onClose();

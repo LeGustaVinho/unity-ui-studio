@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, Plus } from 'lucide-react';
+import { FileJson, FolderOpen, Plus, Settings } from 'lucide-react';
 import {
   LeftTab,
   SettingsTab,
@@ -32,6 +32,11 @@ import { SettingsModal } from './components/modals/SettingsModal';
 import { ProjectLoadingOverlay } from './components/modals/ProjectLoadingOverlay';
 import { FolderProjectsPickerModal } from './components/modals/FolderProjectsPickerModal';
 import { KeyboardShortcutsModal } from './components/modals/KeyboardShortcutsModal';
+import { ContextMenuHost } from './components/common/ContextMenuHost';
+import {
+  openContextMenuFromEvent,
+  useContextMenuStore,
+} from './store/useContextMenuStore';
 import { openPromptDialog, useDialogStore } from './store/useDialogStore';
 import { confirmAndDeleteScreens } from './utils/screenDeletion';
 import { useUpdateStore } from './store/useUpdateStore';
@@ -51,6 +56,10 @@ export const App: React.FC = () => {
   const rightPanelWidth = useStudioStore((s) => s.rightPanelWidth);
   const setLeftPanelWidth = useStudioStore((s) => s.setLeftPanelWidth);
   const setRightPanelWidth = useStudioStore((s) => s.setRightPanelWidth);
+  const setShowLeftSidebar = useStudioStore((s) => s.setShowLeftSidebar);
+  const setShowRightInspector = useStudioStore((s) => s.setShowRightInspector);
+  const setWorkspaceModalOpen = useStudioStore((s) => s.setWorkspaceModalOpen);
+  const openSettingsModal = useStudioStore((s) => s.openSettingsModal);
   const toastMessage = useStudioStore((s) => s.toastMessage);
   const bootstrap = useStudioStore((s) => s.bootstrap);
 
@@ -335,6 +344,10 @@ export const App: React.FC = () => {
   }, [bootstrap]);
 
   useEffect(() => {
+    useContextMenuStore.getState().closeMenu();
+  }, [mode]);
+
+  useEffect(() => {
     return useUpdateStore.getState().initDesktopListener();
   }, []);
 
@@ -611,6 +624,39 @@ export const App: React.FC = () => {
         }
       }
 
+      const anyModalOpen =
+        state.settingsModal.open ||
+        state.exportModalOpen ||
+        state.unitySyncModalOpen ||
+        Boolean(state.nineSliceSpriteId) ||
+        state.agentPluginModalOpen ||
+        state.importUnityPrefabModal.open ||
+        state.workspaceModalOpen ||
+        state.shortcutsModalOpen;
+
+      if (!anyModalOpen && mod && !e.shiftKey && (keyLower === 'c' || e.code === 'KeyC')) {
+        const hasTextSelection = Boolean(window.getSelection?.()?.toString());
+        if (!hasTextSelection && state.selectedNodeIds.length > 0) {
+          e.preventDefault();
+          state.copySelectedNodes();
+          return;
+        }
+      }
+      if (!anyModalOpen && mod && !e.shiftKey && (keyLower === 'x' || e.code === 'KeyX')) {
+        if (state.selectedNodeIds.length > 0) {
+          e.preventDefault();
+          state.cutSelectedNodes();
+          return;
+        }
+      }
+      if (!anyModalOpen && mod && !e.shiftKey && (keyLower === 'v' || e.code === 'KeyV')) {
+        if (state.nodeClipboard) {
+          e.preventDefault();
+          state.pasteNodes();
+          return;
+        }
+      }
+
       if (mod && (keyLower === 'd' || e.code === 'KeyD')) {
         e.preventDefault();
         state.duplicateSelectedNode();
@@ -648,6 +694,46 @@ export const App: React.FC = () => {
         {showEmptyWorkspaceState ? (
           <div
             data-testid="empty-workspace-state"
+            onContextMenu={(e) => {
+              openContextMenuFromEvent(e, [
+                {
+                  type: 'item',
+                  id: 'empty-new-project',
+                  label: tr('emptyWorkspace.createProject'),
+                  icon: <Plus className="w-3.5 h-3.5" />,
+                  onSelect: () => void runNewProjectFlow(),
+                },
+                {
+                  type: 'item',
+                  id: 'empty-open-folder',
+                  label: tr('emptyWorkspace.openFolder'),
+                  icon: <FolderOpen className="w-3.5 h-3.5" />,
+                  onSelect: () => void runOpenProjectFolderFlow(),
+                },
+                {
+                  type: 'item',
+                  id: 'empty-open-file',
+                  label: tr('topBar.openProjectFile'),
+                  icon: <FileJson className="w-3.5 h-3.5" />,
+                  onSelect: () => void runOpenProjectFileFlow(),
+                },
+                { type: 'separator', id: 'sep-empty-1' },
+                {
+                  type: 'item',
+                  id: 'empty-change-root',
+                  label: tr('topBar.changeRootFolder'),
+                  icon: <FolderOpen className="w-3.5 h-3.5" />,
+                  onSelect: () => setWorkspaceModalOpen(true),
+                },
+                {
+                  type: 'item',
+                  id: 'empty-settings',
+                  label: tr('settings.title'),
+                  icon: <Settings className="w-3.5 h-3.5" />,
+                  onSelect: () => openSettingsModal('general'),
+                },
+              ]);
+            }}
             className="flex-1 flex items-center justify-center p-6 bg-[#14151a]"
           >
             <div className="max-w-md w-full rounded-xl bg-[#1c1d23] border border-zinc-800 shadow-2xl p-6 text-center space-y-4">
@@ -697,6 +783,8 @@ export const App: React.FC = () => {
                       minWidth={220}
                       maxWidth={580}
                       onResize={setLeftPanelWidth}
+                      onResetWidth={() => setLeftPanelWidth(292)}
+                      onHidePanel={() => setShowLeftSidebar(false)}
                     />
                   </>
                 )}
@@ -709,6 +797,8 @@ export const App: React.FC = () => {
                       minWidth={250}
                       maxWidth={520}
                       onResize={setRightPanelWidth}
+                      onResetWidth={() => setRightPanelWidth(312)}
+                      onHidePanel={() => setShowRightInspector(false)}
                     />
                     <RightInspector />
                   </>
@@ -737,6 +827,9 @@ export const App: React.FC = () => {
       <UpdateModal />
       <WhatsNewModal manualTriggerCount={whatsNewTrigger} />
       <ProjectLoadingOverlay />
+
+      {/* Global Context Menu Portal */}
+      <ContextMenuHost />
 
       {/* Toast Notification */}
       {toastMessage && (

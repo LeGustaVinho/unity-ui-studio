@@ -7,8 +7,19 @@ import {
   UNITY_ANCHOR_PRESETS,
 } from '@unity-ui-studio/layout-engine';
 import { useStudioStore } from '../../store/useStudioStore';
-import { Lock } from 'lucide-react';
+import {
+  Anchor,
+  ClipboardPaste,
+  Copy,
+  FlipHorizontal2,
+  FlipVertical2,
+  Lock,
+  Maximize2,
+  RotateCcw,
+} from 'lucide-react';
 import { type TranslationKey, useI18n } from '../../i18n';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
+import { copyTextToClipboard } from '../../utils/clipboard';
 
 interface RectTransformInspectorProps {
   nodeId: string;
@@ -85,7 +96,110 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
 
   return (
     <div className="border-b border-zinc-800 p-3 space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
+      <div
+        onContextMenu={(e) => {
+          const st = useStudioStore.getState();
+          const stretchPreset = UNITY_ANCHOR_PRESETS.find(
+            (p) => p.id === 'stretch-stretch'
+          );
+          const centerPreset = UNITY_ANCHOR_PRESETS.find(
+            (p) => p.id === 'middle-center'
+          );
+          openContextMenuFromEvent(
+            e,
+            [
+              { type: 'label', text: 'RectTransform' },
+              {
+                type: 'item',
+                id: 'rt-hdr-reset',
+                label: t('contextMenu.resetRectTransform'),
+                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                disabled: lockedFullScreen,
+                onSelect: () => st.resetNodeRectTransform(nodeId),
+              },
+              ...(stretchPreset
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'rt-hdr-stretch',
+                      label: t('contextMenu.stretchToFill'),
+                      icon: <Maximize2 className="w-3.5 h-3.5" />,
+                      disabled: lockAnchors,
+                      onSelect: () =>
+                        applyNodeAnchorPreset(nodeId, stretchPreset, {
+                          alsoSetPivot: true,
+                          alsoSetPosition: true,
+                        }),
+                    },
+                  ]
+                : []),
+              ...(centerPreset
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'rt-hdr-center',
+                      label: t('contextMenu.centerInParent'),
+                      icon: <Anchor className="w-3.5 h-3.5" />,
+                      disabled: lockAnchors,
+                      onSelect: () =>
+                        applyNodeAnchorPreset(nodeId, centerPreset, {
+                          alsoSetPivot: true,
+                          alsoSetPosition: true,
+                        }),
+                    },
+                  ]
+                : []),
+              {
+                type: 'item',
+                id: 'rt-hdr-corners',
+                label: t('contextMenu.anchorsToCorners'),
+                icon: <Anchor className="w-3.5 h-3.5" />,
+                disabled: lockAnchors,
+                onSelect: () => st.anchorsToCorners(nodeId),
+              },
+              { type: 'separator' },
+              {
+                type: 'item',
+                id: 'rt-hdr-copy',
+                label: t('contextMenu.copyRectTransform'),
+                icon: <Copy className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  if (st.copyRectTransform(nodeId)) {
+                    st.showToast(t('contextMenu.toastRectCopied'));
+                  }
+                },
+              },
+              {
+                type: 'item',
+                id: 'rt-hdr-paste',
+                label: t('contextMenu.pasteRectTransform'),
+                icon: <ClipboardPaste className="w-3.5 h-3.5" />,
+                disabled: lockedFullScreen || !st.rectTransformClipboard,
+                onSelect: () => {
+                  if (st.pasteRectTransform(nodeId)) {
+                    st.showToast(t('contextMenu.toastRectPasted'));
+                  }
+                },
+              },
+              {
+                type: 'item',
+                id: 'rt-hdr-copy-json',
+                label: t('contextMenu.copyGeometryJson'),
+                icon: <Copy className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void copyTextToClipboard(JSON.stringify(rt, null, 2)).then(
+                    (ok) => {
+                      if (ok) st.showToast(t('contextMenu.toastCopied'));
+                    }
+                  );
+                },
+              },
+            ],
+            { testId: 'ctx-recttransform-header' }
+          );
+        }}
+        className="flex items-center justify-between gap-2"
+      >
         <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
           RectTransform
         </span>
@@ -137,6 +251,114 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
           <button
             disabled={lockAnchors}
             onClick={() => setPresetOpen((v) => !v)}
+            onContextMenu={(e) => {
+              const st = useStudioStore.getState();
+              const quickIds = [
+                'stretch-stretch',
+                'middle-center',
+                'top-stretch',
+                'bottom-stretch',
+                'left-stretch',
+                'right-stretch',
+                'top-left',
+                'top-right',
+                'bottom-left',
+                'bottom-right',
+              ];
+              const quickPresets = quickIds
+                .map((pid) => UNITY_ANCHOR_PRESETS.find((p) => p.id === pid))
+                .filter((p): p is NonNullable<typeof p> => Boolean(p));
+              openContextMenuFromEvent(
+                e,
+                [
+                  {
+                    type: 'submenu',
+                    id: 'anchor-quick-presets',
+                    label: t('contextMenu.quickAnchors'),
+                    icon: <Anchor className="w-3.5 h-3.5" />,
+                    disabled: lockAnchors,
+                    items: quickPresets.map((p) => ({
+                      type: 'item',
+                      id: `anchor-preset-${p.id}`,
+                      label: t(`anchorPresets.${p.id}.label` as TranslationKey),
+                      checked: matchingPreset?.id === p.id,
+                      onSelect: () =>
+                        applyNodeAnchorPreset(nodeId, p, {
+                          alsoSetPivot: true,
+                          alsoSetPosition: true,
+                        }),
+                    })),
+                  },
+                  {
+                    type: 'item',
+                    id: 'anchor-to-corners',
+                    label: t('contextMenu.anchorsToCorners'),
+                    icon: <Maximize2 className="w-3.5 h-3.5" />,
+                    disabled: lockAnchors,
+                    onSelect: () => st.anchorsToCorners(nodeId),
+                  },
+                  { type: 'separator' },
+                  {
+                    type: 'item',
+                    id: 'anchor-reset-pivot',
+                    label: t('contextMenu.resetPivot'),
+                    icon: <RotateCcw className="w-3.5 h-3.5" />,
+                    disabled: lockedFullScreen,
+                    onSelect: () => repivotNode(nodeId, { x: 0.5, y: 0.5 }),
+                  },
+                  {
+                    type: 'item',
+                    id: 'anchor-reset-rot',
+                    label: t('contextMenu.resetRotation'),
+                    icon: <RotateCcw className="w-3.5 h-3.5" />,
+                    disabled: lockedFullScreen,
+                    onSelect: () =>
+                      updateNodeRectTransform(nodeId, (cur) => ({
+                        ...cur,
+                        rotationZ: 0,
+                      })),
+                  },
+                  {
+                    type: 'item',
+                    id: 'anchor-reset-scale',
+                    label: t('contextMenu.resetScale'),
+                    icon: <RotateCcw className="w-3.5 h-3.5" />,
+                    disabled: lockedFullScreen,
+                    onSelect: () =>
+                      updateNodeRectTransform(nodeId, (cur) => ({
+                        ...cur,
+                        scale: { x: 1, y: 1 },
+                      })),
+                  },
+                  { type: 'separator' },
+                  {
+                    type: 'item',
+                    id: 'anchor-flip-x',
+                    label: t('contextMenu.flipX'),
+                    icon: <FlipHorizontal2 className="w-3.5 h-3.5" />,
+                    disabled: lockedFullScreen,
+                    onSelect: () =>
+                      updateNodeRectTransform(nodeId, (cur) => ({
+                        ...cur,
+                        scale: { ...cur.scale, x: -cur.scale.x || -1 },
+                      })),
+                  },
+                  {
+                    type: 'item',
+                    id: 'anchor-flip-y',
+                    label: t('contextMenu.flipY'),
+                    icon: <FlipVertical2 className="w-3.5 h-3.5" />,
+                    disabled: lockedFullScreen,
+                    onSelect: () =>
+                      updateNodeRectTransform(nodeId, (cur) => ({
+                        ...cur,
+                        scale: { ...cur.scale, y: -cur.scale.y || -1 },
+                      })),
+                  },
+                ],
+                { testId: 'ctx-anchor-preset-btn' }
+              );
+            }}
             title={t('rectTransform.anchorPresetsTooltip')}
             className="w-14 h-14 rounded-lg bg-zinc-900 border border-zinc-700 hover:border-blue-500 flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-40"
           >

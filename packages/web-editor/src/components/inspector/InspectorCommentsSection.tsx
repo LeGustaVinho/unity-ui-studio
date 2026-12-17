@@ -12,6 +12,8 @@ import {
   Send,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
+import { buildCommentContextMenuEntries } from '../../utils/commentContextMenuBuilder';
 import {
   COMMENT_CATEGORIES,
   COMMENT_CATEGORY_STYLES,
@@ -222,6 +224,17 @@ export const InspectorCommentsSection: React.FC<
                   <div
                     key={c.id}
                     onClick={() => focusComment(screen.id, c.id)}
+                    onContextMenu={(e) => {
+                      openContextMenuFromEvent(
+                        e,
+                        buildCommentContextMenuEntries({
+                          screenId: screen.id,
+                          comment: c,
+                          onFocusOnCanvas: () => focusComment(screen.id, c.id),
+                        }),
+                        { testId: `ctx-inspector-comment-${c.id}` }
+                      );
+                    }}
                     onMouseEnter={() => setHoveredCommentId(c.id)}
                     onMouseLeave={() => setHoveredCommentId(null)}
                     className={`group rounded-lg border px-2 py-1.5 space-y-1 cursor-pointer transition ${

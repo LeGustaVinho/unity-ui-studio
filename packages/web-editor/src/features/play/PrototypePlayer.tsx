@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   computeCanvasMetrics,
   expandNodeTreeWithPrefabs,
@@ -17,12 +17,25 @@ import { rgbaToCss } from '../../utils/color';
 import { measureBrowserText } from '../../utils/textMeasure';
 import {
   ArrowLeft,
+  Copy,
+  CornerDownLeft,
+  FolderKanban,
   Layers,
+  Pencil,
   RotateCcw,
+  RotateCw,
   Smartphone,
+  Sparkles,
   SquareStack,
+  Trash2,
+  XCircle,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { copyTextToClipboard } from '../../utils/clipboard';
+import {
+  ContextMenuEntry,
+  openContextMenuFromEvent,
+} from '../../store/useContextMenuStore';
 
 export const PrototypePlayer: React.FC = () => {
   const { t } = useI18n();
@@ -31,6 +44,13 @@ export const PrototypePlayer: React.FC = () => {
   const playPanelWidth = useStudioStore((s) => s.playPanelWidth);
   const setPlayPanelWidth = useStudioStore((s) => s.setPlayPanelWidth);
   const setMode = useStudioStore((s) => s.setMode);
+  const selectScreen = useStudioStore((s) => s.selectScreen);
+  const flipActiveDeviceOrientation = useStudioStore(
+    (s) => s.flipActiveDeviceOrientation
+  );
+  const playStartTarget = useStudioStore((s) => s.playStartTarget);
+  const clearPlayStartTarget = useStudioStore((s) => s.clearPlayStartTarget);
+  const showToast = useStudioStore((s) => s.showToast);
 
   const [featureId, setFeatureId] = useState<string>(
     activeFeatureId ?? project.featureOrder[0] ?? ''
@@ -71,6 +91,52 @@ export const PrototypePlayer: React.FC = () => {
   const [eventLog, setEventLog] = useState<string[]>(() => [
     t('play.log.started'),
   ]);
+
+  useEffect(() => {
+    if (!playStartTarget) return;
+    const targetScreen = project.screens[playStartTarget.screenId];
+    if (targetScreen) {
+      setFeatureId(targetScreen.featureId);
+      const validAltId =
+        playStartTarget.alternativeId &&
+        targetScreen.alternatives?.[playStartTarget.alternativeId]
+          ? playStartTarget.alternativeId
+          : null;
+      setScreenHistory([]);
+      setToggles({});
+      setSliders({});
+      setInputs({});
+      setDropdowns({});
+      setOpenDropdownId(null);
+      setScrollOffsets({});
+      if (targetScreen.kind === 'popup') {
+        const ownerFeat = project.features[targetScreen.featureId];
+        const previewBackdropId =
+          targetScreen.popupOptions?.previewBackdropScreenId;
+        const backdropId =
+          previewBackdropId && project.screens[previewBackdropId]
+            ? previewBackdropId
+            : ownerFeat?.entryScreenId ??
+              ownerFeat?.screenIds.find(
+                (id) => project.screens[id]?.kind === 'screen'
+              ) ??
+              Object.values(project.screens).find((s) => s.kind === 'screen')
+                ?.id ??
+              null;
+        setCurrentScreenId(backdropId);
+        setPopupStack([targetScreen.id]);
+        setActiveAltByScreen({ [targetScreen.id]: validAltId });
+      } else {
+        setCurrentScreenId(targetScreen.id);
+        setPopupStack([]);
+        setActiveAltByScreen({ [targetScreen.id]: validAltId });
+      }
+      setEventLog([
+        t('play.log.reset', { target: targetScreen.name }),
+      ]);
+    }
+    clearPlayStartTarget();
+  }, [playStartTarget, project.screens, project.features, clearPlayStartTarget, t]);
 
   const activePreset =
     project.devicePresets.find((p) => p.id === project.activeDevicePresetId) ??
@@ -430,10 +496,261 @@ export const PrototypePlayer: React.FC = () => {
     ? project.screens[currentScreenId]
     : null;
 
+  const buildVariantSubmenuItems = (screenId: string): ContextMenuEntry[] => {
+    const sc = project.screens[screenId];
+    if (!sc) return [];
+    const order = sc.alternativeOrder ?? Object.keys(sc.alternatives ?? {});
+    const alts = order
+      .map((id) => sc.alternatives?.[id])
+      .filter((a): a is NonNullable<typeof a> => Boolean(a));
+    if (alts.length === 0) return [];
+    const curAlt = activeAltByScreen[screenId] ?? null;
+    const setAlt = (val: string | null) => {
+      setActiveAltByScreen((prev) => ({ ...prev, [screenId]: val }));
+      const altName = val
+        ? (sc.alternatives?.[val]?.name ?? t('common.default'))
+        : t('common.default');
+      pushLog(
+        t('play.log.switchedVariant', {
+          screen: sc.name,
+          variant: altName,
+        })
+      );
+    };
+    return [
+      {
+        type: 'item',
+        id: `var-default-${screenId}`,
+        label: t('common.default'),
+        checked: curAlt === null,
+        onSelect: () => setAlt(null),
+      },
+      ...alts.map<ContextMenuEntry>((a) => ({
+        type: 'item',
+        id: `var-${a.id}`,
+        label: a.name,
+        checked: curAlt === a.id,
+        onSelect: () => setAlt(a.id),
+      })),
+    ];
+  };
+
+  const handleGoBackAction = () => {
+    if (popupStack.length > 0) {
+      setPopupStack((s) => s.slice(0, -1));
+      pushLog(t('play.log.backClosedPopup'));
+    } else if (screenHistory.length > 0) {
+      const prevEntry = screenHistory[screenHistory.length - 1];
+      setScreenHistory((h) => h.slice(0, -1));
+      setCurrentScreenId(prevEntry.screenId);
+      setActiveAltByScreen((prev) => ({
+        ...prev,
+        [prevEntry.screenId]: prevEntry.alternativeId,
+      }));
+      const prevScreen = project.screens[prevEntry.screenId];
+      const prevAlt =
+        prevScreen && prevEntry.alternativeId
+          ? prevScreen.alternatives?.[prevEntry.alternativeId]
+          : null;
+      pushLog(
+        prevAlt
+          ? t('play.log.backToScreenVariant', {
+              name: prevScreen?.name ?? prevEntry.screenId,
+              variant: prevAlt.name,
+            })
+          : t('play.log.backToScreen', {
+              name: prevScreen?.name ?? prevEntry.screenId,
+            })
+      );
+    }
+  };
+
+  const handleStageContextMenu = (e: React.MouseEvent) => {
+    const topScreenId =
+      popupStack.length > 0
+        ? popupStack[popupStack.length - 1]
+        : currentScreenId;
+    const variantItems = topScreenId
+      ? buildVariantSubmenuItems(topScreenId)
+      : [];
+    const featureItems: ContextMenuEntry[] = project.featureOrder
+      .map((fid) => project.features[fid])
+      .filter((f): f is NonNullable<typeof f> => Boolean(f))
+      .map((f) => ({
+        type: 'item',
+        id: `feat-${f.id}`,
+        label: f.name,
+        checked: f.id === featureId,
+        onSelect: () => {
+          setFeatureId(f.id);
+          handleReset(f.id);
+        },
+      }));
+
+    const items: ContextMenuEntry[] = [
+      {
+        type: 'item',
+        id: 'restart',
+        label: t('contextMenu.restartPrototype'),
+        icon: <RotateCcw className="w-3.5 h-3.5" />,
+        onSelect: () => handleReset(),
+      },
+      {
+        type: 'item',
+        id: 'go-back',
+        label: t('contextMenu.goBack'),
+        icon: <CornerDownLeft className="w-3.5 h-3.5" />,
+        disabled: popupStack.length === 0 && screenHistory.length === 0,
+        onSelect: handleGoBackAction,
+      },
+      {
+        type: 'item',
+        id: 'close-top-popup',
+        label: t('contextMenu.closeTopPopup'),
+        icon: <XCircle className="w-3.5 h-3.5" />,
+        hidden: popupStack.length === 0,
+        onSelect: () => {
+          const closedId = popupStack[popupStack.length - 1];
+          setPopupStack((s) => s.slice(0, -1));
+          if (closedId) {
+            pushLog(
+              t('play.log.closePopup', {
+                name: project.screens[closedId]?.name ?? closedId,
+              })
+            );
+          }
+        },
+      },
+      { type: 'separator', id: 'sep-play-1' },
+      {
+        type: 'item',
+        id: 'edit-current-design',
+        label: t('contextMenu.editCurrentScreen'),
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        disabled: !topScreenId,
+        onSelect: () => {
+          if (!topScreenId) return;
+          selectScreen(topScreenId, activeAltByScreen[topScreenId] ?? null);
+          setMode('design');
+        },
+      },
+      ...(variantItems.length > 0
+        ? [
+            {
+              type: 'submenu' as const,
+              id: 'switch-variant',
+              label: t('contextMenu.switchVariant'),
+              icon: <Sparkles className="w-3.5 h-3.5" />,
+              items: variantItems,
+            },
+          ]
+        : []),
+      { type: 'separator', id: 'sep-play-2' },
+      {
+        type: 'item',
+        id: 'rotate-device',
+        label: t('topBar.rotateOrientationTooltip'),
+        icon: <RotateCw className="w-3.5 h-3.5" />,
+        onSelect: flipActiveDeviceOrientation,
+      },
+      ...(featureItems.length > 1
+        ? [
+            {
+              type: 'submenu' as const,
+              id: 'switch-feature',
+              label: t('contextMenu.switchFeature'),
+              icon: <FolderKanban className="w-3.5 h-3.5" />,
+              items: featureItems,
+            },
+          ]
+        : []),
+    ];
+    openContextMenuFromEvent(e, items);
+  };
+
+  const handleStackCardContextMenu = (
+    e: React.MouseEvent,
+    screenId: string,
+    isPopup: boolean
+  ) => {
+    const variantItems = buildVariantSubmenuItems(screenId);
+    const items: ContextMenuEntry[] = [
+      {
+        type: 'item',
+        id: 'edit-stack-design',
+        label: t('contextMenu.openInDesign'),
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          selectScreen(screenId, activeAltByScreen[screenId] ?? null);
+          setMode('design');
+        },
+      },
+      ...(variantItems.length > 0
+        ? [
+            {
+              type: 'submenu' as const,
+              id: 'stack-variant',
+              label: t('contextMenu.switchVariant'),
+              icon: <Sparkles className="w-3.5 h-3.5" />,
+              items: variantItems,
+            },
+          ]
+        : []),
+      ...(isPopup
+        ? [
+            { type: 'separator' as const, id: 'sep-stack-pop' },
+            {
+              type: 'item' as const,
+              id: 'close-popup-card',
+              label: t('contextMenu.closePopup'),
+              icon: <XCircle className="w-3.5 h-3.5" />,
+              onSelect: () => {
+                setPopupStack((s) => s.filter((id) => id !== screenId));
+                pushLog(
+                  t('play.log.closePopup', {
+                    name: project.screens[screenId]?.name ?? screenId,
+                  })
+                );
+              },
+            },
+          ]
+        : []),
+    ];
+    openContextMenuFromEvent(e, items);
+  };
+
+  const handleLogContextMenu = (e: React.MouseEvent) => {
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'copy-log',
+        label: t('contextMenu.copyLog'),
+        icon: <Copy className="w-3.5 h-3.5" />,
+        disabled: eventLog.length === 0,
+        onSelect: () => {
+          void copyTextToClipboard(eventLog.join('\n'));
+          showToast(t('contextMenu.toastCopied'));
+        },
+      },
+      {
+        type: 'item',
+        id: 'clear-log',
+        label: t('contextMenu.clearLog'),
+        icon: <Trash2 className="w-3.5 h-3.5" />,
+        danger: true,
+        disabled: eventLog.length === 0,
+        onSelect: () => setEventLog([]),
+      },
+    ]);
+  };
+
   return (
     <div className="flex-1 flex overflow-hidden bg-[#101116]">
       {/* Main Interactive Device Stage */}
-      <div className="flex-1 min-w-0 flex flex-col items-center justify-center p-6 gap-4 overflow-hidden">
+      <div
+        onContextMenu={handleStageContextMenu}
+        className="flex-1 min-w-0 flex flex-col items-center justify-center p-6 gap-4 overflow-hidden"
+      >
         {/* Top Play Controls */}
         <div className="flex items-center gap-2 bg-zinc-900/90 border border-zinc-800 rounded-xl px-3 py-2 text-xs">
           <span className="text-emerald-400 font-semibold">
@@ -545,6 +862,7 @@ export const PrototypePlayer: React.FC = () => {
         minWidth={240}
         maxWidth={480}
         onResize={setPlayPanelWidth}
+        onResetWidth={() => setPlayPanelWidth(312)}
       />
 
       {/* Right Runtime State Inspector */}
@@ -557,7 +875,12 @@ export const PrototypePlayer: React.FC = () => {
             <Layers className="w-3.5 h-3.5" /> {t('play.activeStack')}
           </div>
           {currentScreen && (
-            <div className="p-2.5 rounded-lg bg-zinc-900 border border-blue-500/40">
+            <div
+              onContextMenu={(e) =>
+                handleStackCardContextMenu(e, currentScreen.id, false)
+              }
+              className="p-2.5 rounded-lg bg-zinc-900 border border-blue-500/40"
+            >
               <div className="flex items-center gap-2">
                 <Smartphone className="w-4 h-4 text-blue-400 shrink-0" />
                 <div className="min-w-0">
@@ -576,6 +899,7 @@ export const PrototypePlayer: React.FC = () => {
           {popupStack.map((pid, idx) => (
             <div
               key={pid}
+              onContextMenu={(e) => handleStackCardContextMenu(e, pid, true)}
               className="p-2.5 rounded-lg bg-zinc-900 border border-amber-500/40"
             >
               <div className="flex items-center justify-between gap-2">
@@ -636,7 +960,10 @@ export const PrototypePlayer: React.FC = () => {
           <div className="text-[11px] font-semibold uppercase text-zinc-400">
             {t('play.interactionLog')}
           </div>
-          <div className="flex-1 overflow-y-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2 space-y-1 font-mono text-[10px] text-zinc-300">
+          <div
+            onContextMenu={handleLogContextMenu}
+            className="flex-1 overflow-y-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2 space-y-1 font-mono text-[10px] text-zinc-300"
+          >
             {eventLog.map((entry, idx) => (
               <div key={idx} className="border-b border-zinc-900 pb-1">
                 {entry}

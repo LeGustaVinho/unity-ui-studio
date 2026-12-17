@@ -8,6 +8,7 @@ import {
   ChevronDownSquare,
   Clock,
   Columns3,
+  Copy,
   Crop,
   Download,
   ExternalLink,
@@ -19,13 +20,17 @@ import {
   Hand,
   Image as ImageIcon,
   ImagePlus,
+  Keyboard,
   Layers,
   LayoutGrid,
+  LayoutPanelLeft,
   ListChecks,
   MessageSquare,
   MessageSquarePlus,
   Monitor,
   MousePointer2,
+  PanelLeft,
+  PanelRight,
   Pencil,
   Play,
   Plus,
@@ -33,6 +38,7 @@ import {
   RefreshCw,
   RotateCw,
   Rows3,
+  Save,
   ScrollText,
   Settings,
   Sliders,
@@ -62,6 +68,11 @@ import {
   runRenameProjectFlow,
 } from '../../utils/projectOpenFlow';
 import { type TranslationKey, useI18n } from '../../i18n';
+import { copyTextToClipboard } from '../../utils/clipboard';
+import {
+  ContextMenuEntry,
+  openContextMenuFromEvent,
+} from '../../store/useContextMenuStore';
 
 const CREATION_TOOLS: {
   id: CanvasTool;
@@ -169,8 +180,26 @@ export const TopBar: React.FC = () => {
   const setUnitySyncModalOpen = useStudioStore((s) => s.setUnitySyncModalOpen);
   const setAgentPluginModalOpen = useStudioStore((s) => s.setAgentPluginModalOpen);
   const setExportModalOpen = useStudioStore((s) => s.setExportModalOpen);
+  const openExportModalForFeatures = useStudioStore(
+    (s) => s.openExportModalForFeatures
+  );
+  const openImportUnityPrefabModal = useStudioStore(
+    (s) => s.openImportUnityPrefabModal
+  );
   const setWorkspaceModalOpen = useStudioStore((s) => s.setWorkspaceModalOpen);
   const openSettingsModal = useStudioStore((s) => s.openSettingsModal);
+  const setShortcutsModalOpen = useStudioStore((s) => s.setShortcutsModalOpen);
+  const showLeftSidebar = useStudioStore((s) => s.showLeftSidebar);
+  const showRightInspector = useStudioStore((s) => s.showRightInspector);
+  const setShowLeftSidebar = useStudioStore((s) => s.setShowLeftSidebar);
+  const setShowRightInspector = useStudioStore((s) => s.setShowRightInspector);
+  const resetPanelLayout = useStudioStore((s) => s.resetPanelLayout);
+  const activeFeatureId = useStudioStore((s) => s.activeFeatureId);
+  const defaultUnityProjectPath = useStudioStore(
+    (s) => s.defaultUnityProjectPath
+  );
+  const saveNow = useStudioStore((s) => s.saveNow);
+  const showToast = useStudioStore((s) => s.showToast);
   const openProjectById = useStudioStore((s) => s.openProjectById);
   const openProjectFromPath = useStudioStore((s) => s.openProjectFromPath);
   const clearRecentProjects = useStudioStore((s) => s.clearRecentProjects);
@@ -187,6 +216,12 @@ export const TopBar: React.FC = () => {
     if (!projectsMenuOpen && !deviceMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
+      if (
+        target instanceof Element &&
+        target.closest('[data-studio-context-menu="true"]')
+      ) {
+        return;
+      }
       if (
         projectsMenuOpen &&
         projectsMenuRef.current &&
@@ -235,8 +270,379 @@ export const TopBar: React.FC = () => {
     }))
     .filter((g) => g.items.length > 0);
 
+  const handleHeaderBackgroundContextMenu = (e: React.MouseEvent) => {
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'toggle-left-sidebar',
+        label: showLeftSidebar
+          ? t('contextMenu.hideSidebar')
+          : t('contextMenu.showLeftSidebar'),
+        icon: <PanelLeft className="w-3.5 h-3.5" />,
+        checked: showLeftSidebar,
+        onSelect: () => setShowLeftSidebar(!showLeftSidebar),
+      },
+      {
+        type: 'item',
+        id: 'toggle-right-inspector',
+        label: showRightInspector
+          ? t('contextMenu.hideInspector')
+          : t('contextMenu.showRightInspector'),
+        icon: <PanelRight className="w-3.5 h-3.5" />,
+        checked: showRightInspector,
+        onSelect: () => setShowRightInspector(!showRightInspector),
+      },
+      {
+        type: 'item',
+        id: 'reset-panel-layout',
+        label: t('contextMenu.resetAllPanels'),
+        icon: <LayoutPanelLeft className="w-3.5 h-3.5" />,
+        onSelect: resetPanelLayout,
+      },
+      { type: 'separator', id: 'sep-topbar-1' },
+      {
+        type: 'item',
+        id: 'toggle-advanced',
+        label: t('topBar.advanced'),
+        icon: <Wrench className="w-3.5 h-3.5" />,
+        checked: advancedMode,
+        onSelect: () => {
+          const next = !advancedMode;
+          setAdvancedMode(next);
+          if (!next) setScalerMenuOpen(false);
+        },
+      },
+      { type: 'separator', id: 'sep-topbar-2' },
+      {
+        type: 'item',
+        id: 'open-settings',
+        label: t('settings.title'),
+        icon: <Settings className="w-3.5 h-3.5" />,
+        onSelect: () => openSettingsModal('general'),
+      },
+      {
+        type: 'item',
+        id: 'open-shortcuts',
+        label: t('shortcuts.title'),
+        icon: <Keyboard className="w-3.5 h-3.5" />,
+        onSelect: () => setShortcutsModalOpen(true),
+      },
+    ]);
+  };
+
+  const handleCurrentProjectContextMenu = (e: React.MouseEvent) => {
+    const canReveal = Boolean(
+      activeProjectDir && window.uistudioDesktop?.revealPath
+    );
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'save-now',
+        label: t('contextMenu.saveNow'),
+        icon: <Save className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          void saveNow().then(() => showToast(t('toast.projectSaved')));
+        },
+      },
+      {
+        type: 'item',
+        id: 'rename-cur-project',
+        label: t('topBar.renameProject'),
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onSelect: () => void runRenameProjectFlow(),
+      },
+      { type: 'separator', id: 'sep-proj-1' },
+      {
+        type: 'item',
+        id: 'reveal-cur-project',
+        label: t('topBar.revealProjectFolder'),
+        icon: <ExternalLink className="w-3.5 h-3.5" />,
+        hidden: !canReveal,
+        onSelect: () => {
+          if (activeProjectDir) {
+            void window.uistudioDesktop?.revealPath?.(activeProjectDir);
+          }
+        },
+      },
+      {
+        type: 'item',
+        id: 'copy-cur-project-path',
+        label: t('contextMenu.copyProjectPath'),
+        icon: <Copy className="w-3.5 h-3.5" />,
+        hidden: !activeProjectDir,
+        onSelect: () => {
+          if (!activeProjectDir) return;
+          void copyTextToClipboard(activeProjectDir);
+          showToast(t('contextMenu.toastCopied'));
+        },
+      },
+      {
+        type: 'item',
+        id: 'change-workspace-root',
+        label: t('topBar.changeRootFolder'),
+        icon: <FolderOpen className="w-3.5 h-3.5" />,
+        onSelect: () => setWorkspaceModalOpen(true),
+      },
+      { type: 'separator', id: 'sep-proj-2' },
+      {
+        type: 'item',
+        id: 'export-project',
+        label: t('topBar.export'),
+        icon: <Download className="w-3.5 h-3.5" />,
+        onSelect: () => setExportModalOpen(true),
+      },
+      {
+        type: 'item',
+        id: 'new-project',
+        label: t('emptyWorkspace.createProject'),
+        icon: <Plus className="w-3.5 h-3.5" />,
+        onSelect: () => void runNewProjectFlow(),
+      },
+    ]);
+  };
+
+  const handleProjectRowContextMenu = (
+    e: React.MouseEvent,
+    p: (typeof projectList)[number]
+  ) => {
+    const canReveal = Boolean(p.projectDir && window.uistudioDesktop?.revealPath);
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'open-proj',
+        label: t('contextMenu.openProject'),
+        icon: <FolderOpen className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          setProjectsMenuOpen(false);
+          void openProjectById(p.id);
+        },
+      },
+      {
+        type: 'item',
+        id: 'rename-proj',
+        label: t('contextMenu.rename'),
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          setProjectsMenuOpen(false);
+          void runRenameProjectFlow(p.id);
+        },
+      },
+      { type: 'separator', id: 'sep-prow-1' },
+      {
+        type: 'item',
+        id: 'reveal-proj',
+        label: t('contextMenu.revealInOs'),
+        icon: <ExternalLink className="w-3.5 h-3.5" />,
+        hidden: !canReveal,
+        onSelect: () => {
+          if (p.projectDir) {
+            void window.uistudioDesktop?.revealPath?.(p.projectDir);
+          }
+        },
+      },
+      {
+        type: 'item',
+        id: 'copy-proj-path',
+        label: t('contextMenu.copyPath'),
+        icon: <Copy className="w-3.5 h-3.5" />,
+        hidden: !p.projectDir,
+        onSelect: () => {
+          if (!p.projectDir) return;
+          void copyTextToClipboard(p.projectDir);
+          showToast(t('contextMenu.toastCopied'));
+        },
+      },
+      { type: 'separator', id: 'sep-prow-2' },
+      {
+        type: 'item',
+        id: 'delete-proj',
+        label: p.isExternal ? t('common.remove') : t('common.delete'),
+        icon: p.isExternal ? (
+          <Unlink className="w-3.5 h-3.5" />
+        ) : (
+          <Trash2 className="w-3.5 h-3.5" />
+        ),
+        danger: !p.isExternal,
+        onSelect: () => {
+          void (async () => {
+            const ok = await openConfirmDialog({
+              title: t('dialog.deleteProjectTitle'),
+              message: p.isExternal
+                ? t('topBar.unlinkProjectConfirm', { name: p.name })
+                : t('topBar.deleteProjectConfirm', {
+                    name: p.name,
+                    count: p.screenCount,
+                  }),
+              confirmLabel: p.isExternal
+                ? t('common.remove')
+                : t('common.delete'),
+              tone: p.isExternal ? 'default' : 'danger',
+            });
+            if (ok) {
+              await deleteProjectById(p.id, Boolean(p.isExternal));
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
+  const handleRecentProjectContextMenu = (
+    e: React.MouseEvent,
+    entry: (typeof recentProjects)[number]
+  ) => {
+    const canReveal = Boolean(
+      entry.dirPath && window.uistudioDesktop?.revealPath
+    );
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'open-recent',
+        label: t('contextMenu.openProject'),
+        icon: <FolderOpen className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          setProjectsMenuOpen(false);
+          void openProjectFromPath(entry.dirPath);
+        },
+      },
+      {
+        type: 'item',
+        id: 'reveal-recent',
+        label: t('contextMenu.revealInOs'),
+        icon: <ExternalLink className="w-3.5 h-3.5" />,
+        hidden: !canReveal,
+        onSelect: () => {
+          void window.uistudioDesktop?.revealPath?.(entry.dirPath);
+        },
+      },
+      {
+        type: 'item',
+        id: 'copy-recent-path',
+        label: t('contextMenu.copyPath'),
+        icon: <Copy className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          void copyTextToClipboard(entry.dirPath);
+          showToast(t('contextMenu.toastCopied'));
+        },
+      },
+      { type: 'separator', id: 'sep-recent' },
+      {
+        type: 'item',
+        id: 'clear-recent',
+        label: t('topBar.clearRecent'),
+        icon: <Trash2 className="w-3.5 h-3.5" />,
+        danger: true,
+        onSelect: () => void clearRecentProjects(),
+      },
+    ]);
+  };
+
+  const handleDevicePillContextMenu = (e: React.MouseEvent) => {
+    const presetItems: ContextMenuEntry[] = project.devicePresets.map((d) => {
+      const presetKey = LOCALIZED_DEVICE_PRESET_KEYS[d.id];
+      const label = presetKey ? t(presetKey) : d.name;
+      return {
+        type: 'item',
+        id: `preset-${d.id}`,
+        label: `${label} (${d.width}×${d.height})`,
+        checked: d.id === project.activeDevicePresetId,
+        onSelect: () => setActiveDevicePreset(d.id),
+      };
+    });
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'rotate-orientation',
+        label: t('topBar.rotateOrientationTooltip'),
+        icon: <RotateCw className="w-3.5 h-3.5" />,
+        onSelect: flipActiveDeviceOrientation,
+      },
+      {
+        type: 'submenu',
+        id: 'switch-preset',
+        label: t('contextMenu.switchDevicePreset'),
+        icon: <Smartphone className="w-3.5 h-3.5" />,
+        items: presetItems,
+      },
+      { type: 'separator', id: 'sep-dev' },
+      {
+        type: 'item',
+        id: 'config-screens',
+        label: t('topBar.configureScreenSizes'),
+        icon: <Sliders className="w-3.5 h-3.5" />,
+        onSelect: () => openSettingsModal('screens'),
+      },
+    ]);
+  };
+
+  const handleSyncButtonContextMenu = (e: React.MouseEvent) => {
+    const unityPath = (
+      project.unityLink?.projectPath ??
+      defaultUnityProjectPath ??
+      ''
+    ).trim();
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'open-sync',
+        label: t('contextMenu.openUnitySync'),
+        icon: <RefreshCw className="w-3.5 h-3.5" />,
+        onSelect: () => setUnitySyncModalOpen(true),
+      },
+      {
+        type: 'item',
+        id: 'import-prefab',
+        label: t('contextMenu.importAsScreen'),
+        icon: <FolderPlus className="w-3.5 h-3.5" />,
+        onSelect: () => openImportUnityPrefabModal(),
+      },
+      ...(unityPath
+        ? [
+            { type: 'separator' as const, id: 'sep-sync' },
+            {
+              type: 'item' as const,
+              id: 'copy-unity-path',
+              label: t('contextMenu.copyUnityPath'),
+              icon: <Copy className="w-3.5 h-3.5" />,
+              onSelect: () => {
+                void copyTextToClipboard(unityPath);
+                showToast(t('contextMenu.toastCopied'));
+              },
+            },
+          ]
+        : []),
+    ]);
+  };
+
+  const handleExportButtonContextMenu = (e: React.MouseEvent) => {
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'open-export-modal',
+        label: t('topBar.export'),
+        icon: <Download className="w-3.5 h-3.5" />,
+        onSelect: () => setExportModalOpen(true),
+      },
+      {
+        type: 'item',
+        id: 'export-active-feature',
+        label: t('contextMenu.exportActiveFeature'),
+        icon: <FolderOpen className="w-3.5 h-3.5" />,
+        disabled: !activeFeatureId,
+        onSelect: () => {
+          if (activeFeatureId) {
+            openExportModalForFeatures([activeFeatureId]);
+          }
+        },
+      },
+    ]);
+  };
+
   return (
-    <header className="h-12 bg-[#1c1d23] border-b border-zinc-800 px-2 flex items-center justify-between gap-1.5 shrink-0 z-30">
+    <header
+      onContextMenu={handleHeaderBackgroundContextMenu}
+      className="h-12 bg-[#1c1d23] border-b border-zinc-800 px-2 flex items-center justify-between gap-1.5 shrink-0 z-30"
+    >
       {/* Left: Brand & Project Picker */}
       <div ref={projectsMenuRef} className="flex items-center gap-1.5 relative shrink-0">
         <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center font-bold text-xs text-white shadow shrink-0">
@@ -248,6 +654,7 @@ export const TopBar: React.FC = () => {
             setProjectsMenuOpen((v) => !v);
             setDeviceMenuOpen(false);
           }}
+          onContextMenu={handleCurrentProjectContextMenu}
           className="flex items-center gap-1 px-1.5 py-1 rounded hover:bg-zinc-800 text-xs font-medium text-zinc-100 cursor-pointer"
         >
           <span className="max-w-[130px] truncate">{project.name}</span>
@@ -255,6 +662,7 @@ export const TopBar: React.FC = () => {
         </button>
 
         <span
+          onContextMenu={handleCurrentProjectContextMenu}
           className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
             saveStatus === 'saved'
               ? 'bg-emerald-500/15 text-emerald-400'
@@ -351,6 +759,7 @@ export const TopBar: React.FC = () => {
                   {projectList.map((p) => (
                     <div
                       key={p.id}
+                      onContextMenu={(e) => handleProjectRowContextMenu(e, p)}
                       className={`group flex items-center gap-1 rounded hover:bg-zinc-700/70 ${
                         p.id === project.id ? 'bg-blue-600/20 text-blue-300' : 'text-zinc-200'
                       }`}
@@ -460,6 +869,9 @@ export const TopBar: React.FC = () => {
                     <button
                       key={`${entry.id}-${entry.dirPath}`}
                       type="button"
+                      onContextMenu={(e) =>
+                        handleRecentProjectContextMenu(e, entry)
+                      }
                       onClick={() => {
                         setProjectsMenuOpen(false);
                         void openProjectFromPath(entry.dirPath);
@@ -666,7 +1078,10 @@ export const TopBar: React.FC = () => {
       <div className="flex items-center gap-1.5 relative shrink-0">
         {/* Device & Aspect Ratio Popover Selector + Quick Rotate */}
         <div ref={deviceMenuRef} className="relative flex items-center">
-          <div className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-lg px-1.5 py-1 gap-1">
+          <div
+            onContextMenu={handleDevicePillContextMenu}
+            className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-lg px-1.5 py-1 gap-1"
+          >
             <button
               type="button"
               data-testid="device-preset-trigger"
@@ -848,6 +1263,7 @@ export const TopBar: React.FC = () => {
         {/* Unified Sync Unity Button */}
         <button
           onClick={() => setUnitySyncModalOpen(true)}
+          onContextMenu={handleSyncButtonContextMenu}
           title={
             activeUnitySyncJob?.status === 'running'
               ? t('topBar.syncTooltipRunning', {
@@ -898,6 +1314,7 @@ export const TopBar: React.FC = () => {
         {/* Export Button */}
         <button
           onClick={() => setExportModalOpen(true)}
+          onContextMenu={handleExportButtonContextMenu}
           className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white shadow cursor-pointer whitespace-nowrap"
         >
           <Download className="w-3.5 h-3.5" />

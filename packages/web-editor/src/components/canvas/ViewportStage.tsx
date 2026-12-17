@@ -41,6 +41,7 @@ import {
   ArrowLeft,
   Box,
   ChevronDown,
+  ClipboardPaste,
   Copy,
   Crosshair,
   Eye,
@@ -49,16 +50,33 @@ import {
   Layers,
   Maximize2,
   MessageSquare,
+  MessageSquarePlus,
   MousePointer2,
   Palette,
   Pencil,
+  Play,
   Plus,
+  RotateCcw,
+  RotateCw,
   SlidersHorizontal,
+  Smartphone,
+  SquareStack,
   Star,
   Trash2,
+  Unlink,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { AlternativeKind, CommentCategory, ScreenComment } from '@unity-ui-studio/schema';
 import { useI18n } from '../../i18n';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
+import { hitTestNodesAtCanvasPoint } from '../../utils/contextMenuHelpers';
+import {
+  buildNodeContextMenuEntries,
+  buildWidgetAddItems,
+} from '../../utils/nodeContextMenuBuilder';
+import { buildCommentContextMenuEntries } from '../../utils/commentContextMenuBuilder';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import {
   classifyWheelGesture,
   computeAnchoredZoom,
@@ -655,6 +673,7 @@ export const ViewportStage: React.FC = () => {
   };
 
   const handleStagePointerDown = (e: React.PointerEvent) => {
+    if (e.button === 2) return;
     useStudioStore.getState().setScreenSelectionFocused(false);
     if (e.button === 1 || activeTool === 'hand' || spacePressed) {
       startPan(e);
@@ -723,6 +742,7 @@ export const ViewportStage: React.FC = () => {
   };
 
   const handleNodePointerDown = (e: React.PointerEvent, clickedId: string) => {
+    if (e.button === 2) return;
     e.stopPropagation();
     if (e.button === 1 || activeTool === 'hand' || spacePressed) {
       startPan(e);
@@ -903,11 +923,254 @@ export const ViewportStage: React.FC = () => {
     selectNodes([clickedId]);
   };
 
+  const handleNodeContextMenuImpl = (e: React.MouseEvent, clickedId: string) => {
+    if (!expanded || !editableRootId) return;
+    const state = useStudioStore.getState();
+
+    // Preserve multi-selection if right-clicking an already-selected node
+    const targetId = state.selectedNodeIds.includes(clickedId)
+      ? clickedId
+      : resolvePointerTargetNodeId({
+          clickedId,
+          selectedNodeIds: state.selectedNodeIds,
+          nodes: expanded.nodes,
+          instanceOwnership: expanded.instanceOwnership,
+          editableRootId,
+          deepSelect: e.ctrlKey || e.metaKey,
+        });
+
+    if (!state.selectedNodeIds.includes(targetId)) {
+      selectNodes([targetId]);
+    }
+
+    const cssPt = clientToCanvasCss(e.clientX, e.clientY);
+    const yUpPt = clientToCanvasYUp(e.clientX, e.clientY);
+    const overlappingNodeIds = hitTestNodesAtCanvasPoint({
+      canvasCssX: cssPt.x,
+      canvasCssY: cssPt.y,
+      rootNodeId: editableRootId,
+      nodes: expanded.nodes,
+      layout,
+      canvasHeight: metrics.canvasHeight,
+      editorHiddenNodeIds,
+      skipRoot: false,
+    });
+
+    const nextSelected = useStudioStore.getState().selectedNodeIds;
+    const entries = buildNodeContextMenuEntries({
+      surface: 'canvas',
+      targetNodeId: targetId,
+      selectedNodeIds: nextSelected,
+      editableRootId,
+      nodes: expanded.nodes,
+      instanceOwnership: expanded.instanceOwnership,
+      sourceNodes: editableSourceNodes,
+      overlappingNodeIds,
+      canvasClickYUp: yUpPt,
+      onAddNote:
+        !editingPrefab && activeScreen
+          ? (nid, nname) => {
+              setActiveCommentId(null);
+              useStudioStore.getState().setShowComments(true);
+              setDraftPin({
+                canvasCssX: Math.min(metrics.canvasWidth, Math.max(0, cssPt.x)),
+                canvasCssY: Math.min(metrics.canvasHeight, Math.max(0, cssPt.y)),
+                nodeId: nid === editableRootId ? null : nid,
+                nodeName: nid === editableRootId ? undefined : nname,
+              });
+            }
+          : undefined,
+    });
+
+    openContextMenuFromEvent(e, entries, { testId: `ctx-canvas-node-${targetId}` });
+  };
+
+  const handleStageContextMenu = (e: React.MouseEvent) => {
+    const state = useStudioStore.getState();
+    const cssPt = clientToCanvasCss(e.clientX, e.clientY);
+    const yUpPt = clientToCanvasYUp(e.clientX, e.clientY);
+    const insideFrame =
+      Boolean(canvasFrameRef.current) &&
+      cssPt.x >= 0 &&
+      cssPt.y >= 0 &&
+      cssPt.x <= metrics.canvasWidth &&
+      cssPt.y <= metrics.canvasHeight;
+    const editorHiddenCount = editorHiddenNodeIds?.size ?? 0;
+
+    openContextMenuFromEvent(
+      e,
+      [
+        ...(state.nodeClipboard && editableRootId
+          ? [
+              {
+                type: 'item' as const,
+                id: 'stage-paste-here',
+                label: t('contextMenu.pasteHere'),
+                icon: <ClipboardPaste className="w-3.5 h-3.5" />,
+                shortcut: 'Mod+V',
+                onSelect: () => {
+                  state.pasteNodes({
+                    parentId: editableRootId,
+                    position: insideFrame ? yUpPt : { x: 0, y: 0 },
+                  });
+                },
+              },
+            ]
+          : []),
+        ...(editableRootId
+          ? [
+              {
+                type: 'submenu' as const,
+                id: 'stage-add-element',
+                label: t('contextMenu.addElementHere'),
+                icon: <Plus className="w-3.5 h-3.5" />,
+                items: buildWidgetAddItems((widget) => {
+                  addWidgetNode(
+                    widget,
+                    editableRootId,
+                    insideFrame ? yUpPt : { x: 0, y: 0 }
+                  );
+                }, state.advancedMode),
+              },
+            ]
+          : []),
+        ...(!editingPrefab && activeScreen && insideFrame
+          ? [
+              {
+                type: 'item' as const,
+                id: 'stage-add-comment',
+                label: t('contextMenu.addCommentPinHere'),
+                icon: <MessageSquarePlus className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  state.setShowComments(true);
+                  placeDraftCommentAtClientPoint(e.clientX, e.clientY);
+                },
+              },
+            ]
+          : []),
+        { type: 'separator' },
+        {
+          type: 'item',
+          id: 'stage-zoom-fit',
+          label: t('viewport.zoomToFit'),
+          icon: <Maximize2 className="w-3.5 h-3.5" />,
+          shortcut: 'Shift+1',
+          onSelect: () => fitToViewport(),
+        },
+        {
+          type: 'item',
+          id: 'stage-zoom-100',
+          label: t('shortcuts.zoom100'),
+          icon: <Crosshair className="w-3.5 h-3.5" />,
+          shortcut: 'Mod+0',
+          onSelect: () => zoomToTargetAtCenter(1),
+        },
+        {
+          type: 'item',
+          id: 'stage-zoom-in',
+          label: t('viewport.zoomIn'),
+          icon: <ZoomIn className="w-3.5 h-3.5" />,
+          shortcut: 'Mod++',
+          onSelect: () => zoomIn(),
+        },
+        {
+          type: 'item',
+          id: 'stage-zoom-out',
+          label: t('viewport.zoomOut'),
+          icon: <ZoomOut className="w-3.5 h-3.5" />,
+          shortcut: 'Mod+-',
+          onSelect: () => zoomOut(),
+        },
+        { type: 'separator' },
+        {
+          type: 'submenu',
+          id: 'stage-overlays',
+          label: t('contextMenu.viewOverlays'),
+          icon: <Eye className="w-3.5 h-3.5" />,
+          items: [
+            {
+              type: 'item',
+              id: 'ov-anchors',
+              label: t('topBar.toggleAnchorsTooltip'),
+              checked: state.showAnchors,
+              onSelect: () => state.setShowAnchors(!state.showAnchors),
+            },
+            {
+              type: 'item',
+              id: 'ov-grid',
+              label: t('topBar.toggleGridTooltip'),
+              checked: state.showGrid,
+              onSelect: () => state.setShowGrid(!state.showGrid),
+            },
+            {
+              type: 'item',
+              id: 'ov-comments',
+              label: t('topBar.toggleCommentsTooltip'),
+              checked: state.showComments,
+              onSelect: () => state.setShowComments(!state.showComments),
+            },
+            {
+              type: 'item',
+              id: 'ov-resolved',
+              label: t('contextMenu.showResolvedPins'),
+              checked: state.showResolvedComments,
+              onSelect: () =>
+                state.setShowResolvedComments(!state.showResolvedComments),
+            },
+            { type: 'separator' },
+            {
+              type: 'item',
+              id: 'ov-advanced',
+              label: t('topBar.advanced'),
+              checked: state.advancedMode,
+              onSelect: () => state.setAdvancedMode(!state.advancedMode),
+            },
+          ],
+        },
+        ...(editorHiddenCount > 0
+          ? [
+              {
+                type: 'item' as const,
+                id: 'stage-unhide-all',
+                label: t('contextMenu.unhideAllCount', {
+                  count: editorHiddenCount,
+                }),
+                icon: <Eye className="w-3.5 h-3.5" />,
+                onSelect: () => state.unhideAllEditorNodes(),
+              },
+            ]
+          : []),
+        {
+          type: 'item',
+          id: 'stage-rotate',
+          label: t('topBar.rotateOrientationTooltip'),
+          icon: <RotateCw className="w-3.5 h-3.5" />,
+          onSelect: () => state.flipActiveDeviceOrientation(),
+        },
+        ...(editingPrefab
+          ? [
+              { type: 'separator' as const },
+              {
+                type: 'item' as const,
+                id: 'stage-exit-template',
+                label: t('contextMenu.exitTemplateIsolation'),
+                icon: <ArrowLeft className="w-3.5 h-3.5" />,
+                onSelect: () => exitPrefabEditing(),
+              },
+            ]
+          : []),
+      ],
+      { testId: 'ctx-canvas-stage' }
+    );
+  };
+
   // Stable refs so React.memo(NodeRenderer) never re-renders the entire node tree on zoom/pan/selection!
   const nodePointerDownRef = useRef(handleNodePointerDown);
   nodePointerDownRef.current = handleNodePointerDown;
   const nodeDoubleClickRef = useRef(handleNodeDoubleClickImpl);
   nodeDoubleClickRef.current = handleNodeDoubleClickImpl;
+  const nodeContextMenuRef = useRef(handleNodeContextMenuImpl);
+  nodeContextMenuRef.current = handleNodeContextMenuImpl;
 
   const stableNodePointerDown = useCallback(
     (e: React.PointerEvent, clickedId: string) =>
@@ -919,12 +1182,18 @@ export const ViewportStage: React.FC = () => {
       nodeDoubleClickRef.current(e, clickedId),
     []
   );
+  const stableNodeContextMenu = useCallback(
+    (e: React.MouseEvent, clickedId: string) =>
+      nodeContextMenuRef.current(e, clickedId),
+    []
+  );
 
   const startResize = (
     e: React.PointerEvent,
     nodeId: string,
     handle: ResizeHandle
   ) => {
+    if (e.button === 2) return;
     e.stopPropagation();
     e.preventDefault();
     let lastX = e.clientX;
@@ -961,6 +1230,7 @@ export const ViewportStage: React.FC = () => {
     nodeId: string,
     rect: ComputedRect
   ) => {
+    if (e.button === 2) return;
     e.stopPropagation();
     e.preventDefault();
     const frame = canvasFrameRef.current;
@@ -1350,6 +1620,32 @@ export const ViewportStage: React.FC = () => {
             {/* Default Pill */}
             <button
               onClick={() => selectScreenAlternative(null)}
+              onContextMenu={(e) => {
+                openContextMenuFromEvent(
+                  e,
+                  [
+                    {
+                      type: 'item',
+                      id: 'var-default-new-alt',
+                      label: t('contextMenu.newAltFromDefault'),
+                      icon: <Plus className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        setNewAltName('');
+                        setNewAltSource('current');
+                        setNewAltOpen(true);
+                      },
+                    },
+                    {
+                      type: 'item',
+                      id: 'var-default-flow',
+                      label: t('contextMenu.openInFlow'),
+                      icon: <GitBranch className="w-3.5 h-3.5" />,
+                      onSelect: () => useStudioStore.getState().setMode('flow'),
+                    },
+                  ],
+                  { testId: 'ctx-variant-default' }
+                );
+              }}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer shrink-0 ${
                 !activeAlt
                   ? 'bg-blue-600/30 text-blue-100 border border-blue-500/50'
@@ -1374,6 +1670,101 @@ export const ViewportStage: React.FC = () => {
                 <button
                   key={alt.id}
                   onClick={() => selectScreenAlternative(alt.id)}
+                  onContextMenu={(e) => {
+                    openContextMenuFromEvent(
+                      e,
+                      [
+                        { type: 'label', text: alt.name },
+                        ...(!isSelected
+                          ? [
+                              {
+                                type: 'item' as const,
+                                id: 'var-select',
+                                label: t('contextMenu.selectVariant'),
+                                icon: <Eye className="w-3.5 h-3.5" />,
+                                onSelect: () => selectScreenAlternative(alt.id),
+                              },
+                            ]
+                          : []),
+                        {
+                          type: 'item',
+                          id: 'var-rename',
+                          label: t('contextMenu.rename'),
+                          icon: <Pencil className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            void (async () => {
+                              const next = await openPromptDialog({
+                                title: t('dialog.renameAlternativeTitle'),
+                                message: t('viewport.renamePrompt'),
+                                defaultValue: alt.name,
+                                confirmLabel: t('common.rename'),
+                              });
+                              if (next)
+                                renameScreenAlternative(activeScreen.id, alt.id, next);
+                            })();
+                          },
+                        },
+                        {
+                          type: 'item',
+                          id: 'var-duplicate',
+                          label: t('contextMenu.duplicate'),
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          onSelect: () =>
+                            duplicateScreenAlternative(activeScreen.id, alt.id),
+                        },
+                        {
+                          type: 'item',
+                          id: 'var-toggle-kind',
+                          label: isState
+                            ? t('contextMenu.switchKindToVisual')
+                            : t('contextMenu.switchKindToState'),
+                          icon: isState ? (
+                            <Palette className="w-3.5 h-3.5" />
+                          ) : (
+                            <Activity className="w-3.5 h-3.5" />
+                          ),
+                          onSelect: () =>
+                            updateScreenAlternativeKind(
+                              activeScreen.id,
+                              alt.id,
+                              isState ? 'visual' : 'state'
+                            ),
+                        },
+                        {
+                          type: 'item',
+                          id: 'var-promote',
+                          label: t('contextMenu.promoteToDefault'),
+                          icon: <Star className="w-3.5 h-3.5" />,
+                          onSelect: () =>
+                            promoteAlternativeToDefault(activeScreen.id, alt.id),
+                        },
+                        { type: 'separator' },
+                        {
+                          type: 'item',
+                          id: 'var-delete',
+                          label: t('contextMenu.delete'),
+                          icon: <Trash2 className="w-3.5 h-3.5" />,
+                          danger: true,
+                          onSelect: () => {
+                            void (async () => {
+                              const ok = await openConfirmDialog({
+                                title: t('dialog.deleteAlternativeTitle'),
+                                message: t('viewport.deleteAltConfirm', {
+                                  name: alt.name,
+                                }),
+                                confirmLabel: t('common.delete'),
+                                tone: 'danger',
+                              });
+                              if (ok) {
+                                deleteScreenAlternative(activeScreen.id, alt.id);
+                              }
+                            })();
+                          },
+                        },
+                      ],
+                      { testId: `ctx-variant-${alt.id}` }
+                    );
+                  }}
                   className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer shrink-0 ${
                     isSelected
                       ? isState
@@ -1593,6 +1984,133 @@ export const ViewportStage: React.FC = () => {
       {!editingPrefab && activeScreen?.unityPrefabLink && (
         <div
           data-testid={`unity-link-banner-${activeScreen.unityPrefabLink.mode}`}
+          onContextMenu={(e) => {
+            const link = activeScreen.unityPrefabLink!;
+            const st = useStudioStore.getState();
+            openContextMenuFromEvent(
+              e,
+              [
+                {
+                  type: 'item',
+                  id: 'ul-switch-mode',
+                  label:
+                    link.mode === 'direct'
+                      ? t('inspector.switchToVariant')
+                      : t('inspector.switchToDirect'),
+                  icon:
+                    link.mode === 'direct' ? (
+                      <GitBranch className="w-3.5 h-3.5" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                    ),
+                  danger: link.mode !== 'direct',
+                  onSelect: () => {
+                    if (link.mode === 'direct') {
+                      st.setScreenUnityPrefabLinkMode(activeScreen.id, 'variant');
+                    } else {
+                      void (async () => {
+                        const ok = await openConfirmDialog({
+                          title: t('dialog.switchToDirectTitle'),
+                          message: t('inspector.switchToDirectConfirm', {
+                            screenName: activeScreen.name,
+                            asset: link.unityAssetPath ?? link.sourcePrefabName,
+                            guid: link.unityPrefabGuid,
+                          }),
+                          confirmLabel: t('inspector.switchToDirect'),
+                          tone: 'danger',
+                        });
+                        if (ok) {
+                          useStudioStore
+                            .getState()
+                            .setScreenUnityPrefabLinkMode(activeScreen.id, 'direct');
+                        }
+                      })();
+                    }
+                  },
+                },
+                {
+                  type: 'item',
+                  id: 'ul-revert',
+                  label: t('inspector.revertAllChanges'),
+                  icon: <RotateCcw className="w-3.5 h-3.5" />,
+                  onSelect: () => {
+                    void (async () => {
+                      const ok = await openConfirmDialog({
+                        title: t('dialog.revertUnityPrefabTitle'),
+                        message: t('inspector.revertUnityPrefabConfirm', {
+                          screenName: activeScreen.name,
+                          asset: link.unityAssetPath ?? link.sourcePrefabName,
+                        }),
+                        confirmLabel: t('inspector.revertAllChanges'),
+                        tone: 'warning',
+                      });
+                      if (ok) {
+                        await useStudioStore
+                          .getState()
+                          .revertScreenFromUnityPrefab(
+                            activeScreen.id,
+                            activeAlternativeId
+                          );
+                      }
+                    })();
+                  },
+                },
+                { type: 'separator' },
+                ...(link.unityAssetPath
+                  ? [
+                      {
+                        type: 'item' as const,
+                        id: 'ul-copy-path',
+                        label: t('contextMenu.copyAssetPath'),
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onSelect: () => {
+                          void copyTextToClipboard(link.unityAssetPath!).then((ok) => {
+                            if (ok) st.showToast(t('contextMenu.toastCopied'));
+                          });
+                        },
+                      },
+                    ]
+                  : []),
+                {
+                  type: 'item',
+                  id: 'ul-copy-guid',
+                  label: t('contextMenu.copyGuid'),
+                  icon: <Copy className="w-3.5 h-3.5" />,
+                  onSelect: () => {
+                    void copyTextToClipboard(link.unityPrefabGuid).then((ok) => {
+                      if (ok) st.showToast(t('contextMenu.toastCopied'));
+                    });
+                  },
+                },
+                { type: 'separator' },
+                {
+                  type: 'item',
+                  id: 'ul-unlink',
+                  label: t('inspector.unlink'),
+                  icon: <Unlink className="w-3.5 h-3.5" />,
+                  danger: true,
+                  onSelect: () => {
+                    void (async () => {
+                      const ok = await openConfirmDialog({
+                        title: t('dialog.unlinkPrefabTitle'),
+                        message: t('inspector.unlinkConfirm', {
+                          screenName: activeScreen.name,
+                        }),
+                        confirmLabel: t('inspector.unlink'),
+                        tone: 'warning',
+                      });
+                      if (ok) {
+                        useStudioStore
+                          .getState()
+                          .unlinkScreenFromUnityPrefab(activeScreen.id);
+                      }
+                    })();
+                  },
+                },
+              ],
+              { testId: 'ctx-unity-link-banner' }
+            );
+          }}
           className={`flex items-center justify-between gap-3 px-4 py-1.5 border-b text-xs shrink-0 ${
             activeScreen.unityPrefabLink.mode === 'direct'
               ? 'bg-red-950/60 border-red-500/45 text-red-100'
@@ -1643,7 +2161,31 @@ export const ViewportStage: React.FC = () => {
 
       {/* Context Banner: Template Isolation OR Popup Preview Bar */}
       {editingPrefab && (
-        <div className="flex items-center justify-between px-4 py-2 bg-purple-950/70 border-b border-purple-500/40 text-xs">
+        <div
+          onContextMenu={(e) => {
+            openContextMenuFromEvent(
+              e,
+              [
+                {
+                  type: 'item',
+                  id: 'tpl-banner-exit',
+                  label: t('contextMenu.exitTemplateIsolation'),
+                  icon: <ArrowLeft className="w-3.5 h-3.5" />,
+                  onSelect: () => exitPrefabEditing(),
+                },
+                {
+                  type: 'item',
+                  id: 'tpl-banner-fit',
+                  label: t('viewport.zoomToFit'),
+                  icon: <Maximize2 className="w-3.5 h-3.5" />,
+                  onSelect: () => fitToViewport(),
+                },
+              ],
+              { testId: 'ctx-template-banner' }
+            );
+          }}
+          className="flex items-center justify-between px-4 py-2 bg-purple-950/70 border-b border-purple-500/40 text-xs"
+        >
           <div className="flex items-center gap-2 text-purple-200 font-medium">
             <Box className="w-4 h-4 text-purple-400" />
             <span>
@@ -1665,7 +2207,47 @@ export const ViewportStage: React.FC = () => {
       )}
 
       {!editingPrefab && activeScreen?.kind === 'popup' && (
-        <div className="flex items-center justify-between px-4 py-1.5 bg-amber-950/50 border-b border-amber-500/30 text-xs text-amber-200">
+        <div
+          onContextMenu={(e) => {
+            const backdropId = activePopupOptions?.previewBackdropScreenId ?? null;
+            openContextMenuFromEvent(
+              e,
+              [
+                ...(backdropId
+                  ? [
+                      {
+                        type: 'item' as const,
+                        id: 'pop-banner-goto-backdrop',
+                        label: t('contextMenu.goToBackdropScreen'),
+                        icon: <Smartphone className="w-3.5 h-3.5" />,
+                        onSelect: () =>
+                          useStudioStore.getState().selectScreen(backdropId, null),
+                      },
+                      {
+                        type: 'item' as const,
+                        id: 'pop-banner-clear-backdrop',
+                        label: t('contextMenu.clearPopupBackdrop'),
+                        icon: <Unlink className="w-3.5 h-3.5" />,
+                        onSelect: () =>
+                          updatePopupOptions(activeScreen.id, {
+                            previewBackdropScreenId: null,
+                          }),
+                      },
+                    ]
+                  : []),
+                {
+                  type: 'item',
+                  id: 'pop-banner-fit',
+                  label: t('viewport.zoomToFit'),
+                  icon: <Maximize2 className="w-3.5 h-3.5" />,
+                  onSelect: () => fitToViewport(),
+                },
+              ],
+              { testId: 'ctx-popup-banner' }
+            );
+          }}
+          className="flex items-center justify-between px-4 py-1.5 bg-amber-950/50 border-b border-amber-500/30 text-xs text-amber-200"
+        >
           <div className="flex items-center gap-2">
             <Layers className="w-3.5 h-3.5 text-amber-400" />
             <span>
@@ -1702,6 +2284,7 @@ export const ViewportStage: React.FC = () => {
         ref={stageRef}
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
+        onContextMenu={handleStageContextMenu}
         onDragOver={(e) => {
           e.preventDefault();
           setDragOverCanvas(true);
@@ -1731,6 +2314,141 @@ export const ViewportStage: React.FC = () => {
         >
           {/* Canvas Header Metadata Pill */}
           <div
+            onContextMenu={(e) => {
+              const st = useStudioStore.getState();
+              const dimsText = `${Math.round(metrics.canvasWidth)}×${Math.round(metrics.canvasHeight)}`;
+              openContextMenuFromEvent(
+                e,
+                [
+                  ...(!editingPrefab && activeScreen
+                    ? [
+                        { type: 'label' as const, text: activeScreen.name },
+                        {
+                          type: 'item' as const,
+                          id: 'artboard-rename',
+                          label:
+                            activeScreen.kind === 'popup'
+                              ? t('contextMenu.renamePopup')
+                              : t('contextMenu.renameScreen'),
+                          icon: <Pencil className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            void (async () => {
+                              const next = await openPromptDialog({
+                                title: t('contextMenu.rename'),
+                                message: t('contextMenu.rename'),
+                                defaultValue: activeScreen.name,
+                                confirmLabel: t('common.rename'),
+                              });
+                              if (next?.trim()) {
+                                useStudioStore
+                                  .getState()
+                                  .renameScreen(activeScreen.id, next.trim());
+                              }
+                            })();
+                          },
+                        },
+                        {
+                          type: 'item' as const,
+                          id: 'artboard-duplicate',
+                          label:
+                            activeScreen.kind === 'popup'
+                              ? t('contextMenu.duplicatePopup')
+                              : t('contextMenu.duplicateScreen'),
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          onSelect: () => st.duplicateScreen(activeScreen.id),
+                        },
+                        {
+                          type: 'item' as const,
+                          id: 'artboard-add-alt',
+                          label: t('contextMenu.addAlternative'),
+                          icon: <Plus className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            setNewAltName('');
+                            setNewAltOpen(true);
+                          },
+                        },
+                        {
+                          type: 'item' as const,
+                          id: 'artboard-toggle-kind',
+                          label:
+                            activeScreen.kind === 'popup'
+                              ? t('contextMenu.convertToScreen')
+                              : t('contextMenu.convertToPopup'),
+                          icon:
+                            activeScreen.kind === 'popup' ? (
+                              <Smartphone className="w-3.5 h-3.5" />
+                            ) : (
+                              <SquareStack className="w-3.5 h-3.5" />
+                            ),
+                          onSelect: () =>
+                            st.setScreenKind(
+                              activeScreen.id,
+                              activeScreen.kind === 'popup' ? 'screen' : 'popup'
+                            ),
+                        },
+                        { type: 'separator' as const },
+                      ]
+                    : []),
+                  {
+                    type: 'submenu',
+                    id: 'artboard-device',
+                    label: t('contextMenu.switchDevicePreset'),
+                    icon: <Smartphone className="w-3.5 h-3.5" />,
+                    items: project.devicePresets.map((d) => ({
+                      type: 'item',
+                      id: `artboard-dev-${d.id}`,
+                      label: d.name,
+                      badge: `${d.width}×${d.height}`,
+                      checked: d.id === project.activeDevicePresetId,
+                      onSelect: () => st.setActiveDevicePreset(d.id),
+                    })),
+                  },
+                  {
+                    type: 'item',
+                    id: 'artboard-rotate',
+                    label: t('topBar.rotateOrientationTooltip'),
+                    icon: <RotateCw className="w-3.5 h-3.5" />,
+                    onSelect: () => st.flipActiveDeviceOrientation(),
+                  },
+                  {
+                    type: 'item',
+                    id: 'artboard-copy-dims',
+                    label: t('contextMenu.copyDimensions'),
+                    icon: <Copy className="w-3.5 h-3.5" />,
+                    badge: dimsText,
+                    onSelect: () => {
+                      void copyTextToClipboard(dimsText).then((ok) => {
+                        if (ok) st.showToast(t('contextMenu.toastCopied'));
+                      });
+                    },
+                  },
+                  ...(!editingPrefab && activeScreen
+                    ? [
+                        { type: 'separator' as const },
+                        {
+                          type: 'item' as const,
+                          id: 'artboard-flow',
+                          label: t('contextMenu.openInFlow'),
+                          icon: <GitBranch className="w-3.5 h-3.5" />,
+                          onSelect: () => st.setMode('flow'),
+                        },
+                        {
+                          type: 'item' as const,
+                          id: 'artboard-play',
+                          label: t('contextMenu.testInPlay'),
+                          icon: <Play className="w-3.5 h-3.5" />,
+                          onSelect: () =>
+                            st.startPlayFromScreen(
+                              activeScreen.id,
+                              activeAlternativeId
+                            ),
+                        },
+                      ]
+                    : []),
+                ],
+                { testId: 'ctx-artboard-header' }
+              );
+            }}
             className="flex items-center justify-between mb-3 px-1 text-zinc-400 whitespace-nowrap"
             style={{ fontSize: `${Math.max(12, 13 / zoom)}px` }}
           >
@@ -1847,6 +2565,7 @@ export const ViewportStage: React.FC = () => {
                 referencePixelsPerUnit={metrics.referencePixelsPerUnit}
                 onNodePointerDown={stableNodePointerDown}
                 onNodeDoubleClick={stableNodeDoubleClick}
+                onNodeContextMenu={stableNodeContextMenu}
               />
             )}
 
@@ -2106,6 +2825,27 @@ export const ViewportStage: React.FC = () => {
                   setActiveCommentId(cid === activeCommentId ? null : cid);
                 }}
                 onHoverComment={setHoveredCommentId}
+                onCommentContextMenu={(e, comment) => {
+                  openContextMenuFromEvent(
+                    e,
+                    buildCommentContextMenuEntries({
+                      screenId: activeScreen.id,
+                      comment,
+                      hasAttachedNodeOnCanvas: Boolean(
+                        comment.nodeId && expanded.nodes[comment.nodeId]
+                      ),
+                      onOpenThread: () => {
+                        setDraftPin(null);
+                        setActiveCommentId(comment.id);
+                      },
+                      onSelectAttachedNode: (nid) => selectNodes([nid]),
+                      onDetachFromElement: comment.nodeId
+                        ? () => handleDetachCommentToScreen(comment)
+                        : undefined,
+                    }),
+                    { testId: `ctx-comment-pin-${comment.id}` }
+                  );
+                }}
                 onMoveComment={handleMoveCommentPin}
               />
             )}
@@ -2304,7 +3044,64 @@ export const ViewportStage: React.FC = () => {
             </div>
           )}
 
-          <div className="flex items-center gap-1 bg-zinc-900/90 backdrop-blur border border-zinc-700/80 rounded-lg px-2 py-1 text-xs text-zinc-300 shadow-lg">
+          <div
+            onContextMenu={(e) => {
+              openContextMenuFromEvent(
+                e,
+                [
+                  {
+                    type: 'item',
+                    id: 'zhud-fit',
+                    label: t('viewport.zoomToFit'),
+                    icon: <Maximize2 className="w-3.5 h-3.5" />,
+                    shortcut: 'Shift+1',
+                    onSelect: () => fitToViewport(),
+                  },
+                  {
+                    type: 'item',
+                    id: 'zhud-sel',
+                    label: t('viewport.zoomToSelection'),
+                    icon: <Crosshair className="w-3.5 h-3.5" />,
+                    shortcut: 'Shift+2',
+                    disabled: selectedNodeIds.length === 0,
+                    onSelect: () => zoomToSelection(),
+                  },
+                  { type: 'separator' },
+                  ...[0.5, 1, 2].map((preset) => ({
+                    type: 'item' as const,
+                    id: `zhud-${Math.round(preset * 100)}`,
+                    label: t('contextMenu.zoomPreset', {
+                      pct: Math.round(preset * 100),
+                    }),
+                    checked: Math.abs(zoom - preset) < 0.01,
+                    onSelect: () => zoomToTargetAtCenter(preset),
+                  })),
+                  { type: 'separator' },
+                  {
+                    type: 'submenu',
+                    id: 'zhud-nav-mode',
+                    label: t('contextMenu.navigationMode'),
+                    icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
+                    items: (
+                      [
+                        { id: 'auto', label: t('viewport.inputMode.auto') },
+                        { id: 'trackpad', label: t('viewport.inputMode.trackpad') },
+                        { id: 'mouse', label: t('viewport.inputMode.mouse') },
+                      ] as { id: NavigationInputMode; label: string }[]
+                    ).map((opt) => ({
+                      type: 'item',
+                      id: `zhud-nav-${opt.id}`,
+                      label: opt.label,
+                      checked: navigationInputMode === opt.id,
+                      onSelect: () => setNavigationInputMode(opt.id),
+                    })),
+                  },
+                ],
+                { testId: 'ctx-zoom-hud' }
+              );
+            }}
+            className="flex items-center gap-1 bg-zinc-900/90 backdrop-blur border border-zinc-700/80 rounded-lg px-2 py-1 text-xs text-zinc-300 shadow-lg"
+          >
             <button
               type="button"
               onClick={zoomOut}

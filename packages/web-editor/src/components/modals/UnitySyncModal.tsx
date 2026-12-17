@@ -22,6 +22,7 @@ import {
   Circle,
   Copy,
   Download,
+  ExternalLink,
   FolderOpen,
   FolderSync,
   KeyRound,
@@ -33,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import { type TranslationKey, useI18n } from '../../i18n';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
 
 const STEP_LABEL_KEYS: Record<string, TranslationKey> = {
   cli: 'modal.unitySync.step.cli',
@@ -625,6 +627,42 @@ export const UnitySyncModal: React.FC = () => {
                       userEditedPathRef.current = true;
                       setProjectPath(proj.path);
                       persistConfiguredLink(proj.path, foldersText);
+                    }}
+                    onContextMenu={(e) => {
+                      const canReveal = Boolean(window.uistudioDesktop?.revealPath);
+                      openContextMenuFromEvent(e, [
+                        {
+                          type: 'item',
+                          id: 'use-unity-proj',
+                          label: t('contextMenu.useThisUnityProject'),
+                          icon: <FolderSync className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            userEditedPathRef.current = true;
+                            setProjectPath(proj.path);
+                            persistConfiguredLink(proj.path, foldersText);
+                          },
+                        },
+                        {
+                          type: 'item',
+                          id: 'reveal-unity-proj',
+                          label: t('contextMenu.revealInOs'),
+                          icon: <ExternalLink className="w-3.5 h-3.5" />,
+                          hidden: !canReveal,
+                          onSelect: () => {
+                            void window.uistudioDesktop?.revealPath?.(proj.path);
+                          },
+                        },
+                        {
+                          type: 'item',
+                          id: 'copy-unity-proj',
+                          label: t('contextMenu.copyPath'),
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            void copyTextToClipboard(proj.path);
+                            showToast(t('contextMenu.toastCopied'));
+                          },
+                        },
+                      ]);
                     }}
                     title={proj.path}
                     className={`px-2 py-0.5 rounded-md border text-[10px] cursor-pointer transition ${

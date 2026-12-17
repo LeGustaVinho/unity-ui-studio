@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   Folder,
   FolderOpen,
   FolderTree,
@@ -14,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { useStudioStore } from '../../../store/useStudioStore';
+import { openContextMenuFromEvent } from '../../../store/useContextMenuStore';
+import { copyTextToClipboard } from '../../../utils/clipboard';
 import { useI18n } from '../../../i18n';
 import { FloatingPickerPopover } from './FloatingPickerPopover';
 import {
@@ -249,6 +252,45 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = ({
         onMouseEnter={() => void ensureFontLoaded(f)}
         onClick={() => commitPick(f.id, false)}
         onDoubleClick={() => commitPick(f.id, true)}
+        onContextMenu={(e) => {
+          const st = useStudioStore.getState();
+          openContextMenuFromEvent(
+            e,
+            [
+              { type: 'label', text: f.name },
+              {
+                type: 'item',
+                id: 'fp-row-select',
+                label: t('contextMenu.selectFont'),
+                icon: <Type className="w-3.5 h-3.5" />,
+                onSelect: () => commitPick(f.id, true),
+              },
+              {
+                type: 'item',
+                id: 'fp-row-fav',
+                label: isFav
+                  ? t('assets.favorite.remove')
+                  : t('assets.favorite.add'),
+                icon: <Star className="w-3.5 h-3.5" />,
+                onSelect: () => toggleFavoriteAsset('font', f.id),
+              },
+              {
+                type: 'item',
+                id: 'fp-row-copy',
+                label: f.unityAssetPath
+                  ? t('contextMenu.copyAssetPath')
+                  : t('contextMenu.copyName'),
+                icon: <Copy className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void copyTextToClipboard(f.unityAssetPath ?? f.name).then((ok) => {
+                    if (ok) st.showToast(t('contextMenu.toastCopied'));
+                  });
+                },
+              },
+            ],
+            { testId: `ctx-font-picker-row-${f.id}` }
+          );
+        }}
         className={`group p-2.5 rounded-lg border cursor-pointer transition space-y-1.5 ${
           isSelected
             ? 'bg-purple-500/20 border-purple-400 ring-1 ring-purple-400/40'
@@ -363,6 +405,63 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = ({
       <div
         data-testid={testId}
         onClick={() => setOpen((v) => !v)}
+        onContextMenu={(e) => {
+          const st = useStudioStore.getState();
+          const isFav = selectedFont
+            ? favoriteKeys.has(makeAssetFavoriteKey('font', selectedFont.id))
+            : false;
+          openContextMenuFromEvent(
+            e,
+            [
+              ...(selectedFont ? [{ type: 'label' as const, text: selectedFont.name }] : []),
+              {
+                type: 'item',
+                id: 'fp-field-open',
+                label: t('contextMenu.openFontPicker'),
+                icon: <Search className="w-3.5 h-3.5" />,
+                onSelect: () => setOpen(true),
+              },
+              ...(selectedFont
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'fp-field-fav',
+                      label: isFav
+                        ? t('assets.favorite.remove')
+                        : t('assets.favorite.add'),
+                      icon: <Star className="w-3.5 h-3.5" />,
+                      onSelect: () => toggleFavoriteAsset('font', selectedFont.id),
+                    },
+                    {
+                      type: 'item' as const,
+                      id: 'fp-field-copy',
+                      label: selectedFont.unityAssetPath
+                        ? t('contextMenu.copyAssetPath')
+                        : t('contextMenu.copyName'),
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        void copyTextToClipboard(
+                          selectedFont.unityAssetPath ?? selectedFont.name
+                        ).then((ok) => {
+                          if (ok) st.showToast(t('contextMenu.toastCopied'));
+                        });
+                      },
+                    },
+                    { type: 'separator' as const },
+                    {
+                      type: 'item' as const,
+                      id: 'fp-field-clear',
+                      label: t('contextMenu.clearFont'),
+                      icon: <X className="w-3.5 h-3.5" />,
+                      danger: true,
+                      onSelect: () => commitPick(null, false),
+                    },
+                  ]
+                : []),
+            ],
+            { testId: 'ctx-font-picker-field' }
+          );
+        }}
         onDragOver={handleDragOver}
         onDragLeave={() => setDragOver(false)}
         onDrop={handleDrop}

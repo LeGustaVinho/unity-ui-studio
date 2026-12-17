@@ -1,8 +1,10 @@
 import React from 'react';
-import { FolderOpen, Layers, X } from 'lucide-react';
+import { Copy, ExternalLink, FolderOpen, Layers, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useStudioStore } from '../../store/useStudioStore';
 import { useFolderPickerStore } from '../../utils/projectOpenFlow';
+import { copyTextToClipboard } from '../../utils/clipboard';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
 
 export const FolderProjectsPickerModal: React.FC = () => {
   const { t } = useI18n();
@@ -11,6 +13,7 @@ export const FolderProjectsPickerModal: React.FC = () => {
   const close = useFolderPickerStore((s) => s.close);
   const openProjectFromPath = useStudioStore((s) => s.openProjectFromPath);
   const setWorkspaceRoot = useStudioStore((s) => s.setWorkspaceRoot);
+  const showToast = useStudioStore((s) => s.showToast);
 
   if (!dirPath || projects.length === 0) return null;
 
@@ -58,6 +61,51 @@ export const FolderProjectsPickerModal: React.FC = () => {
                 if (target) {
                   void openProjectFromPath(target);
                 }
+              }}
+              onContextMenu={(e) => {
+                const canReveal = Boolean(
+                  proj.projectDir && window.uistudioDesktop?.revealPath
+                );
+                openContextMenuFromEvent(e, [
+                  {
+                    type: 'item',
+                    id: 'open-folder-proj',
+                    label: t('contextMenu.openProject'),
+                    icon: <FolderOpen className="w-3.5 h-3.5" />,
+                    disabled: !proj.projectDir,
+                    onSelect: () => {
+                      const target = proj.projectDir;
+                      close();
+                      if (target) void openProjectFromPath(target);
+                    },
+                  },
+                  {
+                    type: 'item',
+                    id: 'reveal-folder-proj',
+                    label: t('contextMenu.revealInOs'),
+                    icon: <ExternalLink className="w-3.5 h-3.5" />,
+                    hidden: !canReveal,
+                    onSelect: () => {
+                      if (proj.projectDir) {
+                        void window.uistudioDesktop?.revealPath?.(
+                          proj.projectDir
+                        );
+                      }
+                    },
+                  },
+                  {
+                    type: 'item',
+                    id: 'copy-folder-proj',
+                    label: t('contextMenu.copyPath'),
+                    icon: <Copy className="w-3.5 h-3.5" />,
+                    hidden: !proj.projectDir,
+                    onSelect: () => {
+                      if (!proj.projectDir) return;
+                      void copyTextToClipboard(proj.projectDir);
+                      showToast(t('contextMenu.toastCopied'));
+                    },
+                  },
+                ]);
               }}
               className="w-full text-left px-3.5 py-2.5 rounded-lg bg-zinc-900/70 hover:bg-zinc-800 border border-zinc-800 hover:border-blue-500/50 transition flex items-center justify-between gap-3 cursor-pointer"
             >

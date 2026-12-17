@@ -16,19 +16,23 @@ import {
   createScreenDocument,
   createStretchFullRectTransform,
   createWidgetSubtree,
+  DEFAULT_CANVAS_CONFIG,
   DEFAULT_DEVICE_PRESETS,
   DevicePreset,
   FeatureGroup,
   FontAsset,
   formatAspectRatio,
+  HorizontalLayoutGroupComponent,
   ImageComponent,
   isLayoutGroupComponent,
+  LayoutPadding,
   makeAssetFavoriteKey,
   NineSliceBorder,
   PopupOptions,
   PrefabAsset,
   PropertyOverride,
   RectTransformData,
+  RGBA,
   ScreenAlternative,
   ScreenComment,
   ScreenDocument,
@@ -36,6 +40,7 @@ import {
   ScreenTransition,
   ScreenUnityPrefabLink,
   SpriteAsset,
+  TmpTextComponent,
   TransitionAction,
   UIComponent,
   UIComponentType,
@@ -45,6 +50,7 @@ import {
   UnitySyncCatalog,
   validateProject,
   Vec2,
+  VerticalLayoutGroupComponent,
 } from '@unity-ui-studio/schema';
 import {
   applyAnchorPreset,
@@ -397,6 +403,63 @@ function upsertOverride(
   }
 }
 
+export interface NodeClipboardPayload {
+  nodes: Record<string, UINode>;
+  rootIds: string[];
+  sourceParentId: string | null;
+}
+
+export interface NodeStyleClipboardPayload {
+  image?: Partial<
+    Pick<
+      ImageComponent,
+      | 'color'
+      | 'spriteId'
+      | 'spriteAtlasId'
+      | 'imageType'
+      | 'preserveAspect'
+      | 'fillMethod'
+      | 'fillAmount'
+    >
+  >;
+  text?: Partial<
+    Pick<
+      TmpTextComponent,
+      | 'fontId'
+      | 'fontSize'
+      | 'color'
+      | 'fontStyle'
+      | 'horizontalAlignment'
+      | 'verticalAlignment'
+      | 'outlineWidth'
+      | 'outlineColor'
+      | 'lineSpacing'
+      | 'characterSpacing'
+    >
+  >;
+}
+
+export type NodeReorderDirection = 'front' | 'forward' | 'backward' | 'back';
+export type NodeAlignmentMode =
+  | 'left'
+  | 'centerH'
+  | 'right'
+  | 'top'
+  | 'centerV'
+  | 'bottom';
+export type NodeDistributionAxis = 'horizontal' | 'vertical';
+export type NodeMatchSizeAxis = 'width' | 'height' | 'both';
+
+export interface PlayStartTarget {
+  screenId: string;
+  alternativeId: string | null;
+}
+
+export interface HierarchyRevealRequest {
+  nodeId: string;
+  nonce: number;
+}
+
 export interface StudioState {
   project: UIStudioProject;
   past: UIStudioProject[];
@@ -470,6 +533,17 @@ export interface StudioState {
   };
   nineSliceSpriteId: string | null;
   toastMessage: string | null;
+
+  // In-memory Studio Clipboards & Navigation Signals
+  nodeClipboard: NodeClipboardPayload | null;
+  componentClipboard: UIComponent | null;
+  rectTransformClipboard: RectTransformData | null;
+  styleClipboard: NodeStyleClipboardPayload | null;
+  colorClipboard: RGBA | null;
+  paddingClipboard: LayoutPadding | null;
+  nineSliceClipboard: NineSliceBorder | null;
+  playStartTarget: PlayStartTarget | null;
+  hierarchyRevealRequest: HierarchyRevealRequest | null;
 
   // Lifecycle & Persistence
   bootstrap: () => Promise<void>;
@@ -547,6 +621,13 @@ export interface StudioState {
   saveDevicePresetGlobally: (preset: DevicePreset) => Promise<void>;
   removeSavedDevicePreset: (presetId: string) => Promise<void>;
   updateCanvasConfig: (partial: Partial<CanvasScalerConfig>) => void;
+  resetCanvasConfig: () => void;
+  setColorClipboard: (color: RGBA | null) => void;
+  setPaddingClipboard: (padding: LayoutPadding | null) => void;
+  setNineSliceClipboard: (border: NineSliceBorder | null) => void;
+  startPlayFromScreen: (screenId: string, alternativeId?: string | null) => void;
+  clearPlayStartTarget: () => void;
+  revealNodeInHierarchy: (nodeId: string) => void;
   selectNodes: (ids: string[]) => void;
   toggleEditorNodeHidden: (nodeId: string) => void;
   setEditorNodeHidden: (nodeId: string, hidden: boolean) => void;
@@ -581,7 +662,15 @@ export interface StudioState {
   addFeature: (name: string, color?: string) => void;
   renameFeature: (featureId: string, name: string) => void;
   deleteFeature: (featureId: string) => void;
-  addScreenOrPopup: (featureId: string, name: string, kind: ScreenKind) => void;
+  addScreenOrPopup: (
+    featureId: string,
+    name: string,
+    kind: ScreenKind,
+    flowPosition?: Vec2
+  ) => void;
+  duplicateScreen: (screenId: string) => string | null;
+  setScreenKind: (screenId: string, kind: ScreenKind) => void;
+  setFeatureEntryScreen: (featureId: string, screenId: string) => void;
   importPrefabAsScreen: (
     prefabId: string,
     options?: {
@@ -682,6 +771,20 @@ export interface StudioState {
   ) => void;
   duplicateSelectedNode: () => void;
   deleteNodes: (nodeIds: string[]) => void;
+  copySelectedNodes: (nodeIds?: string[]) => boolean;
+  cutSelectedNodes: (nodeIds?: string[]) => boolean;
+  pasteNodes: (options?: { parentId?: string | null; position?: Vec2 }) => string[];
+  copyNodeStyle: (nodeId?: string) => boolean;
+  pasteNodeStyle: (nodeIds?: string[]) => boolean;
+  reorderNode: (nodeId: string, direction: NodeReorderDirection) => void;
+  alignNodes: (nodeIds: string[], alignment: NodeAlignmentMode) => void;
+  distributeNodes: (nodeIds: string[], axis: NodeDistributionAxis) => void;
+  matchNodesSize: (nodeIds: string[], axis: NodeMatchSizeAxis) => void;
+  wrapNodesInContainer: (nodeIds: string[], name?: string) => string | null;
+  unwrapContainerNode: (nodeId: string) => boolean;
+  anchorsToCorners: (nodeId: string) => void;
+  setImageNativeSize: (nodeId: string) => boolean;
+  convertLayoutGroupDirection: (nodeId: string) => boolean;
 
   // Components
   addComponentToNode: (nodeId: string, type: UIComponentType) => void;
@@ -692,6 +795,13 @@ export interface StudioState {
     fieldPath: string,
     value: unknown
   ) => void;
+  copyComponentValues: (nodeId: string, compType: UIComponentType) => boolean;
+  pasteComponentValues: (nodeId: string, compType: UIComponentType) => boolean;
+  pasteComponentAsNew: (nodeId: string) => boolean;
+  resetNodeComponent: (nodeId: string, compType: UIComponentType) => boolean;
+  copyRectTransform: (nodeId: string) => boolean;
+  pasteRectTransform: (nodeId: string) => boolean;
+  resetNodeRectTransform: (nodeId: string) => boolean;
 
   // Reusable Prefabs
   groupNodeAsPrefab: (nodeId: string, prefabName?: string) => void;
@@ -733,6 +843,7 @@ export interface StudioState {
     }
   ) => void;
   deleteTransition: (transitionId: string) => void;
+  updateTransitionLabel: (transitionId: string, label: string) => void;
 
   // Comments & Handoff Notes (Design mode, Studio-only)
   addScreenComment: (input: {
@@ -1319,6 +1430,16 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
     nineSliceSpriteId: null,
     toastMessage: null,
+
+    nodeClipboard: null,
+    componentClipboard: null,
+    rectTransformClipboard: null,
+    styleClipboard: null,
+    colorClipboard: null,
+    paddingClipboard: null,
+    nineSliceClipboard: null,
+    playStartTarget: null,
+    hierarchyRevealRequest: null,
 
     showToast: (msg) => {
       set({ toastMessage: msg });
@@ -2693,6 +2814,56 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
     },
 
+    resetCanvasConfig: () => {
+      get().commitProject((draft) => {
+        draft.canvasConfig = {
+          ...DEFAULT_CANVAS_CONFIG,
+          referenceResolution: { ...DEFAULT_CANVAS_CONFIG.referenceResolution },
+        };
+      });
+    },
+
+    setColorClipboard: (colorClipboard) =>
+      set({ colorClipboard: colorClipboard ? { ...colorClipboard } : null }),
+
+    setPaddingClipboard: (paddingClipboard) =>
+      set({ paddingClipboard: paddingClipboard ? { ...paddingClipboard } : null }),
+
+    setNineSliceClipboard: (nineSliceClipboard) =>
+      set({
+        nineSliceClipboard: nineSliceClipboard ? { ...nineSliceClipboard } : null,
+      }),
+
+    startPlayFromScreen: (screenId, alternativeId = null) => {
+      const sc = get().project.screens[screenId];
+      if (!sc) return;
+      const validAlt =
+        alternativeId && sc.alternatives?.[alternativeId] ? alternativeId : null;
+      set({
+        activeFeatureId: sc.featureId,
+        activeScreenId: sc.id,
+        activeAlternativeId: validAlt,
+        playStartTarget: { screenId: sc.id, alternativeId: validAlt },
+        mode: 'play',
+      });
+    },
+
+    clearPlayStartTarget: () => set({ playStartTarget: null }),
+
+    revealNodeInHierarchy: (nodeId) => {
+      set((s) => ({
+        mode: 'design',
+        showLeftSidebar: true,
+        leftTab: 'hierarchy',
+        selectedNodeIds: [nodeId],
+        screenSelectionFocused: false,
+        hierarchyRevealRequest: {
+          nodeId,
+          nonce: (s.hierarchyRevealRequest?.nonce ?? 0) + 1,
+        },
+      }));
+    },
+
     selectNodes: (ids) =>
       set({
         selectedNodeIds: ids,
@@ -3015,7 +3186,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
     },
 
-    addScreenOrPopup: (featureId, name, kind) => {
+    addScreenOrPopup: (featureId, name, kind, flowPosition) => {
       const feat = get().project.features[featureId];
       if (!feat) return;
       const idx = feat.screenIds.length;
@@ -3023,7 +3194,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
         featureId,
         name.trim() || (kind === 'screen' ? `Screen_${idx + 1}` : `Popup_${idx + 1}`),
         kind,
-        { x: 80 + idx * 420, y: kind === 'popup' ? 180 : 80 }
+        flowPosition
+          ? { x: Math.round(flowPosition.x), y: Math.round(flowPosition.y) }
+          : { x: 80 + idx * 420, y: kind === 'popup' ? 180 : 80 }
       );
       if (kind === 'popup' && doc.popupOptions) {
         const firstScreen = feat.screenIds.find(
@@ -3046,6 +3219,166 @@ export const useStudioStore = create<StudioState>((set, get) => {
         activeAlternativeId: null,
         editingPrefabId: null,
         selectedNodeIds: [doc.rootNodeId],
+      });
+    },
+
+    duplicateScreen: (screenId) => {
+      const orig = get().project.screens[screenId];
+      if (!orig) return null;
+      const feat = get().project.features[orig.featureId];
+      if (!feat) return null;
+
+      const remapNodeTree = (
+        srcRootId: string,
+        srcNodes: Record<string, UINode>
+      ): { rootNodeId: string; nodes: Record<string, UINode> } => {
+        const idMap = new Map<string, string>();
+        for (const oldId of Object.keys(srcNodes)) {
+          idMap.set(oldId, createId('node'));
+        }
+        const remapped: Record<string, UINode> = {};
+        for (const [oldId, rawNode] of Object.entries(srcNodes)) {
+          const newId = idMap.get(oldId)!;
+          const copy = clone(rawNode);
+          copy.id = newId;
+          copy.parentId = copy.parentId ? (idMap.get(copy.parentId) ?? null) : null;
+          copy.childrenIds = copy.childrenIds
+            .map((cid) => idMap.get(cid))
+            .filter((cid): cid is string => Boolean(cid));
+          for (const comp of copy.components) {
+            const rec = comp as unknown as Record<string, unknown>;
+            for (const key of [
+              'targetGraphicNodeId',
+              'graphicNodeId',
+              'toggleGroupNodeId',
+              'fillRectNodeId',
+              'handleRectNodeId',
+              'contentNodeId',
+              'viewportNodeId',
+              'placeholderNodeId',
+              'textComponentNodeId',
+              'captionTextNodeId',
+              'templateNodeId',
+              'itemTextNodeId',
+            ]) {
+              const val = rec[key];
+              if (typeof val === 'string' && idMap.has(val)) {
+                rec[key] = idMap.get(val);
+              }
+            }
+          }
+          remapped[newId] = copy;
+        }
+        return {
+          rootNodeId: idMap.get(srcRootId) ?? Object.keys(remapped)[0],
+          nodes: remapped,
+        };
+      };
+
+      const newScreenId = createId(orig.kind === 'popup' ? 'pop' : 'scr');
+      const mainTree = remapNodeTree(orig.rootNodeId, orig.nodes);
+      const copyName = `${orig.name} Copy`;
+      if (mainTree.nodes[mainTree.rootNodeId]) {
+        mainTree.nodes[mainTree.rootNodeId].name = copyName;
+      }
+
+      const newAlternatives: Record<string, ScreenAlternative> = {};
+      const newAltOrder: string[] = [];
+      for (const altId of orig.alternativeOrder ?? Object.keys(orig.alternatives ?? {})) {
+        const origAlt = orig.alternatives?.[altId];
+        if (!origAlt) continue;
+        const newAltId = createId('alt');
+        const altTree = remapNodeTree(origAlt.rootNodeId, origAlt.nodes);
+        newAlternatives[newAltId] = {
+          id: newAltId,
+          name: origAlt.name,
+          kind: origAlt.kind,
+          rootNodeId: altTree.rootNodeId,
+          nodes: altTree.nodes,
+          ...(origAlt.popupOptions ? { popupOptions: clone(origAlt.popupOptions) } : {}),
+        };
+        newAltOrder.push(newAltId);
+      }
+
+      const duplicated: ScreenDocument = {
+        id: newScreenId,
+        featureId: orig.featureId,
+        name: copyName,
+        kind: orig.kind,
+        ...(orig.popupOptions ? { popupOptions: clone(orig.popupOptions) } : {}),
+        rootNodeId: mainTree.rootNodeId,
+        nodes: mainTree.nodes,
+        ...(newAltOrder.length > 0
+          ? { alternatives: newAlternatives, alternativeOrder: newAltOrder }
+          : {}),
+        flowPosition: {
+          x: Math.round((orig.flowPosition?.x ?? 80) + 60),
+          y: Math.round((orig.flowPosition?.y ?? 80) + 60),
+        },
+      };
+
+      get().commitProject((draft) => {
+        draft.screens[newScreenId] = duplicated;
+        const f = draft.features[orig.featureId];
+        if (f) {
+          const origIdx = f.screenIds.indexOf(screenId);
+          if (origIdx >= 0) {
+            f.screenIds.splice(origIdx + 1, 0, newScreenId);
+          } else {
+            f.screenIds.push(newScreenId);
+          }
+        }
+      });
+
+      set({
+        activeFeatureId: orig.featureId,
+        activeScreenId: newScreenId,
+        selectedScreenIds: [newScreenId],
+        screenSelectionAnchorId: newScreenId,
+        activeAlternativeId: null,
+        editingPrefabId: null,
+        selectedNodeIds: [duplicated.rootNodeId],
+      });
+
+      return newScreenId;
+    },
+
+    setScreenKind: (screenId, kind) => {
+      const sc = get().project.screens[screenId];
+      if (!sc || sc.kind === kind) return;
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        if (!s) return;
+        s.kind = kind;
+        if (kind === 'popup') {
+          if (!s.popupOptions) {
+            const feat = draft.features[s.featureId];
+            const firstScreen = feat?.screenIds.find(
+              (id) => id !== screenId && draft.screens[id]?.kind === 'screen'
+            );
+            s.popupOptions = {
+              backdropColor: { r: 0.03, g: 0.04, b: 0.08, a: 0.65 },
+              closeOnBackdropClick: true,
+              previewBackdropScreenId: firstScreen ?? null,
+            };
+          }
+        } else {
+          if (!s.unityPrefabLink && s.nodes[s.rootNodeId]) {
+            s.nodes[s.rootNodeId].rectTransform = createStretchFullRectTransform();
+          }
+        }
+      });
+    },
+
+    setFeatureEntryScreen: (featureId, screenId) => {
+      const feat = get().project.features[featureId];
+      const sc = get().project.screens[screenId];
+      if (!feat || !sc || sc.featureId !== featureId) return;
+      get().commitProject((draft) => {
+        const f = draft.features[featureId];
+        if (f) {
+          f.entryScreenId = screenId;
+        }
       });
     },
 
@@ -4062,6 +4395,758 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
     },
 
+    copySelectedNodes: (nodeIds) => {
+      const state = get();
+      const editable = resolveContainer(state.project);
+      if (!editable) return false;
+      const rawIds = (nodeIds ?? state.selectedNodeIds).filter(
+        (id) => id !== editable.rootNodeId && Boolean(editable.nodes[id])
+      );
+      if (rawIds.length === 0) return false;
+
+      // Exclude nodes whose ancestor is already in the selection
+      const selectedSet = new Set(rawIds);
+      const topIds = rawIds.filter((id) => {
+        let cur = editable.nodes[id]?.parentId ?? null;
+        while (cur) {
+          if (selectedSet.has(cur)) return false;
+          cur = editable.nodes[cur]?.parentId ?? null;
+        }
+        return true;
+      });
+      if (topIds.length === 0) return false;
+
+      const collected: Record<string, UINode> = {};
+      const walk = (id: string) => {
+        const n = editable.nodes[id];
+        if (!n) return;
+        collected[id] = clone(n);
+        for (const cid of n.childrenIds) walk(cid);
+      };
+      for (const id of topIds) walk(id);
+
+      set({
+        nodeClipboard: {
+          nodes: collected,
+          rootIds: topIds,
+          sourceParentId: editable.nodes[topIds[0]]?.parentId ?? null,
+        },
+      });
+      return true;
+    },
+
+    cutSelectedNodes: (nodeIds) => {
+      const ok = get().copySelectedNodes(nodeIds);
+      if (!ok) return false;
+      const rootIds = get().nodeClipboard?.rootIds ?? [];
+      if (rootIds.length > 0) {
+        get().deleteNodes(rootIds);
+      }
+      return true;
+    },
+
+    pasteNodes: (options) => {
+      const state = get();
+      const clip = state.nodeClipboard;
+      if (!clip || clip.rootIds.length === 0) return [];
+      const editable = resolveContainer(state.project);
+      if (!editable) return [];
+
+      let targetParentId = options?.parentId ?? null;
+      if (!targetParentId || !editable.nodes[targetParentId]) {
+        const selId = state.selectedNodeIds[0];
+        const selNode = selId ? editable.nodes[selId] : null;
+        if (selNode && selId !== editable.rootNodeId && selNode.parentId && editable.nodes[selNode.parentId]) {
+          targetParentId = selNode.parentId;
+        } else {
+          targetParentId = editable.rootNodeId;
+        }
+      }
+      if (!editable.nodes[targetParentId]) return [];
+
+      const idMap = new Map<string, string>();
+      for (const oldId of Object.keys(clip.nodes)) {
+        idMap.set(oldId, createId('node'));
+      }
+
+      const remappedNodes: UINode[] = [];
+      const newRootIds: string[] = [];
+      const sameParent = targetParentId === clip.sourceParentId;
+      const firstOrigPos = clip.nodes[clip.rootIds[0]]?.rectTransform.anchoredPosition ?? { x: 0, y: 0 };
+
+      // Convert canvas center-relative Y-up position into targetParent's local anchor space
+      const layoutCtx = options?.position
+        ? computeCurrentLayout(
+            state.project,
+            state.activeScreenId,
+            state.activeAlternativeId,
+            state.editingPrefabId
+          )
+        : null;
+      const rootRect = layoutCtx?.layout[editable.rootNodeId];
+      const targetParentRect = layoutCtx?.layout[targetParentId];
+
+      for (const [oldId, rawNode] of Object.entries(clip.nodes)) {
+        const newId = idMap.get(oldId)!;
+        const copy = clone(rawNode);
+        copy.id = newId;
+        const isRootOfClip = clip.rootIds.includes(oldId);
+        if (isRootOfClip) {
+          copy.parentId = targetParentId;
+          newRootIds.push(newId);
+          if (options?.position) {
+            const relX = copy.rectTransform.anchoredPosition.x - firstOrigPos.x;
+            const relY = copy.rectTransform.anchoredPosition.y - firstOrigPos.y;
+            if (rootRect && targetParentRect) {
+              const rootMidX = rootRect.canvasBounds.minX + rootRect.width * 0.5;
+              const rootMidY = rootRect.canvasBounds.minY + rootRect.height * 0.5;
+              const targetCanvasX = rootMidX + options.position.x + relX;
+              const targetCanvasY = rootMidY + options.position.y + relY;
+              const rt = copy.rectTransform;
+              const anchorRefX =
+                targetParentRect.canvasBounds.minX +
+                ((rt.anchorMin.x + rt.anchorMax.x) * 0.5) * targetParentRect.width;
+              const anchorRefY =
+                targetParentRect.canvasBounds.minY +
+                ((rt.anchorMin.y + rt.anchorMax.y) * 0.5) * targetParentRect.height;
+              copy.rectTransform.anchoredPosition = {
+                x: Math.round(targetCanvasX - anchorRefX),
+                y: Math.round(targetCanvasY - anchorRefY),
+              };
+            } else {
+              copy.rectTransform.anchoredPosition = {
+                x: Math.round(options.position.x + relX),
+                y: Math.round(options.position.y + relY),
+              };
+            }
+          } else if (sameParent) {
+            copy.rectTransform.anchoredPosition.x += 24;
+            copy.rectTransform.anchoredPosition.y -= 24;
+          }
+        } else {
+          copy.parentId = copy.parentId ? (idMap.get(copy.parentId) ?? targetParentId) : targetParentId;
+        }
+        copy.childrenIds = copy.childrenIds
+          .map((cid) => idMap.get(cid))
+          .filter((cid): cid is string => Boolean(cid));
+
+        for (const comp of copy.components) {
+          const rec = comp as unknown as Record<string, unknown>;
+          for (const key of [
+            'targetGraphicNodeId',
+            'graphicNodeId',
+            'toggleGroupNodeId',
+            'fillRectNodeId',
+            'handleRectNodeId',
+            'contentNodeId',
+            'viewportNodeId',
+            'placeholderNodeId',
+            'textComponentNodeId',
+            'captionTextNodeId',
+            'templateNodeId',
+            'itemTextNodeId',
+          ]) {
+            const val = rec[key];
+            if (typeof val === 'string' && idMap.has(val)) {
+              rec[key] = idMap.get(val);
+            }
+          }
+        }
+        remappedNodes.push(copy);
+      }
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const parent = container?.nodes[targetParentId!];
+        if (!container || !parent) return;
+        for (const n of remappedNodes) {
+          container.nodes[n.id] = n;
+        }
+        for (const rid of newRootIds) {
+          parent.childrenIds.push(rid);
+        }
+      });
+
+      set({ selectedNodeIds: newRootIds });
+      return newRootIds;
+    },
+
+    copyNodeStyle: (nodeId) => {
+      const state = get();
+      const targetId = nodeId ?? state.selectedNodeIds[0];
+      if (!targetId) return false;
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      const node = ctx?.expanded.nodes[targetId];
+      if (!node) return false;
+
+      const payload: NodeStyleClipboardPayload = {};
+      const img = node.components.find(
+        (c): c is ImageComponent => c.type === 'Image'
+      );
+      if (img) {
+        payload.image = {
+          color: { ...img.color },
+          spriteId: img.spriteId,
+          spriteAtlasId: img.spriteAtlasId,
+          imageType: img.imageType,
+          preserveAspect: img.preserveAspect,
+          fillMethod: img.fillMethod,
+          fillAmount: img.fillAmount,
+        };
+      }
+      const txt = node.components.find(
+        (c): c is TmpTextComponent => c.type === 'TMP_Text'
+      );
+      if (txt) {
+        payload.text = {
+          fontId: txt.fontId,
+          fontSize: txt.fontSize,
+          color: { ...txt.color },
+          fontStyle: txt.fontStyle,
+          horizontalAlignment: txt.horizontalAlignment,
+          verticalAlignment: txt.verticalAlignment,
+          outlineWidth: txt.outlineWidth,
+          outlineColor: { ...txt.outlineColor },
+          lineSpacing: txt.lineSpacing,
+          characterSpacing: txt.characterSpacing,
+        };
+      }
+      if (!payload.image && !payload.text) return false;
+      set({ styleClipboard: payload });
+      return true;
+    },
+
+    pasteNodeStyle: (nodeIds) => {
+      const state = get();
+      const style = state.styleClipboard;
+      if (!style) return false;
+      const targets = (nodeIds ?? state.selectedNodeIds).filter(Boolean);
+      if (targets.length === 0) return false;
+
+      let appliedAny = false;
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container) return;
+        for (const nid of targets) {
+          const node = container.nodes[nid];
+          if (!node) continue;
+          if (style.image) {
+            const img = node.components.find(
+              (c): c is ImageComponent => c.type === 'Image'
+            );
+            if (img) {
+              Object.assign(img, clone(style.image));
+              appliedAny = true;
+            }
+          }
+          if (style.text) {
+            const txt = node.components.find(
+              (c): c is TmpTextComponent => c.type === 'TMP_Text'
+            );
+            if (txt) {
+              Object.assign(txt, clone(style.text));
+              appliedAny = true;
+            }
+          }
+        }
+      });
+      return appliedAny;
+    },
+
+    reorderNode: (nodeId, direction) => {
+      const editable = resolveContainer(get().project);
+      if (!editable || nodeId === editable.rootNodeId) return;
+      const node = editable.nodes[nodeId];
+      if (!node || !node.parentId) return;
+      const parent = editable.nodes[node.parentId];
+      if (!parent) return;
+
+      const idx = parent.childrenIds.indexOf(nodeId);
+      if (idx < 0) return;
+      const last = parent.childrenIds.length - 1;
+      let targetIdx = idx;
+      if (direction === 'front') targetIdx = last;
+      else if (direction === 'forward') targetIdx = Math.min(last, idx + 1);
+      else if (direction === 'backward') targetIdx = Math.max(0, idx - 1);
+      else if (direction === 'back') targetIdx = 0;
+
+      if (targetIdx === idx) return;
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const p = container?.nodes[node.parentId!];
+        if (!p) return;
+        const next = p.childrenIds.filter((id) => id !== nodeId);
+        next.splice(targetIdx, 0, nodeId);
+        p.childrenIds = next;
+      });
+    },
+
+    alignNodes: (nodeIds, alignment) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, layout } = ctx;
+      const validIds = Array.from(new Set(nodeIds)).filter((id) => {
+        const n = editable.nodes[id];
+        return Boolean(n && id !== editable.rootNodeId && !n.locked && layout[id]);
+      });
+      if (validIds.length < 2) return;
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const id of validIds) {
+        const b = layout[id].canvasBounds;
+        if (b.minX < minX) minX = b.minX;
+        if (b.maxX > maxX) maxX = b.maxX;
+        if (b.minY < minY) minY = b.minY;
+        if (b.maxY > maxY) maxY = b.maxY;
+      }
+      const midX = (minX + maxX) / 2;
+      const midY = (minY + maxY) / 2;
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container) return;
+        for (const id of validIds) {
+          const n = container.nodes[id];
+          const b = layout[id].canvasBounds;
+          if (!n) continue;
+          let dx = 0;
+          let dy = 0;
+          if (alignment === 'left') dx = minX - b.minX;
+          else if (alignment === 'centerH') dx = midX - (b.minX + b.maxX) / 2;
+          else if (alignment === 'right') dx = maxX - b.maxX;
+          else if (alignment === 'top') dy = maxY - b.maxY;
+          else if (alignment === 'centerV') dy = midY - (b.minY + b.maxY) / 2;
+          else if (alignment === 'bottom') dy = minY - b.minY;
+          n.rectTransform.anchoredPosition = {
+            x: Math.round(n.rectTransform.anchoredPosition.x + dx),
+            y: Math.round(n.rectTransform.anchoredPosition.y + dy),
+          };
+        }
+      });
+    },
+
+    distributeNodes: (nodeIds, axis) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, layout } = ctx;
+      const validIds = Array.from(new Set(nodeIds)).filter((id) => {
+        const n = editable.nodes[id];
+        return Boolean(n && id !== editable.rootNodeId && !n.locked && layout[id]);
+      });
+      if (validIds.length < 3) return;
+
+      const items = validIds.map((id) => ({
+        id,
+        b: layout[id].canvasBounds,
+      }));
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container) return;
+        if (axis === 'horizontal') {
+          items.sort((a, b) => a.b.minX - b.b.minX);
+          const first = items[0].b;
+          const last = items[items.length - 1].b;
+          const totalSpan = last.maxX - first.minX;
+          const sumW = items.reduce((acc, it) => acc + it.b.width, 0);
+          const gap = (totalSpan - sumW) / (items.length - 1);
+          let cursor = first.maxX + gap;
+          for (let i = 1; i < items.length - 1; i++) {
+            const it = items[i];
+            const n = container.nodes[it.id];
+            if (n) {
+              const dx = cursor - it.b.minX;
+              n.rectTransform.anchoredPosition = {
+                ...n.rectTransform.anchoredPosition,
+                x: Math.round(n.rectTransform.anchoredPosition.x + dx),
+              };
+            }
+            cursor += it.b.width + gap;
+          }
+        } else {
+          // Y-up: sort top-most (highest maxY) to bottom-most
+          items.sort((a, b) => b.b.maxY - a.b.maxY);
+          const first = items[0].b;
+          const last = items[items.length - 1].b;
+          const totalSpan = first.maxY - last.minY;
+          const sumH = items.reduce((acc, it) => acc + it.b.height, 0);
+          const gap = (totalSpan - sumH) / (items.length - 1);
+          let cursorTop = first.minY - gap;
+          for (let i = 1; i < items.length - 1; i++) {
+            const it = items[i];
+            const n = container.nodes[it.id];
+            if (n) {
+              const dy = cursorTop - it.b.maxY;
+              n.rectTransform.anchoredPosition = {
+                ...n.rectTransform.anchoredPosition,
+                y: Math.round(n.rectTransform.anchoredPosition.y + dy),
+              };
+            }
+            cursorTop -= it.b.height + gap;
+          }
+        }
+      });
+    },
+
+    matchNodesSize: (nodeIds, axis) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, layout } = ctx;
+      const validIds = Array.from(new Set(nodeIds)).filter((id) => {
+        const n = editable.nodes[id];
+        return Boolean(n && id !== editable.rootNodeId && !n.locked && layout[id]);
+      });
+      if (validIds.length < 2) return;
+
+      const refRect = layout[validIds[0]];
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        if (!container) return;
+        for (let i = 1; i < validIds.length; i++) {
+          const id = validIds[i];
+          const n = container.nodes[id];
+          const cur = layout[id];
+          if (!n || !cur) continue;
+          const dw = refRect.width - cur.width;
+          const dh = refRect.height - cur.height;
+          if (axis === 'width' || axis === 'both') {
+            n.rectTransform.sizeDelta.x = Math.round(n.rectTransform.sizeDelta.x + dw);
+          }
+          if (axis === 'height' || axis === 'both') {
+            n.rectTransform.sizeDelta.y = Math.round(n.rectTransform.sizeDelta.y + dh);
+          }
+        }
+      });
+    },
+
+    wrapNodesInContainer: (nodeIds, name = 'Container') => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return null;
+      const { editable, layout } = ctx;
+
+      const rawValid = Array.from(new Set(nodeIds)).filter((id) => {
+        const n = editable.nodes[id];
+        return Boolean(n && id !== editable.rootNodeId && n.parentId && layout[id]);
+      });
+      if (rawValid.length === 0) return null;
+
+      // Exclude descendants of other selected nodes
+      const selectedSet = new Set(rawValid);
+      const topIds = rawValid.filter((id) => {
+        let cur = editable.nodes[id]?.parentId ?? null;
+        while (cur) {
+          if (selectedSet.has(cur)) return false;
+          cur = editable.nodes[cur]?.parentId ?? null;
+        }
+        return true;
+      });
+      if (topIds.length === 0) return null;
+
+      const targetParentId = editable.nodes[topIds[0]]!.parentId!;
+      const parentRect = layout[targetParentId];
+      const parentNode = editable.nodes[targetParentId];
+      if (!parentRect || !parentNode) return null;
+
+      // Compute union bounds of all wrapped nodes
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const id of topIds) {
+        const b = layout[id].canvasBounds;
+        if (b.minX < minX) minX = b.minX;
+        if (b.maxX > maxX) maxX = b.maxX;
+        if (b.minY < minY) minY = b.minY;
+        if (b.maxY > maxY) maxY = b.maxY;
+      }
+
+      const w = Math.max(10, Math.round(maxX - minX));
+      const h = Math.max(10, Math.round(maxY - minY));
+      const pBounds = parentRect.canvasBounds;
+      const parentMidX = pBounds.minX + parentRect.width * 0.5;
+      const parentMidY = pBounds.minY + parentRect.height * 0.5;
+      const containerMidX = (minX + maxX) / 2;
+      const containerMidY = (minY + maxY) / 2;
+
+      const containerNode = createNode(name.trim() || 'Container', targetParentId, {
+        anchorMin: { x: 0.5, y: 0.5 },
+        anchorMax: { x: 0.5, y: 0.5 },
+        pivot: { x: 0.5, y: 0.5 },
+        anchoredPosition: {
+          x: Math.round(containerMidX - parentMidX),
+          y: Math.round(containerMidY - parentMidY),
+        },
+        sizeDelta: { x: w, y: h },
+        rotationZ: 0,
+        scale: { x: 1, y: 1 },
+      });
+
+      const syntheticContainerComputed = {
+        ...parentRect,
+        nodeId: containerNode.id,
+        width: w,
+        height: h,
+        canvasBounds: {
+          minX,
+          maxX: minX + w,
+          minY,
+          maxY: minY + h,
+          width: w,
+          height: h,
+        },
+        pivotCanvas: { x: minX + w * 0.5, y: minY + h * 0.5 },
+      };
+
+      const preservedRts: Record<string, RectTransformData> = {};
+      for (const id of topIds) {
+        preservedRts[id] = reparentPreservingVisualRect(
+          editable.nodes[id].rectTransform,
+          layout[id],
+          syntheticContainerComputed
+        );
+      }
+
+      // Preserve sibling order inside container & insert container at highest sibling position
+      const siblingOrder = parentNode.childrenIds;
+      const orderedTopIds = [...topIds].sort(
+        (a, b) => siblingOrder.indexOf(a) - siblingOrder.indexOf(b)
+      );
+      const insertAt = Math.max(
+        0,
+        Math.min(
+          ...orderedTopIds.map((id) => {
+            const idx = siblingOrder.indexOf(id);
+            return idx >= 0 ? idx : siblingOrder.length;
+          })
+        )
+      );
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const dstParent = container?.nodes[targetParentId];
+        if (!container || !dstParent) return;
+
+        for (const id of orderedTopIds) {
+          const n = container.nodes[id];
+          if (!n) continue;
+          if (n.parentId && container.nodes[n.parentId]) {
+            container.nodes[n.parentId].childrenIds = container.nodes[
+              n.parentId
+            ].childrenIds.filter((cid) => cid !== id);
+          }
+          n.parentId = containerNode.id;
+          n.rectTransform = preservedRts[id];
+        }
+
+        containerNode.childrenIds = orderedTopIds;
+        container.nodes[containerNode.id] = containerNode;
+        const clampedIdx = Math.min(insertAt, dstParent.childrenIds.length);
+        dstParent.childrenIds.splice(clampedIdx, 0, containerNode.id);
+      });
+
+      set({ selectedNodeIds: [containerNode.id] });
+      return containerNode.id;
+    },
+
+    unwrapContainerNode: (nodeId) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return false;
+      const { editable, layout } = ctx;
+      const node = editable.nodes[nodeId];
+      if (
+        !node ||
+        nodeId === editable.rootNodeId ||
+        !node.parentId ||
+        node.prefabInstance ||
+        node.childrenIds.length === 0
+      ) {
+        return false;
+      }
+      const parentNode = editable.nodes[node.parentId];
+      const parentRect = layout[node.parentId];
+      if (!parentNode || !parentRect) return false;
+
+      const childIds = node.childrenIds.filter((cid) => Boolean(editable.nodes[cid]));
+      if (childIds.length === 0) return false;
+
+      const nextRts: Record<string, RectTransformData> = {};
+      for (const cid of childIds) {
+        const cRect = layout[cid];
+        if (cRect) {
+          nextRts[cid] = reparentPreservingVisualRect(
+            editable.nodes[cid].rectTransform,
+            cRect,
+            parentRect
+          );
+        }
+      }
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const parent = container?.nodes[node.parentId!];
+        const target = container?.nodes[nodeId];
+        if (!container || !parent || !target) return;
+
+        const idx = parent.childrenIds.indexOf(nodeId);
+        for (const cid of childIds) {
+          const child = container.nodes[cid];
+          if (!child) continue;
+          child.parentId = parent.id;
+          if (nextRts[cid]) {
+            child.rectTransform = nextRts[cid];
+          }
+        }
+        const nextParentChildren = parent.childrenIds.filter((id) => id !== nodeId);
+        const insertIdx = idx >= 0 ? idx : nextParentChildren.length;
+        nextParentChildren.splice(insertIdx, 0, ...childIds);
+        parent.childrenIds = nextParentChildren;
+        delete container.nodes[nodeId];
+      });
+
+      set({ selectedNodeIds: childIds });
+      return true;
+    },
+
+    anchorsToCorners: (nodeId) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, expanded, layout } = ctx;
+      const node = expanded.nodes[nodeId];
+      const rect = layout[nodeId];
+      if (!node || !rect || nodeId === editable.rootNodeId || !node.parentId) return;
+      const parentRect = layout[node.parentId];
+      if (!parentRect) return;
+
+      const pw = Math.max(1, parentRect.width);
+      const ph = Math.max(1, parentRect.height);
+      const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+      const r4 = (v: number) => Math.round(v * 10000) / 10000;
+      const minX = r4(
+        clamp01((rect.canvasBounds.minX - parentRect.canvasBounds.minX) / pw)
+      );
+      const maxX = r4(
+        clamp01((rect.canvasBounds.maxX - parentRect.canvasBounds.minX) / pw)
+      );
+      const minY = r4(
+        clamp01((rect.canvasBounds.minY - parentRect.canvasBounds.minY) / ph)
+      );
+      const maxY = r4(
+        clamp01((rect.canvasBounds.maxY - parentRect.canvasBounds.minY) / ph)
+      );
+      get().reanchorNode(nodeId, { x: minX, y: minY }, { x: maxX, y: maxY });
+    },
+
+    setImageNativeSize: (nodeId) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return false;
+      const node = ctx.expanded.nodes[nodeId];
+      if (!node || nodeId === ctx.editable.rootNodeId) return false;
+      const img = node.components.find(
+        (c): c is ImageComponent => c.type === 'Image'
+      );
+      if (!img?.spriteId) return false;
+      const sprite = state.project.assets.sprites[img.spriteId];
+      if (!sprite || sprite.width <= 0 || sprite.height <= 0) return false;
+
+      const ppuRatio =
+        (state.project.canvasConfig.referencePixelsPerUnit || 100) /
+        Math.max(1, sprite.pixelsPerUnit || 100);
+      const targetW = Math.max(1, Math.round(sprite.width * ppuRatio));
+      const targetH = Math.max(1, Math.round(sprite.height * ppuRatio));
+
+      get().updateNodeRectTransform(nodeId, (rt, parentW, parentH) => {
+        const anchorW = (rt.anchorMax.x - rt.anchorMin.x) * parentW;
+        const anchorH = (rt.anchorMax.y - rt.anchorMin.y) * parentH;
+        return {
+          ...rt,
+          sizeDelta: {
+            x: Math.round(targetW - anchorW),
+            y: Math.round(targetH - anchorH),
+          },
+        };
+      });
+      return true;
+    },
+
+    convertLayoutGroupDirection: (nodeId) => {
+      const editable = resolveContainer(get().project);
+      const node = editable?.nodes[nodeId];
+      if (!node) return false;
+      const existing = node.components.find(
+        (c): c is HorizontalLayoutGroupComponent | VerticalLayoutGroupComponent =>
+          c.type === 'HorizontalLayoutGroup' || c.type === 'VerticalLayoutGroup'
+      );
+      if (!existing) return false;
+
+      const targetType =
+        existing.type === 'HorizontalLayoutGroup'
+          ? 'VerticalLayoutGroup'
+          : 'HorizontalLayoutGroup';
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const target = container?.nodes[nodeId];
+        if (!target) return;
+        const idx = target.components.findIndex((c) => c.type === existing.type);
+        if (idx < 0) return;
+        target.components[idx] = {
+          ...clone(existing),
+          type: targetType,
+        } as HorizontalLayoutGroupComponent | VerticalLayoutGroupComponent;
+      });
+      return true;
+    },
+
     // Components
     addComponentToNode: (nodeId, type) => {
       const editable = resolveContainer(get().project);
@@ -4073,6 +5158,16 @@ export const useStudioStore = create<StudioState>((set, get) => {
         existingNode.components.some((c) => isLayoutGroupComponent(c.type))
       ) {
         get().showToast(t('toast.onlyOneLayoutGroup'));
+        return;
+      }
+
+      const isGraphic = (ct: UIComponentType) =>
+        ct === 'Image' || ct === 'RawImage' || ct === 'TMP_Text';
+      if (
+        isGraphic(type) &&
+        existingNode.components.some((c) => isGraphic(c.type) && c.type !== type)
+      ) {
+        get().showToast(t('toast.onlyOneGraphic'));
         return;
       }
 
@@ -4101,6 +5196,143 @@ export const useStudioStore = create<StudioState>((set, get) => {
         if (!node) return;
         node.components = node.components.filter((c) => c.type !== type);
       });
+    },
+
+    copyComponentValues: (nodeId, compType) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      const node = ctx?.expanded.nodes[nodeId];
+      const comp = node?.components.find((c) => c.type === compType);
+      if (!comp) return false;
+      set({ componentClipboard: clone(comp) });
+      return true;
+    },
+
+    pasteComponentValues: (nodeId, compType) => {
+      const clip = get().componentClipboard;
+      if (!clip || clip.type !== compType) return false;
+      const editable = resolveContainer(get().project);
+      const existingNode = editable?.nodes[nodeId];
+      if (!existingNode) return false;
+      if (!existingNode.components.some((c) => c.type === compType)) return false;
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const node = container?.nodes[nodeId];
+        if (!node) return;
+        const idx = node.components.findIndex((c) => c.type === compType);
+        if (idx < 0) return;
+        node.components[idx] = clone(clip);
+      });
+      return true;
+    },
+
+    pasteComponentAsNew: (nodeId) => {
+      const clip = get().componentClipboard;
+      if (!clip) return false;
+      const editable = resolveContainer(get().project);
+      const existingNode = editable?.nodes[nodeId];
+      if (!existingNode) return false;
+
+      if (
+        isLayoutGroupComponent(clip.type) &&
+        existingNode.components.some(
+          (c) => isLayoutGroupComponent(c.type) && c.type !== clip.type
+        )
+      ) {
+        get().showToast(t('toast.onlyOneLayoutGroup'));
+        return false;
+      }
+
+      const isGraphic = (ct: UIComponentType) =>
+        ct === 'Image' || ct === 'RawImage' || ct === 'TMP_Text';
+      if (
+        isGraphic(clip.type) &&
+        existingNode.components.some(
+          (c) => isGraphic(c.type) && c.type !== clip.type
+        )
+      ) {
+        get().showToast(t('toast.onlyOneGraphic'));
+        return false;
+      }
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const node = container?.nodes[nodeId];
+        if (!node) return;
+        const idx = node.components.findIndex((c) => c.type === clip.type);
+        const copied = clone(clip);
+        if (idx >= 0) {
+          node.components[idx] = copied;
+        } else {
+          node.components.push(copied);
+        }
+      });
+      return true;
+    },
+
+    resetNodeComponent: (nodeId, compType) => {
+      const editable = resolveContainer(get().project);
+      const existingNode = editable?.nodes[nodeId];
+      if (!existingNode) return false;
+      if (!existingNode.components.some((c) => c.type === compType)) return false;
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft);
+        const node = container?.nodes[nodeId];
+        if (!node) return;
+        const idx = node.components.findIndex((c) => c.type === compType);
+        if (idx < 0) return;
+        const fresh = createDefaultComponent(compType);
+        if (
+          fresh.type === 'Button' ||
+          fresh.type === 'Toggle' ||
+          fresh.type === 'TMP_Dropdown'
+        ) {
+          fresh.targetGraphicNodeId = nodeId;
+        }
+        node.components[idx] = fresh;
+      });
+      return true;
+    },
+
+    copyRectTransform: (nodeId) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      const node = ctx?.expanded.nodes[nodeId];
+      if (!node) return false;
+      set({ rectTransformClipboard: clone(node.rectTransform) });
+      return true;
+    },
+
+    pasteRectTransform: (nodeId) => {
+      const clip = get().rectTransformClipboard;
+      if (!clip) return false;
+      get().updateNodeRectTransform(nodeId, () => clone(clip));
+      return true;
+    },
+
+    resetNodeRectTransform: (nodeId) => {
+      get().updateNodeRectTransform(nodeId, () => ({
+        anchorMin: { x: 0.5, y: 0.5 },
+        anchorMax: { x: 0.5, y: 0.5 },
+        pivot: { x: 0.5, y: 0.5 },
+        anchoredPosition: { x: 0, y: 0 },
+        sizeDelta: { x: 200, y: 200 },
+        rotationZ: 0,
+        scale: { x: 1, y: 1 },
+      }));
+      return true;
     },
 
     updateNodeComponent: (nodeId, compType, fieldPath, value) => {
@@ -4915,6 +6147,19 @@ export const useStudioStore = create<StudioState>((set, get) => {
     deleteTransition: (transitionId) => {
       get().commitProject((draft) => {
         delete draft.transitions[transitionId];
+      });
+    },
+
+    updateTransitionLabel: (transitionId, label) => {
+      get().commitProject((draft) => {
+        const tr = draft.transitions[transitionId];
+        if (!tr) return;
+        const trimmed = label.trim();
+        if (trimmed) {
+          tr.label = trimmed;
+        } else {
+          delete tr.label;
+        }
       });
     },
 

@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Crosshair,
   Pencil,
   RotateCcw,
@@ -28,6 +29,10 @@ import {
   formatCommentTimestamp,
 } from '../../utils/comments';
 import { openConfirmDialog } from '../../store/useDialogStore';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
+import { useStudioStore } from '../../store/useStudioStore';
+import { copyTextToClipboard } from '../../utils/clipboard';
+import { buildCommentContextMenuEntries } from '../../utils/commentContextMenuBuilder';
 import { useI18n } from '../../i18n';
 import type { DraftCommentPin } from './CommentCanvasOverlay';
 
@@ -492,7 +497,31 @@ export const CommentThreadPopover: React.FC<CommentThreadPopoverProps> = ({
       {/* Scrollable Thread Messages */}
       <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/80">
         {/* Main Message */}
-        <div className="p-3 space-y-1.5">
+        <div
+          className="p-3 space-y-1.5"
+          onContextMenu={(e) => {
+            if (editingMain) return;
+            openContextMenuFromEvent(
+              e,
+              buildCommentContextMenuEntries({
+                screenId: screen.id,
+                comment,
+                hasAttachedNodeOnCanvas: Boolean(anchoredNode),
+                onEdit: () => {
+                  setMainEditDraft(comment.body);
+                  setEditingMain(true);
+                },
+                onSelectAttachedNode: anchoredNode
+                  ? (nid) => onSelectNode(nid)
+                  : undefined,
+                onDetachFromElement: comment.nodeId
+                  ? () => onDetachCommentToScreen(comment)
+                  : undefined,
+              }),
+              { testId: `ctx-thread-main-${comment.id}` }
+            );
+          }}
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="font-semibold text-zinc-100 truncate">
@@ -582,7 +611,53 @@ export const CommentThreadPopover: React.FC<CommentThreadPopoverProps> = ({
         {comment.replies.map((reply) => {
           const isEditingThis = editingReplyId === reply.id;
           return (
-            <div key={reply.id} className="group px-3 py-2 bg-zinc-900/35 space-y-1">
+            <div
+              key={reply.id}
+              onContextMenu={(e) => {
+                if (isEditingThis) return;
+                openContextMenuFromEvent(
+                  e,
+                  [
+                    {
+                      type: 'item',
+                      id: 'reply-edit',
+                      label: t('contextMenu.editReply'),
+                      icon: <Pencil className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        setReplyEditDraft(reply.body);
+                        setEditingReplyId(reply.id);
+                      },
+                    },
+                    {
+                      type: 'item',
+                      id: 'reply-copy',
+                      label: t('contextMenu.copyReplyText'),
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        void copyTextToClipboard(reply.body).then((ok) => {
+                          if (ok) {
+                            useStudioStore
+                              .getState()
+                              .showToast(t('contextMenu.toastCopied'));
+                          }
+                        });
+                      },
+                    },
+                    { type: 'separator' },
+                    {
+                      type: 'item',
+                      id: 'reply-delete',
+                      label: t('contextMenu.deleteReply'),
+                      icon: <Trash2 className="w-3.5 h-3.5" />,
+                      danger: true,
+                      onSelect: () => onDeleteReply(comment.id, reply.id),
+                    },
+                  ],
+                  { testId: `ctx-thread-reply-${reply.id}` }
+                );
+              }}
+              className="group px-3 py-2 bg-zinc-900/35 space-y-1"
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="font-semibold text-zinc-200 text-[11px] truncate">

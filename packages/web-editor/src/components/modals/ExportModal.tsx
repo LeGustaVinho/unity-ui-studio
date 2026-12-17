@@ -14,10 +14,12 @@ import {
   pickBestLocalUnityPath,
 } from '../../utils/platformPaths';
 import { useI18n } from '../../i18n';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
 import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  CheckSquare,
   Copy,
   Download,
   FileJson,
@@ -27,6 +29,8 @@ import {
   Loader2,
   MessageSquare,
   Package,
+  RefreshCw,
+  Square,
   Upload,
   X,
 } from 'lucide-react';
@@ -706,6 +710,45 @@ export const ExportModal: React.FC = () => {
                     return (
                       <label
                         key={fid}
+                        onContextMenu={(e) => {
+                          openContextMenuFromEvent(e, [
+                            {
+                              type: 'item',
+                              id: 'only-this-feature',
+                              label: t('contextMenu.selectOnlyThisFeature'),
+                              icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                              onSelect: () => setSelectedFeatureIds([fid]),
+                            },
+                            { type: 'separator', id: 'sep-exp-feat' },
+                            {
+                              type: 'item',
+                              id: 'select-all-features',
+                              label: t('contextMenu.selectAllFeatures'),
+                              icon: <CheckSquare className="w-3.5 h-3.5" />,
+                              onSelect: () =>
+                                setSelectedFeatureIds([...project.featureOrder]),
+                            },
+                            {
+                              type: 'item',
+                              id: 'deselect-all-features',
+                              label: t('contextMenu.deselectAllFeatures'),
+                              icon: <Square className="w-3.5 h-3.5" />,
+                              onSelect: () => setSelectedFeatureIds([]),
+                            },
+                            {
+                              type: 'item',
+                              id: 'invert-features',
+                              label: t('contextMenu.invertSelection'),
+                              icon: <RefreshCw className="w-3.5 h-3.5" />,
+                              onSelect: () =>
+                                setSelectedFeatureIds((prev) =>
+                                  project.featureOrder.filter(
+                                    (id) => !prev.includes(id)
+                                  )
+                                ),
+                            },
+                          ]);
+                        }}
                         className={`flex items-center justify-between px-2 py-1.5 rounded-md border cursor-pointer transition ${
                           checked
                             ? 'bg-blue-600/15 border-blue-500/40 text-zinc-100'
@@ -806,6 +849,38 @@ export const ExportModal: React.FC = () => {
                         {unityImpact.directScreens.map((entry) => (
                           <li
                             key={entry.screenId}
+                            onContextMenu={(e) => {
+                              openContextMenuFromEvent(e, [
+                                ...(entry.link.unityAssetPath
+                                  ? [
+                                      {
+                                        type: 'item' as const,
+                                        id: 'copy-direct-asset',
+                                        label: t('contextMenu.copyAssetPath'),
+                                        icon: <Copy className="w-3.5 h-3.5" />,
+                                        onSelect: () => {
+                                          void copyTextToClipboard(
+                                            entry.link.unityAssetPath!
+                                          );
+                                          showToast(t('contextMenu.toastCopied'));
+                                        },
+                                      },
+                                    ]
+                                  : []),
+                                {
+                                  type: 'item',
+                                  id: 'copy-direct-guid',
+                                  label: t('contextMenu.copyGuid'),
+                                  icon: <Copy className="w-3.5 h-3.5" />,
+                                  onSelect: () => {
+                                    void copyTextToClipboard(
+                                      entry.link.unityPrefabGuid
+                                    );
+                                    showToast(t('contextMenu.toastCopied'));
+                                  },
+                                },
+                              ]);
+                            }}
                             className="p-1.5 rounded bg-black/35 border border-red-500/30 text-[10px] space-y-0.5"
                           >
                             <div className="font-semibold text-red-100">
@@ -870,7 +945,42 @@ export const ExportModal: React.FC = () => {
                       </p>
                       <ul className="space-y-0.5 font-mono text-[10px] text-cyan-100/90 max-h-20 overflow-y-auto">
                         {unityImpact.variantScreens.map((entry) => (
-                          <li key={entry.screenId} className="break-all">
+                          <li
+                            key={entry.screenId}
+                            onContextMenu={(e) => {
+                              openContextMenuFromEvent(e, [
+                                ...(entry.link.unityAssetPath
+                                  ? [
+                                      {
+                                        type: 'item' as const,
+                                        id: 'copy-var-asset',
+                                        label: t('contextMenu.copyAssetPath'),
+                                        icon: <Copy className="w-3.5 h-3.5" />,
+                                        onSelect: () => {
+                                          void copyTextToClipboard(
+                                            entry.link.unityAssetPath!
+                                          );
+                                          showToast(t('contextMenu.toastCopied'));
+                                        },
+                                      },
+                                    ]
+                                  : []),
+                                {
+                                  type: 'item',
+                                  id: 'copy-var-guid',
+                                  label: t('contextMenu.copyGuid'),
+                                  icon: <Copy className="w-3.5 h-3.5" />,
+                                  onSelect: () => {
+                                    void copyTextToClipboard(
+                                      entry.link.unityPrefabGuid
+                                    );
+                                    showToast(t('contextMenu.toastCopied'));
+                                  },
+                                },
+                              ]);
+                            }}
+                            className="break-all"
+                          >
                             • {entry.featureName}/{entry.screenName} →{' '}
                             {t('modal.export.variantBase')}{' '}
                             {entry.link.unityAssetPath ??

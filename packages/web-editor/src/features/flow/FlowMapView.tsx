@@ -39,16 +39,25 @@ import {
 } from '../../utils/flowAutoArrange';
 import { measureBrowserText } from '../../utils/textMeasure';
 import {
+  Copy,
+  Crosshair,
   Eye,
+  Filter,
+  FolderInput,
   LayoutGrid,
   Link2,
+  Maximize2,
+  Pencil,
   Play,
   Plus,
   Smartphone,
   SquareStack,
+  Star,
   Trash2,
+  Unlink,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
 import {
   isMacPlatform,
   type NavigationInputMode,
@@ -58,6 +67,12 @@ import {
 interface FlowControllerHandle {
   getMeasuredNodeSizes: () => Record<string, FlowNodeSize>;
   fitToViewport: (duration?: number) => void;
+  fitNode: (nodeId: string) => void;
+  screenToFlowPosition: (clientPos: { x: number; y: number }) => {
+    x: number;
+    y: number;
+  };
+  zoomTo100: () => void;
 }
 
 const FlowViewportBridge: React.FC<{
@@ -80,6 +95,21 @@ const FlowViewportBridge: React.FC<{
       },
       fitToViewport: (duration = 220) => {
         void reactFlow.fitView({ padding: 0.14, duration });
+      },
+      fitNode: (nodeId: string) => {
+        const target = reactFlow.getNode(nodeId);
+        if (target) {
+          void reactFlow.fitView({
+            nodes: [target],
+            padding: 0.35,
+            duration: 180,
+          });
+        }
+      },
+      screenToFlowPosition: (clientPos: { x: number; y: number }) =>
+        reactFlow.screenToFlowPosition(clientPos),
+      zoomTo100: () => {
+        void reactFlow.zoomTo(1, { duration: 140 });
       },
     };
     return () => {
@@ -1018,6 +1048,507 @@ export const FlowMapView: React.FC = () => {
           nodesConnectable={isEditMode}
           elevateNodesOnSelect={isEditMode}
           onPaneClick={() => setFocusedEdgeId(null)}
+          onPaneContextMenu={(e) => {
+            const st = useStudioStore.getState();
+            const flowPos = controllerRef.current?.screenToFlowPosition({
+              x: e.clientX,
+              y: e.clientY,
+            });
+            openContextMenuFromEvent(
+              e,
+              [
+                ...(targetFeatureId
+                  ? [
+                      {
+                        type: 'item' as const,
+                        id: 'flow-pane-new-screen',
+                        label: t('contextMenu.newScreenHere'),
+                        icon: <Smartphone className="w-3.5 h-3.5" />,
+                        onSelect: () => {
+                          void (async () => {
+                            const name = await openPromptDialog({
+                              title: t('dialog.newScreenTitle'),
+                              message: t('sidebar.newScreenPrompt', {
+                                kind: t('common.screen'),
+                              }),
+                              defaultValue: t('sidebar.newScreenDefault'),
+                              confirmLabel: t('common.create'),
+                            });
+                            if (name) {
+                              addScreenOrPopup(
+                                targetFeatureId,
+                                name,
+                                'screen',
+                                flowPos
+                              );
+                            }
+                          })();
+                        },
+                      },
+                      {
+                        type: 'item' as const,
+                        id: 'flow-pane-new-popup',
+                        label: t('contextMenu.newPopupHere'),
+                        icon: <SquareStack className="w-3.5 h-3.5" />,
+                        onSelect: () => {
+                          void (async () => {
+                            const name = await openPromptDialog({
+                              title: t('dialog.newPopupTitle'),
+                              message: t('sidebar.newScreenPrompt', {
+                                kind: t('common.popup'),
+                              }),
+                              defaultValue: t('sidebar.newPopupDefault'),
+                              confirmLabel: t('common.create'),
+                            });
+                            if (name) {
+                              addScreenOrPopup(
+                                targetFeatureId,
+                                name,
+                                'popup',
+                                flowPos
+                              );
+                            }
+                          })();
+                        },
+                      },
+                      {
+                        type: 'item' as const,
+                        id: 'flow-pane-import-prefab',
+                        label: t('sidebar.importUnityPrefabTooltip'),
+                        icon: <Link2 className="w-3.5 h-3.5" />,
+                        onSelect: () =>
+                          st.openImportUnityPrefabModal({
+                            featureId: targetFeatureId,
+                          }),
+                      },
+                      { type: 'separator' as const },
+                    ]
+                  : []),
+                {
+                  type: 'item',
+                  id: 'flow-pane-arrange',
+                  label: t('flow.autoArrange'),
+                  icon: <LayoutGrid className="w-3.5 h-3.5" />,
+                  onSelect: () => handleAutoArrange(),
+                },
+                {
+                  type: 'item',
+                  id: 'flow-pane-fit',
+                  label: t('viewport.zoomToFit'),
+                  icon: <Maximize2 className="w-3.5 h-3.5" />,
+                  shortcut: 'Shift+1',
+                  onSelect: () => controllerRef.current?.fitToViewport(),
+                },
+                {
+                  type: 'item',
+                  id: 'flow-pane-100',
+                  label: t('shortcuts.zoom100'),
+                  icon: <Crosshair className="w-3.5 h-3.5" />,
+                  shortcut: 'Mod+0',
+                  onSelect: () => controllerRef.current?.zoomTo100(),
+                },
+                { type: 'separator' },
+                {
+                  type: 'submenu',
+                  id: 'flow-pane-filter',
+                  label: t('contextMenu.filterByFeature'),
+                  icon: <Filter className="w-3.5 h-3.5" />,
+                  items: [
+                    {
+                      type: 'item',
+                      id: 'flow-filter-all',
+                      label: t('flow.allFeatures', {
+                        count: project.featureOrder.length,
+                      }),
+                      checked: !flowFilterFeatureId,
+                      onSelect: () => setFlowFilterFeatureId(null),
+                    },
+                    { type: 'separator' },
+                    ...project.featureOrder
+                      .map((fid) => project.features[fid])
+                      .filter((f): f is NonNullable<typeof f> => Boolean(f))
+                      .map((f) => ({
+                        type: 'item' as const,
+                        id: `flow-filter-${f.id}`,
+                        label: f.name,
+                        checked: flowFilterFeatureId === f.id,
+                        onSelect: () => setFlowFilterFeatureId(f.id),
+                      })),
+                  ],
+                },
+                { type: 'separator' },
+                {
+                  type: 'item',
+                  id: 'flow-pane-play',
+                  label: t('flow.testFlow'),
+                  icon: <Play className="w-3.5 h-3.5" />,
+                  onSelect: () => setMode('play'),
+                },
+              ],
+              { testId: 'ctx-flow-pane' }
+            );
+          }}
+          onNodeContextMenu={(e, node) => {
+            const st = useStudioStore.getState();
+            const sc = project.screens[node.id];
+            if (!sc) return;
+            const isMulti =
+              visibleSelectedScreenIds.length > 1 &&
+              visibleSelectedScreenIds.includes(sc.id);
+            const allFeatures = project.featureOrder
+              .map((fid) => project.features[fid])
+              .filter((f): f is NonNullable<typeof f> => Boolean(f));
+
+            if (isMulti) {
+              const ids = [...visibleSelectedScreenIds];
+              openContextMenuFromEvent(
+                e,
+                [
+                  {
+                    type: 'label',
+                    text: t('contextMenu.selectedScreensCount', {
+                      count: ids.length,
+                    }),
+                  },
+                  ...(allFeatures.length > 1
+                    ? [
+                        {
+                          type: 'submenu' as const,
+                          id: 'flow-multi-move',
+                          label: t('contextMenu.moveCountToFeature', {
+                            count: ids.length,
+                          }),
+                          icon: <FolderInput className="w-3.5 h-3.5" />,
+                          items: allFeatures.map((f) => ({
+                            type: 'item' as const,
+                            id: `flow-multi-mv-${f.id}`,
+                            label: f.name,
+                            onSelect: () => {
+                              for (const id of ids) {
+                                st.moveScreenToFeature(id, f.id);
+                              }
+                            },
+                          })),
+                        },
+                      ]
+                    : []),
+                  {
+                    type: 'item',
+                    id: 'flow-multi-arrange',
+                    label: t('flow.autoArrange'),
+                    icon: <LayoutGrid className="w-3.5 h-3.5" />,
+                    onSelect: () => handleAutoArrange(),
+                  },
+                  { type: 'separator' },
+                  {
+                    type: 'item',
+                    id: 'flow-multi-delete',
+                    label: t('contextMenu.deleteCount', { count: ids.length }),
+                    icon: <Trash2 className="w-3.5 h-3.5" />,
+                    danger: true,
+                    onSelect: () => void confirmAndDeleteScreens(ids, t),
+                  },
+                ],
+                { testId: 'ctx-flow-nodes-multi' }
+              );
+              return;
+            }
+
+            const feat = project.features[sc.featureId];
+            const isEntry = feat?.entryScreenId === sc.id;
+            const otherFeatures = allFeatures.filter(
+              (f) => f.id !== sc.featureId
+            );
+            const curPreviewAlt = previewAltByScreen[sc.id] ?? null;
+
+            openContextMenuFromEvent(
+              e,
+              [
+                { type: 'label', text: sc.name },
+                {
+                  type: 'item',
+                  id: 'flow-node-edit',
+                  label: t('contextMenu.openInDesign'),
+                  icon: <Pencil className="w-3.5 h-3.5" />,
+                  onSelect: () => {
+                    st.selectScreen(sc.id, curPreviewAlt);
+                    st.setMode('design');
+                  },
+                },
+                {
+                  type: 'item',
+                  id: 'flow-node-play',
+                  label: t('contextMenu.testInPlay'),
+                  icon: <Play className="w-3.5 h-3.5" />,
+                  onSelect: () => st.startPlayFromScreen(sc.id, curPreviewAlt),
+                },
+                { type: 'separator' },
+                ...(sc.kind === 'screen' && feat
+                  ? [
+                      {
+                        type: 'item' as const,
+                        id: 'flow-node-entry',
+                        label: isEntry
+                          ? t('contextMenu.isEntryScreen')
+                          : t('contextMenu.setEntryScreen'),
+                        icon: <Star className="w-3.5 h-3.5" />,
+                        checked: isEntry,
+                        disabled: isEntry,
+                        onSelect: () => {
+                          st.setFeatureEntryScreen(feat.id, sc.id);
+                          st.showToast(
+                            t('contextMenu.toastEntryScreenSet', {
+                              name: sc.name,
+                            })
+                          );
+                        },
+                      },
+                    ]
+                  : []),
+                {
+                  type: 'item',
+                  id: 'flow-node-add-alt',
+                  label: t('contextMenu.addAlternative'),
+                  icon: <Plus className="w-3.5 h-3.5" />,
+                  onSelect: () => {
+                    void (async () => {
+                      const name = await openPromptDialog({
+                        title: t('dialog.addAlternativeTitle'),
+                        message: t('flow.node.addAltPrompt', { name: sc.name }),
+                        defaultValue: t('sidebar.addAlternativeDefault'),
+                        confirmLabel: t('common.add'),
+                      });
+                      if (!name) return;
+                      const isState =
+                        /state|estado|empty|vazio|vacío|vacio|load|carreg|carg|error|erro|disabled|desativ|deshab/i.test(
+                          name
+                        );
+                      const newAltId = st.addScreenAlternative(
+                        sc.id,
+                        name,
+                        isState ? 'state' : 'visual',
+                        'default'
+                      );
+                      if (newAltId) handleChangePreviewAlt(sc.id, newAltId);
+                    })();
+                  },
+                },
+                {
+                  type: 'item',
+                  id: 'flow-node-rename',
+                  label:
+                    sc.kind === 'popup'
+                      ? t('contextMenu.renamePopup')
+                      : t('contextMenu.renameScreen'),
+                  icon: <Pencil className="w-3.5 h-3.5" />,
+                  onSelect: () => {
+                    void (async () => {
+                      const next = await openPromptDialog({
+                        title: t('contextMenu.rename'),
+                        message: t('contextMenu.rename'),
+                        defaultValue: sc.name,
+                        confirmLabel: t('common.rename'),
+                      });
+                      if (next?.trim()) st.renameScreen(sc.id, next.trim());
+                    })();
+                  },
+                },
+                {
+                  type: 'item',
+                  id: 'flow-node-dup',
+                  label:
+                    sc.kind === 'popup'
+                      ? t('contextMenu.duplicatePopup')
+                      : t('contextMenu.duplicateScreen'),
+                  icon: <Copy className="w-3.5 h-3.5" />,
+                  onSelect: () => st.duplicateScreen(sc.id),
+                },
+                {
+                  type: 'item',
+                  id: 'flow-node-kind',
+                  label:
+                    sc.kind === 'popup'
+                      ? t('contextMenu.convertToScreen')
+                      : t('contextMenu.convertToPopup'),
+                  icon:
+                    sc.kind === 'popup' ? (
+                      <Smartphone className="w-3.5 h-3.5" />
+                    ) : (
+                      <SquareStack className="w-3.5 h-3.5" />
+                    ),
+                  onSelect: () =>
+                    st.setScreenKind(
+                      sc.id,
+                      sc.kind === 'popup' ? 'screen' : 'popup'
+                    ),
+                },
+                ...(otherFeatures.length > 0
+                  ? [
+                      {
+                        type: 'submenu' as const,
+                        id: 'flow-node-move',
+                        label: t('contextMenu.moveToFeature'),
+                        icon: <FolderInput className="w-3.5 h-3.5" />,
+                        items: otherFeatures.map((f) => ({
+                          type: 'item' as const,
+                          id: `flow-mv-${f.id}`,
+                          label: f.name,
+                          onSelect: () => st.moveScreenToFeature(sc.id, f.id),
+                        })),
+                      },
+                    ]
+                  : []),
+                { type: 'separator' },
+                {
+                  type: 'item',
+                  id: 'flow-node-zoom',
+                  label: t('contextMenu.zoomToScreen'),
+                  icon: <Crosshair className="w-3.5 h-3.5" />,
+                  onSelect: () => controllerRef.current?.fitNode(sc.id),
+                },
+                { type: 'separator' },
+                {
+                  type: 'item',
+                  id: 'flow-node-delete',
+                  label: t('contextMenu.delete'),
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  danger: true,
+                  onSelect: () => void confirmAndDeleteScreens([sc.id], t),
+                },
+              ],
+              { testId: `ctx-flow-node-${sc.id}` }
+            );
+          }}
+          onSelectionContextMenu={(e, selectedNodes) => {
+            if (selectedNodes.length < 2) return;
+            const st = useStudioStore.getState();
+            const ids = selectedNodes.map((n) => n.id);
+            const allFeatures = project.featureOrder
+              .map((fid) => project.features[fid])
+              .filter((f): f is NonNullable<typeof f> => Boolean(f));
+            openContextMenuFromEvent(
+              e,
+              [
+                {
+                  type: 'label',
+                  text: t('contextMenu.selectedScreensCount', {
+                    count: ids.length,
+                  }),
+                },
+                ...(allFeatures.length > 1
+                  ? [
+                      {
+                        type: 'submenu' as const,
+                        id: 'flow-sel-move',
+                        label: t('contextMenu.moveCountToFeature', {
+                          count: ids.length,
+                        }),
+                        icon: <FolderInput className="w-3.5 h-3.5" />,
+                        items: allFeatures.map((f) => ({
+                          type: 'item' as const,
+                          id: `flow-sel-mv-${f.id}`,
+                          label: f.name,
+                          onSelect: () => {
+                            for (const id of ids) {
+                              st.moveScreenToFeature(id, f.id);
+                            }
+                          },
+                        })),
+                      },
+                    ]
+                  : []),
+                {
+                  type: 'item',
+                  id: 'flow-sel-arrange',
+                  label: t('flow.autoArrange'),
+                  icon: <LayoutGrid className="w-3.5 h-3.5" />,
+                  onSelect: () => handleAutoArrange(),
+                },
+                { type: 'separator' },
+                {
+                  type: 'item',
+                  id: 'flow-sel-delete',
+                  label: t('contextMenu.deleteCount', { count: ids.length }),
+                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                  danger: true,
+                  onSelect: () => void confirmAndDeleteScreens(ids, t),
+                },
+              ],
+              { testId: 'ctx-flow-selection' }
+            );
+          }}
+          onEdgeContextMenu={(e, edge) => {
+            const st = useStudioStore.getState();
+            const tr = project.transitions[edge.id];
+            if (!tr) return;
+            openContextMenuFromEvent(
+              e,
+              [
+                {
+                  type: 'item',
+                  id: 'flow-edge-label',
+                  label: t('contextMenu.editTransitionLabel'),
+                  icon: <Pencil className="w-3.5 h-3.5" />,
+                  onSelect: () => {
+                    void (async () => {
+                      const next = await openPromptDialog({
+                        title: t('contextMenu.editTransitionLabel'),
+                        message: t('contextMenu.transitionLabelPrompt'),
+                        defaultValue: tr.label ?? '',
+                        confirmLabel: t('common.save'),
+                        allowEmpty: true,
+                      });
+                      if (next !== null) {
+                        st.updateTransitionLabel(tr.id, next);
+                      }
+                    })();
+                  },
+                },
+                { type: 'separator' },
+                {
+                  type: 'item',
+                  id: 'flow-edge-src',
+                  label: t('contextMenu.goToSourceScreen'),
+                  icon: <Smartphone className="w-3.5 h-3.5" />,
+                  onSelect: () => {
+                    st.selectScreen(
+                      tr.sourceScreenId,
+                      tr.sourceAlternativeId ?? null
+                    );
+                    st.selectNodes([tr.sourceButtonNodeId]);
+                    st.setMode('design');
+                  },
+                },
+                ...(tr.targetScreenId
+                  ? [
+                      {
+                        type: 'item' as const,
+                        id: 'flow-edge-dst',
+                        label: t('contextMenu.goToTargetScreen'),
+                        icon: <Smartphone className="w-3.5 h-3.5" />,
+                        onSelect: () => {
+                          st.selectScreen(
+                            tr.targetScreenId!,
+                            tr.targetAlternativeId ?? null
+                          );
+                          st.setMode('design');
+                        },
+                      },
+                    ]
+                  : []),
+                { type: 'separator' },
+                {
+                  type: 'item',
+                  id: 'flow-edge-delete',
+                  label: t('contextMenu.removeTransition'),
+                  icon: <Unlink className="w-3.5 h-3.5" />,
+                  danger: true,
+                  onSelect: () => deleteTransition(tr.id),
+                },
+              ],
+              { testId: `ctx-flow-edge-${edge.id}` }
+            );
+          }}
           onEdgeClick={(_, edge) => {
             if (!isEditMode) {
               setFocusedEdgeId((prev) => (prev === edge.id ? null : edge.id));

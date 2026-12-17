@@ -1,7 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ScreenKind } from '@unity-ui-studio/schema';
-import { Activity, Monitor, Palette, Search, SquareStack, X } from 'lucide-react';
+import {
+  Activity,
+  GitBranch,
+  Monitor,
+  Palette,
+  Pencil,
+  Search,
+  SquareStack,
+  X,
+} from 'lucide-react';
 import { useStudioStore } from '../../../store/useStudioStore';
+import { openContextMenuFromEvent } from '../../../store/useContextMenuStore';
 import { useI18n } from '../../../i18n';
 import { FloatingPickerPopover } from './FloatingPickerPopover';
 import {
@@ -109,6 +119,60 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
       <div
         data-testid={testId}
         onClick={() => setOpen((v) => !v)}
+        onContextMenu={(e) => {
+          const st = useStudioStore.getState();
+          openContextMenuFromEvent(
+            e,
+            [
+              ...(selectedScreen
+                ? [
+                    { type: 'label' as const, text: selectedScreen.name },
+                    {
+                      type: 'item' as const,
+                      id: 'scrp-goto',
+                      label: t('contextMenu.goToSelectedScreen'),
+                      icon: <Pencil className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        st.selectScreen(
+                          selectedScreen.id,
+                          selectedAlternative?.id ?? null
+                        );
+                        st.setMode('design');
+                      },
+                    },
+                    {
+                      type: 'item' as const,
+                      id: 'scrp-flow',
+                      label: t('contextMenu.openInFlow'),
+                      icon: <GitBranch className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        st.setSelectedScreenIds([selectedScreen.id], { focus: true });
+                        st.setMode('flow');
+                      },
+                    },
+                    { type: 'separator' as const },
+                    {
+                      type: 'item' as const,
+                      id: 'scrp-clear',
+                      label: t('contextMenu.clearSelectionField'),
+                      icon: <X className="w-3.5 h-3.5" />,
+                      danger: true,
+                      onSelect: () => commitSelection(null, null),
+                    },
+                  ]
+                : [
+                    {
+                      type: 'item' as const,
+                      id: 'scrp-open',
+                      label: t('contextMenu.selectDestination'),
+                      icon: <Search className="w-3.5 h-3.5" />,
+                      onSelect: () => setOpen(true),
+                    },
+                  ]),
+            ],
+            { testId: 'ctx-screen-picker-field' }
+          );
+        }}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {
@@ -278,6 +342,37 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
                           onClick={() => {
                             commitSelection(sc.id, null);
                             setOpen(false);
+                          }}
+                          onContextMenu={(e) => {
+                            const st = useStudioStore.getState();
+                            openContextMenuFromEvent(
+                              e,
+                              [
+                                { type: 'label', text: sc.name },
+                                {
+                                  type: 'item',
+                                  id: 'scrp-item-select',
+                                  label: t('contextMenu.selectDestination'),
+                                  icon: <Monitor className="w-3.5 h-3.5" />,
+                                  onSelect: () => {
+                                    commitSelection(sc.id, null);
+                                    setOpen(false);
+                                  },
+                                },
+                                {
+                                  type: 'item',
+                                  id: 'scrp-item-edit',
+                                  label: t('contextMenu.openInDesign'),
+                                  icon: <Pencil className="w-3.5 h-3.5" />,
+                                  onSelect: () => {
+                                    setOpen(false);
+                                    st.selectScreen(sc.id, null);
+                                    st.setMode('design');
+                                  },
+                                },
+                              ],
+                              { testId: `ctx-screen-picker-item-${sc.id}` }
+                            );
                           }}
                           className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left text-xs cursor-pointer transition ${
                             isDefaultSelected

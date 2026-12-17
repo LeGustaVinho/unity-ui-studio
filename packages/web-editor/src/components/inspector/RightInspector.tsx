@@ -26,20 +26,30 @@ import {
   Box,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
+  Copy,
+  Crosshair,
   Eye,
   EyeOff,
   GitBranch,
   Package,
+  Paintbrush,
   Pencil,
   Plus,
   RotateCcw,
+  RotateCw,
   ShieldCheck,
   Sliders,
   Sparkles,
+  Trash2,
   Unlink,
   Upload,
 } from 'lucide-react';
 import { type TranslationKey, useI18n } from '../../i18n';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
+import { copyTextToClipboard } from '../../utils/clipboard';
+import { getNodeHierarchyPath } from '../../utils/assetPicker';
+import { rgbaToHex8 } from '../../utils/color';
 
 const ADDABLE_COMPONENTS: {
   type: UIComponentType;
@@ -296,7 +306,167 @@ export const RightInspector: React.FC = () => {
       className="bg-[#1c1d23] flex flex-col shrink-0 overflow-hidden"
     >
       {/* GameObject Header */}
-      <div className="p-3 border-b border-zinc-800 space-y-2">
+      <div
+        onContextMenu={(e) => {
+          const st = useStudioStore.getState();
+          const isRoot = selectedId === editableRootId;
+          const canPasteStyle = Boolean(st.styleClipboard && !ownership);
+          const hasStyleSource = selectedNode.components.some(
+            (c) => c.type === 'Image' || c.type === 'TMP_Text'
+          );
+          openContextMenuFromEvent(
+            e,
+            [
+              { type: 'label', text: selectedNode.name },
+              ...(st.componentClipboard && !ownership
+                ? (() => {
+                    const clipType = st.componentClipboard.type;
+                    const isGraphicType = (ct: string) =>
+                      ct === 'Image' || ct === 'RawImage' || ct === 'TMP_Text';
+                    const isLayoutType = (ct: string) =>
+                      ct === 'HorizontalLayoutGroup' ||
+                      ct === 'VerticalLayoutGroup' ||
+                      ct === 'GridLayoutGroup';
+                    const hasConflict =
+                      (isGraphicType(clipType) &&
+                        selectedNode.components.some(
+                          (c) => isGraphicType(c.type) && c.type !== clipType
+                        )) ||
+                      (isLayoutType(clipType) &&
+                        selectedNode.components.some(
+                          (c) => isLayoutType(c.type) && c.type !== clipType
+                        ));
+                    return [
+                      {
+                        type: 'item' as const,
+                        id: 'insp-paste-comp-new',
+                        label: t('contextMenu.pasteComponentAsNew', {
+                          type: clipType,
+                        }),
+                        icon: <ClipboardPaste className="w-3.5 h-3.5" />,
+                        disabled: hasConflict,
+                        onSelect: () => {
+                          if (st.pasteComponentAsNew(selectedId)) {
+                            st.showToast(
+                              t('contextMenu.toastComponentPasted', {
+                                type: clipType,
+                              })
+                            );
+                          }
+                        },
+                      },
+                    ];
+                  })()
+                : []),
+              ...(!ownership && filteredAddables.length > 0
+                ? [
+                    {
+                      type: 'submenu' as const,
+                      id: 'insp-add-comp',
+                      label: t('contextMenu.addComponent'),
+                      icon: <Plus className="w-3.5 h-3.5" />,
+                      items: filteredAddables.slice(0, 14).map((item) => ({
+                        type: 'item' as const,
+                        id: `insp-add-${item.type}`,
+                        label: item.type,
+                        onSelect: () => addComponentToNode(selectedId, item.type),
+                      })),
+                    },
+                  ]
+                : []),
+              ...(hasStyleSource
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'insp-copy-style',
+                      label: t('contextMenu.copyStyle'),
+                      icon: <Paintbrush className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        if (st.copyNodeStyle(selectedId)) {
+                          st.showToast(t('contextMenu.toastStyleCopied'));
+                        }
+                      },
+                    },
+                  ]
+                : []),
+              ...(canPasteStyle
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'insp-paste-style',
+                      label: t('contextMenu.pasteStyle'),
+                      icon: <Paintbrush className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        if (st.pasteNodeStyle([selectedId])) {
+                          st.showToast(t('contextMenu.toastStylePasted'));
+                        }
+                      },
+                    },
+                  ]
+                : []),
+              { type: 'separator' },
+              ...(!isRoot && !ownership
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'insp-dup',
+                      label: t('contextMenu.duplicate'),
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      shortcut: 'Mod+D',
+                      onSelect: () => st.duplicateSelectedNode(),
+                    },
+                    {
+                      type: 'item' as const,
+                      id: 'insp-tpl',
+                      label: t('contextMenu.createTemplate'),
+                      icon: <Package className="w-3.5 h-3.5" />,
+                      onSelect: () => groupNodeAsPrefab(selectedId),
+                    },
+                  ]
+                : []),
+              {
+                type: 'item',
+                id: 'insp-copy-name',
+                label: t('contextMenu.copyName'),
+                icon: <Copy className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void copyTextToClipboard(selectedNode.name).then((ok) => {
+                    if (ok) st.showToast(t('contextMenu.toastCopied'));
+                  });
+                },
+              },
+              {
+                type: 'item',
+                id: 'insp-copy-path',
+                label: t('contextMenu.copyHierarchyPath'),
+                icon: <Sliders className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  const p = getNodeHierarchyPath(expanded.nodes, selectedId);
+                  void copyTextToClipboard(p.fullPath).then((ok) => {
+                    if (ok) st.showToast(t('contextMenu.toastCopied'));
+                  });
+                },
+              },
+              ...(!isRoot && !ownership
+                ? [
+                    { type: 'separator' as const },
+                    {
+                      type: 'item' as const,
+                      id: 'insp-delete',
+                      label: t('contextMenu.delete'),
+                      icon: <Trash2 className="w-3.5 h-3.5" />,
+                      shortcut: 'Del',
+                      danger: true,
+                      onSelect: () => st.deleteNodes([selectedId]),
+                    },
+                  ]
+                : []),
+            ],
+            { testId: 'ctx-inspector-header' }
+          );
+        }}
+        className="p-3 border-b border-zinc-800 space-y-2"
+      >
         <div className="flex items-center gap-2">
           <input
             type="checkbox"
@@ -346,7 +516,78 @@ export const RightInspector: React.FC = () => {
 
         {/* Template Instance Bar */}
         {ownership && ownerPrefab && (
-          <div className="p-2 rounded-lg bg-purple-950/50 border border-purple-500/35 space-y-1.5 text-[11px]">
+          <div
+            onContextMenu={(e) => {
+              const st = useStudioStore.getState();
+              openContextMenuFromEvent(
+                e,
+                [
+                  { type: 'label', text: ownerPrefab.name },
+                  {
+                    type: 'item',
+                    id: 'tpl-bar-edit',
+                    label: t('contextMenu.editTemplateSource'),
+                    icon: <Pencil className="w-3.5 h-3.5" />,
+                    onSelect: () => openPrefabForEditing(ownerPrefab.id),
+                  },
+                  ...(!ownership.isInstanceRoot
+                    ? [
+                        {
+                          type: 'item' as const,
+                          id: 'tpl-bar-sel-root',
+                          label: t('contextMenu.selectInstanceRoot'),
+                          icon: <Crosshair className="w-3.5 h-3.5" />,
+                          onSelect: () => st.selectNodes([ownership.instanceRootId]),
+                        },
+                      ]
+                    : []),
+                  ...(overridesCount > 0
+                    ? [
+                        { type: 'separator' as const },
+                        {
+                          type: 'item' as const,
+                          id: 'tpl-bar-apply',
+                          label: t('contextMenu.applyOverrides'),
+                          icon: <Upload className="w-3.5 h-3.5" />,
+                          onSelect: () =>
+                            applyPrefabOverridesToSource(ownership.instanceRootId),
+                        },
+                        {
+                          type: 'item' as const,
+                          id: 'tpl-bar-revert',
+                          label: t('contextMenu.revertOverrides'),
+                          icon: <RotateCcw className="w-3.5 h-3.5" />,
+                          onSelect: () =>
+                            revertAllPrefabOverrides(ownership.instanceRootId),
+                        },
+                      ]
+                    : []),
+                  { type: 'separator' },
+                  {
+                    type: 'item',
+                    id: 'tpl-bar-copy-name',
+                    label: t('contextMenu.copyName'),
+                    icon: <Copy className="w-3.5 h-3.5" />,
+                    onSelect: () => {
+                      void copyTextToClipboard(ownerPrefab.name).then((ok) => {
+                        if (ok) st.showToast(t('contextMenu.toastCopied'));
+                      });
+                    },
+                  },
+                  {
+                    type: 'item',
+                    id: 'tpl-bar-unpack',
+                    label: t('contextMenu.unpackTemplate'),
+                    icon: <Unlink className="w-3.5 h-3.5" />,
+                    danger: true,
+                    onSelect: () => unpackPrefabInstance(ownership.instanceRootId),
+                  },
+                ],
+                { testId: 'ctx-template-instance-bar' }
+              );
+            }}
+            className="p-2 rounded-lg bg-purple-950/50 border border-purple-500/35 space-y-1.5 text-[11px]"
+          >
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-purple-200 font-medium truncate">
                 <Box className="w-3.5 h-3.5 text-purple-400 shrink-0" />
@@ -403,6 +644,125 @@ export const RightInspector: React.FC = () => {
         {/* Unity Prefab Link Inspector Card */}
         {!editingPrefab && activeScreen?.unityPrefabLink && (
           <div
+            onContextMenu={(e) => {
+              const link = activeScreen.unityPrefabLink!;
+              const st = useStudioStore.getState();
+              openContextMenuFromEvent(
+                e,
+                [
+                  {
+                    type: 'item',
+                    id: 'insp-ul-mode',
+                    label:
+                      link.mode === 'direct'
+                        ? t('inspector.switchToVariant')
+                        : t('inspector.switchToDirect'),
+                    icon:
+                      link.mode === 'direct' ? (
+                        <GitBranch className="w-3.5 h-3.5" />
+                      ) : (
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                      ),
+                    danger: link.mode !== 'direct',
+                    onSelect: () => {
+                      if (link.mode === 'direct') {
+                        setScreenUnityPrefabLinkMode(activeScreen.id, 'variant');
+                      } else {
+                        void (async () => {
+                          const ok = await openConfirmDialog({
+                            title: t('dialog.switchToDirectTitle'),
+                            message: t('inspector.switchToDirectConfirm', {
+                              screenName: activeScreen.name,
+                              asset: link.unityAssetPath ?? link.sourcePrefabName,
+                              guid: link.unityPrefabGuid,
+                            }),
+                            confirmLabel: t('inspector.switchToDirect'),
+                            tone: 'danger',
+                          });
+                          if (ok) {
+                            setScreenUnityPrefabLinkMode(activeScreen.id, 'direct');
+                          }
+                        })();
+                      }
+                    },
+                  },
+                  {
+                    type: 'item',
+                    id: 'insp-ul-revert',
+                    label: t('inspector.revertAllChanges'),
+                    icon: <RotateCcw className="w-3.5 h-3.5" />,
+                    onSelect: () => {
+                      void (async () => {
+                        const ok = await openConfirmDialog({
+                          title: t('dialog.revertUnityPrefabTitle'),
+                          message: t('inspector.revertUnityPrefabConfirm', {
+                            screenName: activeScreen.name,
+                            asset: link.unityAssetPath ?? link.sourcePrefabName,
+                          }),
+                          confirmLabel: t('inspector.revertAllChanges'),
+                          tone: 'warning',
+                        });
+                        if (ok) {
+                          await revertScreenFromUnityPrefab(
+                            activeScreen.id,
+                            activeAlternativeId
+                          );
+                        }
+                      })();
+                    },
+                  },
+                  { type: 'separator' },
+                  ...(link.unityAssetPath
+                    ? [
+                        {
+                          type: 'item' as const,
+                          id: 'insp-ul-path',
+                          label: t('contextMenu.copyAssetPath'),
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            void copyTextToClipboard(link.unityAssetPath!).then((ok) => {
+                              if (ok) st.showToast(t('contextMenu.toastCopied'));
+                            });
+                          },
+                        },
+                      ]
+                    : []),
+                  {
+                    type: 'item',
+                    id: 'insp-ul-guid',
+                    label: t('contextMenu.copyGuid'),
+                    icon: <Copy className="w-3.5 h-3.5" />,
+                    onSelect: () => {
+                      void copyTextToClipboard(link.unityPrefabGuid).then((ok) => {
+                        if (ok) st.showToast(t('contextMenu.toastCopied'));
+                      });
+                    },
+                  },
+                  { type: 'separator' },
+                  {
+                    type: 'item',
+                    id: 'insp-ul-unlink',
+                    label: t('inspector.unlink'),
+                    icon: <Unlink className="w-3.5 h-3.5" />,
+                    danger: true,
+                    onSelect: () => {
+                      void (async () => {
+                        const ok = await openConfirmDialog({
+                          title: t('dialog.unlinkPrefabTitle'),
+                          message: t('inspector.unlinkConfirm', {
+                            screenName: activeScreen.name,
+                          }),
+                          confirmLabel: t('inspector.unlink'),
+                          tone: 'warning',
+                        });
+                        if (ok) unlinkScreenFromUnityPrefab(activeScreen.id);
+                      })();
+                    },
+                  },
+                ],
+                { testId: 'ctx-inspector-unity-link' }
+              );
+            }}
             className={`border-b border-zinc-800 p-3 space-y-2 text-[11px] ${
               activeScreen.unityPrefabLink.mode === 'direct'
                 ? 'bg-red-950/35'
@@ -562,6 +922,55 @@ export const RightInspector: React.FC = () => {
             <button
               type="button"
               onClick={() => setCanvasPanelOpen((v) => !v)}
+              onContextMenu={(e) => {
+                const st = useStudioStore.getState();
+                const refRes = project.canvasConfig.referenceResolution;
+                openContextMenuFromEvent(
+                  e,
+                  [
+                    {
+                      type: 'submenu',
+                      id: 'cs-ref-presets',
+                      label: t('contextMenu.referenceResPresets'),
+                      icon: <Sliders className="w-3.5 h-3.5" />,
+                      items: [
+                        { label: '1080×1920', x: 1080, y: 1920 },
+                        { label: '1080×2160', x: 1080, y: 2160 },
+                        { label: '1170×2532', x: 1170, y: 2532 },
+                        { label: '1920×1080', x: 1920, y: 1080 },
+                      ].map((p) => ({
+                        type: 'item',
+                        id: `cs-ref-${p.label}`,
+                        label: p.label,
+                        checked: refRes.x === p.x && refRes.y === p.y,
+                        onSelect: () =>
+                          updateCanvasConfig({
+                            referenceResolution: { x: p.x, y: p.y },
+                          }),
+                      })),
+                    },
+                    {
+                      type: 'item',
+                      id: 'cs-flip-ref',
+                      label: t('contextMenu.flipReferenceRes'),
+                      icon: <RotateCw className="w-3.5 h-3.5" />,
+                      onSelect: () =>
+                        updateCanvasConfig({
+                          referenceResolution: { x: refRes.y, y: refRes.x },
+                        }),
+                    },
+                    { type: 'separator' },
+                    {
+                      type: 'item',
+                      id: 'cs-reset',
+                      label: t('contextMenu.resetCanvasScaler'),
+                      icon: <RotateCcw className="w-3.5 h-3.5" />,
+                      onSelect: () => st.resetCanvasConfig(),
+                    },
+                  ],
+                  { testId: 'ctx-canvas-scaler' }
+                );
+              }}
               className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-semibold text-indigo-300 hover:bg-indigo-950/30 cursor-pointer"
             >
               <span className="flex items-center gap-1.5">
@@ -595,7 +1004,62 @@ export const RightInspector: React.FC = () => {
             <div className="text-[11px] font-semibold uppercase text-amber-300">
               {t('inspector.popupOverlaySettings')}
             </div>
-            <div className="flex items-center justify-between">
+            <div
+              onContextMenu={(e) => {
+                const st = useStudioStore.getState();
+                const curColor = activePopupOptions.backdropColor;
+                const curHex = rgbaToHex8(curColor);
+                openContextMenuFromEvent(
+                  e,
+                  [
+                    {
+                      type: 'item',
+                      id: 'pop-bg-copy',
+                      label: t('contextMenu.copyColorHex', { hex: curHex }),
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        st.setColorClipboard(curColor);
+                        void copyTextToClipboard(curHex).then((ok) => {
+                          if (ok)
+                            st.showToast(
+                              t('contextMenu.toastColorCopied', { hex: curHex })
+                            );
+                        });
+                      },
+                    },
+                    ...(st.colorClipboard
+                      ? [
+                          {
+                            type: 'item' as const,
+                            id: 'pop-bg-paste',
+                            label: t('contextMenu.pasteColor', {
+                              hex: rgbaToHex8(st.colorClipboard),
+                            }),
+                            icon: <ClipboardPaste className="w-3.5 h-3.5" />,
+                            onSelect: () =>
+                              updatePopupOptions(activeScreen.id, {
+                                backdropColor: { ...st.colorClipboard! },
+                              }),
+                          },
+                        ]
+                      : []),
+                    { type: 'separator' },
+                    {
+                      type: 'item',
+                      id: 'pop-bg-default',
+                      label: t('common.reset'),
+                      icon: <RotateCcw className="w-3.5 h-3.5" />,
+                      onSelect: () =>
+                        updatePopupOptions(activeScreen.id, {
+                          backdropColor: { r: 0.03, g: 0.04, b: 0.08, a: 0.65 },
+                        }),
+                    },
+                  ],
+                  { testId: 'ctx-popup-backdrop-color' }
+                );
+              }}
+              className="flex items-center justify-between"
+            >
               <span className="text-[11px] text-zinc-400">
                 {t('inspector.backdropDim')}
               </span>
@@ -673,7 +1137,33 @@ export const RightInspector: React.FC = () => {
 
         {/* Special FX / Custom Shader Notice (Unity-only; no browser shader preview) */}
         {specialFx.hasSpecialFx && (
-          <div className="border-b border-zinc-800 p-3 bg-fuchsia-950/20 space-y-1.5 text-[11px]">
+          <div
+            onContextMenu={(e) => {
+              const st = useStudioStore.getState();
+              const fxText = [
+                ...specialFx.materials.map((m) => `Shader: ${m}`),
+                ...specialFx.fxComponents.map((f) => `FX: ${f}`),
+              ].join('\n');
+              openContextMenuFromEvent(
+                e,
+                [
+                  {
+                    type: 'item',
+                    id: 'sfx-copy',
+                    label: t('contextMenu.copySpecialFx'),
+                    icon: <Copy className="w-3.5 h-3.5" />,
+                    onSelect: () => {
+                      void copyTextToClipboard(fxText).then((ok) => {
+                        if (ok) st.showToast(t('contextMenu.toastCopied'));
+                      });
+                    },
+                  },
+                ],
+                { testId: 'ctx-special-fx' }
+              );
+            }}
+            className="border-b border-zinc-800 p-3 bg-fuchsia-950/20 space-y-1.5 text-[11px]"
+          >
             <div className="flex items-center gap-1.5 text-fuchsia-300 font-semibold">
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
               {t('inspector.specialFxTitle')}
@@ -704,7 +1194,36 @@ export const RightInspector: React.FC = () => {
 
         {/* Preserved Unity Round-Trip Metadata (read-only indicator) */}
         {hasPreservedInfo && preservedData && (
-          <div className="border-b border-zinc-800 p-3 bg-emerald-950/15 space-y-1.5 text-[11px]">
+          <div
+            onContextMenu={(e) => {
+              const st = useStudioStore.getState();
+              const lines: string[] = [];
+              if (preservedData.tag) lines.push(`Tag: ${preservedData.tag}`);
+              if (preservedData.layer !== undefined)
+                lines.push(`Layer: ${preservedData.layer}`);
+              for (const c of preservedData.customComponents ?? []) {
+                lines.push(`Component: ${c.typeName || c.shortName}`);
+              }
+              openContextMenuFromEvent(
+                e,
+                [
+                  {
+                    type: 'item',
+                    id: 'pres-copy',
+                    label: t('contextMenu.copyPreservedMetadata'),
+                    icon: <Copy className="w-3.5 h-3.5" />,
+                    onSelect: () => {
+                      void copyTextToClipboard(lines.join('\n')).then((ok) => {
+                        if (ok) st.showToast(t('contextMenu.toastCopied'));
+                      });
+                    },
+                  },
+                ],
+                { testId: 'ctx-preserved-data' }
+              );
+            }}
+            className="border-b border-zinc-800 p-3 bg-emerald-950/15 space-y-1.5 text-[11px]"
+          >
             <div className="flex items-center gap-1.5 text-emerald-300 font-semibold">
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               {t('inspector.preservedDataTitle')}

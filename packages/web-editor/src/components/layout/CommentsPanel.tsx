@@ -23,6 +23,8 @@ import {
   useStudioStore,
 } from '../../store/useStudioStore';
 import { openConfirmDialog } from '../../store/useDialogStore';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
+import { buildCommentContextMenuEntries } from '../../utils/commentContextMenuBuilder';
 import { getCachedExpandedTree } from '../../utils/layoutCache';
 import {
   COMMENT_CATEGORIES,
@@ -499,6 +501,26 @@ export const CommentsPanel: React.FC = () => {
                 key={comment.id}
                 data-testid={`comment-list-item-${comment.id}`}
                 onClick={() => focusComment(screen.id, comment.id)}
+                onContextMenu={(e) => {
+                  openContextMenuFromEvent(
+                    e,
+                    buildCommentContextMenuEntries({
+                      screenId: screen.id,
+                      comment,
+                      hasAttachedNodeOnCanvas: Boolean(targetNodeName && comment.nodeId),
+                      onFocusOnCanvas: () => focusComment(screen.id, comment.id),
+                      onSelectAttachedNode:
+                        targetNodeName && comment.nodeId
+                          ? (nid) => {
+                              const st = useStudioStore.getState();
+                              st.selectScreen(screen.id, comment.alternativeId ?? null);
+                              st.selectNodes([nid]);
+                            }
+                          : undefined,
+                    }),
+                    { testId: `ctx-comment-list-${comment.id}` }
+                  );
+                }}
                 onMouseEnter={() => setHoveredCommentId(comment.id)}
                 onMouseLeave={() => setHoveredCommentId(null)}
                 className={`group rounded-lg border p-2.5 space-y-1.5 cursor-pointer transition ${

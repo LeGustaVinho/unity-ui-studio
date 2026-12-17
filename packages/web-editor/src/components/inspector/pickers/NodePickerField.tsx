@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { UIComponentType, UINode } from '@unity-ui-studio/schema';
 import {
   Box,
+  Copy,
+  Crosshair,
+  FolderKanban,
   Image as ImageIcon,
   Layers,
   MousePointerClick,
@@ -12,6 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../../../i18n';
+import { useStudioStore } from '../../../store/useStudioStore';
+import { openContextMenuFromEvent } from '../../../store/useContextMenuStore';
+import { copyTextToClipboard } from '../../../utils/clipboard';
 import { FloatingPickerPopover } from './FloatingPickerPopover';
 import {
   buildNodePickerEntries,
@@ -173,6 +179,48 @@ export const NodePickerField: React.FC<NodePickerFieldProps> = ({
           onChange(entry.node.id);
           setOpen(false);
         }}
+        onContextMenu={(e) => {
+          const st = useStudioStore.getState();
+          const fullPath = getNodeHierarchyPath(allNodes, entry.node.id);
+          openContextMenuFromEvent(
+            e,
+            [
+              { type: 'label', text: entry.node.name },
+              {
+                type: 'item',
+                id: 'np-row-link',
+                label: t('contextMenu.linkThisNode'),
+                icon: <Box className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  onChange(entry.node.id);
+                  setOpen(false);
+                },
+              },
+              {
+                type: 'item',
+                id: 'np-row-select',
+                label: t('contextMenu.selectReferencedNode'),
+                icon: <Crosshair className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  setOpen(false);
+                  st.selectNodes([entry.node.id]);
+                },
+              },
+              {
+                type: 'item',
+                id: 'np-row-copy-path',
+                label: t('contextMenu.copyHierarchyPath'),
+                icon: <Copy className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  void copyTextToClipboard(fullPath.fullPath).then((ok) => {
+                    if (ok) st.showToast(t('contextMenu.toastCopied'));
+                  });
+                },
+              },
+            ],
+            { testId: `ctx-node-picker-row-${entry.node.id}` }
+          );
+        }}
         className={`w-full text-left px-2.5 py-1.5 rounded-lg border flex items-start gap-2 cursor-pointer transition ${
           isSelected
             ? 'bg-blue-500/20 border-blue-400/80'
@@ -234,6 +282,63 @@ export const NodePickerField: React.FC<NodePickerFieldProps> = ({
       <div
         data-testid={testId}
         onClick={() => setOpen((v) => !v)}
+        onContextMenu={(e) => {
+          const st = useStudioStore.getState();
+          openContextMenuFromEvent(
+            e,
+            [
+              ...(selectedNode
+                ? [
+                    { type: 'label' as const, text: selectedNode.name },
+                    {
+                      type: 'item' as const,
+                      id: 'np-field-ping',
+                      label: t('contextMenu.selectReferencedNode'),
+                      icon: <Crosshair className="w-3.5 h-3.5" />,
+                      onSelect: () => st.selectNodes([selectedNode.id]),
+                    },
+                    {
+                      type: 'item' as const,
+                      id: 'np-field-reveal',
+                      label: t('contextMenu.revealInHierarchy'),
+                      icon: <FolderKanban className="w-3.5 h-3.5" />,
+                      onSelect: () => st.revealNodeInHierarchy(selectedNode.id),
+                    },
+                    {
+                      type: 'item' as const,
+                      id: 'np-field-copy-path',
+                      label: t('contextMenu.copyHierarchyPath'),
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        const path = getNodeHierarchyPath(allNodes, selectedNode.id);
+                        void copyTextToClipboard(path.fullPath).then((ok) => {
+                          if (ok) st.showToast(t('contextMenu.toastCopied'));
+                        });
+                      },
+                    },
+                    { type: 'separator' as const },
+                    {
+                      type: 'item' as const,
+                      id: 'np-field-clear',
+                      label: t('contextMenu.clearReference'),
+                      icon: <X className="w-3.5 h-3.5" />,
+                      danger: true,
+                      onSelect: () => onChange(null),
+                    },
+                  ]
+                : [
+                    {
+                      type: 'item' as const,
+                      id: 'np-field-open',
+                      label: t('contextMenu.selectReferencedNode'),
+                      icon: <Search className="w-3.5 h-3.5" />,
+                      onSelect: () => setOpen(true),
+                    },
+                  ]),
+            ],
+            { testId: 'ctx-node-picker-field' }
+          );
+        }}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {

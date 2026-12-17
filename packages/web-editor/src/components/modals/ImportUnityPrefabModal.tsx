@@ -2,8 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ScreenKind, UnityPrefabImportMode } from '@unity-ui-studio/schema';
 import { useStudioStore } from '../../store/useStudioStore';
 import { useI18n } from '../../i18n';
+import { copyTextToClipboard } from '../../utils/clipboard';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
 import {
   AlertTriangle,
+  Check,
+  Copy,
   GitBranch,
   Info,
   Link2,
@@ -34,6 +38,7 @@ export const ImportUnityPrefabModal: React.FC = () => {
   const closeModal = useStudioStore((s) => s.closeImportUnityPrefabModal);
   const importPrefabAsScreen = useStudioStore((s) => s.importPrefabAsScreen);
   const setUnitySyncModalOpen = useStudioStore((s) => s.setUnitySyncModalOpen);
+  const showToast = useStudioStore((s) => s.showToast);
 
   const [search, setSearch] = useState('');
   const [selectedPrefabId, setSelectedPrefabId] = useState<string>('');
@@ -295,6 +300,47 @@ export const ImportUnityPrefabModal: React.FC = () => {
                           key={p.id}
                           type="button"
                           onClick={() => handleSelectPrefab(p)}
+                          onContextMenu={(e) => {
+                            openContextMenuFromEvent(e, [
+                              {
+                                type: 'item',
+                                id: 'select-prefab',
+                                label: t('common.use'),
+                                icon: <Check className="w-3.5 h-3.5" />,
+                                checked: active,
+                                onSelect: () => handleSelectPrefab(p),
+                              },
+                              { type: 'separator', id: 'sep-imp' },
+                              ...(p.unityAssetPath
+                                ? [
+                                    {
+                                      type: 'item' as const,
+                                      id: 'copy-asset-path',
+                                      label: t('contextMenu.copyAssetPath'),
+                                      icon: <Copy className="w-3.5 h-3.5" />,
+                                      onSelect: () => {
+                                        void copyTextToClipboard(
+                                          p.unityAssetPath!
+                                        );
+                                        showToast(t('contextMenu.toastCopied'));
+                                      },
+                                    },
+                                  ]
+                                : []),
+                              {
+                                type: 'item',
+                                id: 'copy-guid',
+                                label: t('contextMenu.copyGuid'),
+                                icon: <Copy className="w-3.5 h-3.5" />,
+                                onSelect: () => {
+                                  void copyTextToClipboard(
+                                    p.unityPrefabGuid
+                                  );
+                                  showToast(t('contextMenu.toastCopied'));
+                                },
+                              },
+                            ]);
+                          }}
                           className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${
                             active
                               ? 'bg-blue-600/20 text-white'

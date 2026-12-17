@@ -170,6 +170,7 @@ interface NodeRendererProps {
   showSpecialFxPlaceholders?: boolean;
   onNodePointerDown?: (e: React.PointerEvent, nodeId: string) => void;
   onNodeDoubleClick?: (e: React.MouseEvent, nodeId: string) => void;
+  onNodeContextMenu?: (e: React.MouseEvent, nodeId: string) => void;
 }
 
 function multiplyRgba(a: RGBA, b: RGBA): RGBA {
@@ -195,6 +196,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   showSpecialFxPlaceholders = true,
   onNodePointerDown,
   onNodeDoubleClick,
+  onNodeContextMenu,
 }) => {
   const node = nodes[nodeId];
   const rect = layout[nodeId];
@@ -563,6 +565,11 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
         }
       }}
       onWheel={handleWheel}
+      onContextMenu={
+        !interactive && onNodeContextMenu
+          ? (e) => onNodeContextMenu(e, nodeId)
+          : undefined
+      }
       onDoubleClick={(e) => {
         if (!interactive) onNodeDoubleClick?.(e, nodeId);
       }}
@@ -626,6 +633,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
             showSpecialFxPlaceholders={showSpecialFxPlaceholders}
             onNodePointerDown={onNodePointerDown}
             onNodeDoubleClick={onNodeDoubleClick}
+            onNodeContextMenu={onNodeContextMenu}
           />
         );
 

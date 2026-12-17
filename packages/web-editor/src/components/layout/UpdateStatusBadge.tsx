@@ -2,18 +2,51 @@ import React from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
+  ExternalLink,
+  Info,
   Loader2,
+  RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useUpdateStore } from '../../store/useUpdateStore';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
 
 export const UpdateStatusBadge: React.FC = () => {
   const { t } = useI18n();
   const status = useUpdateStore((s) => s.status);
   const setModalOpen = useUpdateStore((s) => s.setModalOpen);
+  const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
+  const openReleasePage = useUpdateStore((s) => s.openReleasePage);
 
   if (!status) return null;
+
+  const handleContextMenu = (e: React.MouseEvent) => {
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'view-details',
+        label: t('contextMenu.viewUpdateDetails'),
+        icon: <Info className="w-3.5 h-3.5" />,
+        onSelect: () => setModalOpen(true),
+      },
+      {
+        type: 'item',
+        id: 'check-updates',
+        label: t('contextMenu.checkUpdatesNow'),
+        icon: <RefreshCw className="w-3.5 h-3.5" />,
+        onSelect: () => void checkForUpdates(),
+      },
+      { type: 'separator', id: 'sep-upd' },
+      {
+        type: 'item',
+        id: 'open-releases',
+        label: t('contextMenu.openReleasePage'),
+        icon: <ExternalLink className="w-3.5 h-3.5" />,
+        onSelect: () => void openReleasePage(),
+      },
+    ]);
+  };
 
   if (status.phase === 'downloading') {
     const pct = status.progress?.percent ?? 0;
@@ -21,6 +54,7 @@ export const UpdateStatusBadge: React.FC = () => {
       <button
         type="button"
         onClick={() => setModalOpen(true)}
+        onContextMenu={handleContextMenu}
         title={t('updater.badge.downloadingTooltip', {
           version: status.availableVersion ?? '',
           percent: pct,
@@ -38,6 +72,7 @@ export const UpdateStatusBadge: React.FC = () => {
       <button
         type="button"
         onClick={() => setModalOpen(true)}
+        onContextMenu={handleContextMenu}
         title={t('updater.badge.readyTooltip', {
           version: status.availableVersion,
         })}
@@ -56,6 +91,7 @@ export const UpdateStatusBadge: React.FC = () => {
       <button
         type="button"
         onClick={() => setModalOpen(true)}
+        onContextMenu={handleContextMenu}
         title={t('updater.badge.shellTooltip', {
           version: status.availableVersion,
         })}
@@ -74,6 +110,7 @@ export const UpdateStatusBadge: React.FC = () => {
       <button
         type="button"
         onClick={() => setModalOpen(true)}
+        onContextMenu={handleContextMenu}
         title={t('updater.badge.rollbackTooltip', {
           failedVersion: status.rollbackNotice.failedVersion,
           restoredVersion: status.rollbackNotice.restoredVersion,

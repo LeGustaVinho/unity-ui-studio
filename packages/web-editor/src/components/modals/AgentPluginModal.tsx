@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   Loader2,
   RefreshCw,
   Sparkles,
@@ -21,6 +22,7 @@ import {
 } from '../../services/bridgeApi';
 import { useI18n } from '../../i18n';
 import { copyTextToClipboard } from '../../utils/clipboard';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
 
 export const AgentPluginModal: React.FC = () => {
   const { t } = useI18n();
@@ -261,6 +263,79 @@ export const AgentPluginModal: React.FC = () => {
                   <div
                     key={agent.id}
                     data-testid={`agent-card-${agent.id}`}
+                    onContextMenu={(e) => {
+                      const canReveal = Boolean(
+                        agent.installPath && window.uistudioDesktop?.revealPath
+                      );
+                      const installLabel = agent.installed
+                        ? agent.updateAvailable
+                          ? t('agentPlugin.modal.updateOne')
+                          : t('agentPlugin.modal.reinstallOne')
+                        : t('agentPlugin.modal.installOne');
+                      openContextMenuFromEvent(e, [
+                        {
+                          type: 'item',
+                          id: 'install-agent',
+                          label: installLabel,
+                          icon: <Download className="w-3.5 h-3.5" />,
+                          disabled:
+                            anyBusy ||
+                            !report?.pluginSourceAvailable ||
+                            !bridgeOnline,
+                          onSelect: () =>
+                            void handleInstall([agent.id], `install:${agent.id}`),
+                        },
+                        {
+                          type: 'item',
+                          id: 'uninstall-agent',
+                          label: t('agentPlugin.modal.uninstallOne'),
+                          icon: <Trash2 className="w-3.5 h-3.5" />,
+                          danger: true,
+                          hidden: !agent.installed,
+                          disabled: anyBusy || !bridgeOnline,
+                          onSelect: () => void handleUninstall(agent),
+                        },
+                        { type: 'separator', id: 'sep-agent-1' },
+                        {
+                          type: 'item',
+                          id: 'reveal-agent-path',
+                          label: t('contextMenu.revealInOs'),
+                          icon: <ExternalLink className="w-3.5 h-3.5" />,
+                          hidden: !canReveal,
+                          onSelect: () => {
+                            if (agent.installPath) {
+                              void window.uistudioDesktop?.revealPath?.(
+                                agent.installPath
+                              );
+                            }
+                          },
+                        },
+                        {
+                          type: 'item',
+                          id: 'copy-agent-path',
+                          label: t('contextMenu.copyInstallPath'),
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          hidden: !agent.installPath,
+                          onSelect: () => {
+                            if (!agent.installPath) return;
+                            void copyTextToClipboard(agent.installPath);
+                            showToast(t('contextMenu.toastCopied'));
+                          },
+                        },
+                        {
+                          type: 'item',
+                          id: 'copy-agent-cmd',
+                          label: t('contextMenu.copyMarketplaceCmd'),
+                          icon: <Terminal className="w-3.5 h-3.5" />,
+                          hidden: !agent.marketplaceCommand,
+                          onSelect: () => {
+                            if (!agent.marketplaceCommand) return;
+                            void copyTextToClipboard(agent.marketplaceCommand);
+                            showToast(t('contextMenu.toastCopied'));
+                          },
+                        },
+                      ]);
+                    }}
                     className={`rounded-lg border p-3.5 transition ${
                       isChecked
                         ? 'bg-zinc-900/90 border-blue-500/40'

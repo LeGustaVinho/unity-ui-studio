@@ -9,9 +9,31 @@ import {
 } from '@unity-ui-studio/schema';
 import { ComputedRect } from '@unity-ui-studio/layout-engine';
 import { useStudioStore } from '../../store/useStudioStore';
-import { hexToRgba, rgbaToHex } from '../../utils/color';
-import { ArrowRight, Plus, Trash2, X } from 'lucide-react';
+import { hexToRgba, rgbaToHex, rgbaToHex8 } from '../../utils/color';
+import {
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
+  ClipboardPaste,
+  Copy,
+  Image as ImageIcon,
+  Maximize2,
+  Palette,
+  Plus,
+  Power,
+  RotateCcw,
+  Scissors,
+  Sliders,
+  Star,
+  Trash2,
+  Type,
+  Unlink,
+  X,
+} from 'lucide-react';
 import { type TranslationKey, useI18n } from '../../i18n';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import { SpritePickerField } from './pickers/SpritePickerField';
 import { FontPickerField } from './pickers/FontPickerField';
 import { NodePickerField } from './pickers/NodePickerField';
@@ -127,10 +149,104 @@ const TmpRichTextField: React.FC<{
 const PaddingEditor: React.FC<{
   padding: LayoutPadding;
   onChange: (side: keyof LayoutPadding, val: number) => void;
-}> = ({ padding, onChange }) => {
+  onChangeAll?: (next: LayoutPadding) => void;
+}> = ({ padding, onChange, onChangeAll }) => {
   const { t } = useI18n();
+  const applyAll = (next: LayoutPadding) => {
+    if (onChangeAll) {
+      onChangeAll(next);
+    } else {
+      onChange('left', next.left);
+      onChange('right', next.right);
+      onChange('top', next.top);
+      onChange('bottom', next.bottom);
+    }
+  };
   return (
-    <div className="space-y-1">
+    <div
+      className="space-y-1"
+      onContextMenu={(e) => {
+        const st = useStudioStore.getState();
+        openContextMenuFromEvent(
+          e,
+          [
+            {
+              type: 'submenu',
+              id: 'pad-presets',
+              label: t('contextMenu.paddingPresets'),
+              icon: <Sliders className="w-3.5 h-3.5" />,
+              items: [0, 8, 12, 16, 24, 32].map((px) => ({
+                type: 'item',
+                id: `pad-preset-${px}`,
+                label: `${px}px`,
+                checked:
+                  padding.left === px &&
+                  padding.right === px &&
+                  padding.top === px &&
+                  padding.bottom === px,
+                onSelect: () =>
+                  applyAll({ left: px, right: px, top: px, bottom: px }),
+              })),
+            },
+            {
+              type: 'item',
+              id: 'pad-equalize',
+              label: t('contextMenu.equalizePadding', { val: padding.left }),
+              onSelect: () =>
+                applyAll({
+                  left: padding.left,
+                  right: padding.left,
+                  top: padding.left,
+                  bottom: padding.left,
+                }),
+            },
+            {
+              type: 'item',
+              id: 'pad-mirror',
+              label: t('contextMenu.mirrorPadding'),
+              onSelect: () =>
+                applyAll({
+                  left: padding.left,
+                  right: padding.left,
+                  top: padding.top,
+                  bottom: padding.top,
+                }),
+            },
+            { type: 'separator' },
+            {
+              type: 'item',
+              id: 'pad-copy',
+              label: t('contextMenu.copyPadding'),
+              icon: <Copy className="w-3.5 h-3.5" />,
+              onSelect: () => {
+                st.setPaddingClipboard(padding);
+                st.showToast(t('contextMenu.toastPaddingCopied'));
+              },
+            },
+            {
+              type: 'item',
+              id: 'pad-paste',
+              label: t('contextMenu.pastePadding'),
+              icon: <ClipboardPaste className="w-3.5 h-3.5" />,
+              disabled: !st.paddingClipboard,
+              onSelect: () => {
+                if (st.paddingClipboard) applyAll({ ...st.paddingClipboard });
+              },
+            },
+            { type: 'separator' },
+            {
+              type: 'item',
+              id: 'pad-zero',
+              label: t('contextMenu.zeroPadding'),
+              icon: <RotateCcw className="w-3.5 h-3.5" />,
+              onSelect: () =>
+                applyAll({ left: 0, right: 0, top: 0, bottom: 0 }),
+            },
+          ],
+          { testId: 'ctx-padding-editor' }
+        );
+      }}
+    >
       <span className="text-[11px] text-zinc-400">
         {t('components.layout.padding')}
       </span>
@@ -245,7 +361,88 @@ const ColorRow: React.FC<{
 }> = ({ label, color, onChange }) => {
   const { t } = useI18n();
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div
+      onContextMenu={(e) => {
+        const st = useStudioStore.getState();
+        const hex8 = rgbaToHex8(color);
+        openContextMenuFromEvent(
+          e,
+          [
+            {
+              type: 'item',
+              id: 'color-copy-hex',
+              label: t('contextMenu.copyColorHex', { hex: hex8 }),
+              icon: <Copy className="w-3.5 h-3.5" />,
+              onSelect: () => {
+                st.setColorClipboard(color);
+                void copyTextToClipboard(hex8).then((ok) => {
+                  if (ok) {
+                    st.showToast(
+                      t('contextMenu.toastColorCopied', { hex: hex8 })
+                    );
+                  }
+                });
+              },
+            },
+            ...(st.colorClipboard
+              ? [
+                  {
+                    type: 'item' as const,
+                    id: 'color-paste',
+                    label: t('contextMenu.pasteColor', {
+                      hex: rgbaToHex8(st.colorClipboard),
+                    }),
+                    icon: <ClipboardPaste className="w-3.5 h-3.5" />,
+                    onSelect: () => onChange({ ...st.colorClipboard! }),
+                  },
+                ]
+              : []),
+            { type: 'separator' },
+            {
+              type: 'submenu',
+              id: 'color-presets',
+              label: t('contextMenu.colorPresets'),
+              icon: <Palette className="w-3.5 h-3.5" />,
+              items: [
+                {
+                  type: 'item',
+                  id: 'color-white',
+                  label: t('contextMenu.colorWhite'),
+                  onSelect: () => onChange({ r: 1, g: 1, b: 1, a: 1 }),
+                },
+                {
+                  type: 'item',
+                  id: 'color-black',
+                  label: t('contextMenu.colorBlack'),
+                  onSelect: () => onChange({ r: 0, g: 0, b: 0, a: 1 }),
+                },
+                {
+                  type: 'item',
+                  id: 'color-transparent',
+                  label: t('contextMenu.colorTransparent'),
+                  onSelect: () => onChange({ ...color, a: 0 }),
+                },
+                { type: 'separator' },
+                {
+                  type: 'item',
+                  id: 'color-alpha-100',
+                  label: t('contextMenu.opacity100'),
+                  onSelect: () => onChange({ ...color, a: 1 }),
+                },
+                {
+                  type: 'item',
+                  id: 'color-alpha-50',
+                  label: t('contextMenu.opacity50'),
+                  onSelect: () => onChange({ ...color, a: 0.5 }),
+                },
+              ],
+            },
+          ],
+          { testId: 'ctx-color-row' }
+        );
+      }}
+      className="flex items-center justify-between gap-2"
+    >
       <span className="text-[11px] text-zinc-400">{label}</span>
       <div className="flex items-center gap-1.5">
         <input
@@ -333,7 +530,236 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
   return (
     <div className="border-b border-zinc-800 p-3 space-y-2.5 text-xs">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div
+        onContextMenu={(e) => {
+          const st = useStudioStore.getState();
+          const canPasteSame = st.componentClipboard?.type === component.type;
+          const isImg = component.type === 'Image';
+          const isTxt = component.type === 'TMP_Text';
+          const isHOrVLayout =
+            component.type === 'HorizontalLayoutGroup' ||
+            component.type === 'VerticalLayoutGroup';
+
+          openContextMenuFromEvent(
+            e,
+            [
+              { type: 'label', text: component.type },
+              {
+                type: 'item',
+                id: 'comp-reset',
+                label: t('contextMenu.resetComponent'),
+                icon: <RotateCcw className="w-3.5 h-3.5" />,
+                disabled: !canRemove,
+                onSelect: () => st.resetNodeComponent(nodeId, component.type),
+              },
+              ...(component.type !== 'CanvasRenderer'
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'comp-toggle-enabled',
+                      label: component.enabled
+                        ? t('contextMenu.disableComponent')
+                        : t('contextMenu.enableComponent'),
+                      icon: <Power className="w-3.5 h-3.5" />,
+                      onSelect: () => upd('enabled', !component.enabled),
+                    },
+                  ]
+                : []),
+              { type: 'separator' },
+              {
+                type: 'item',
+                id: 'comp-copy',
+                label: t('contextMenu.copyComponentValues'),
+                icon: <Copy className="w-3.5 h-3.5" />,
+                onSelect: () => {
+                  if (st.copyComponentValues(nodeId, component.type)) {
+                    st.showToast(
+                      t('contextMenu.toastComponentCopied', {
+                        type: component.type,
+                      })
+                    );
+                  }
+                },
+              },
+              {
+                type: 'item',
+                id: 'comp-paste',
+                label: t('contextMenu.pasteComponentValues'),
+                icon: <ClipboardPaste className="w-3.5 h-3.5" />,
+                disabled: !canPasteSame || !canRemove,
+                onSelect: () => {
+                  if (st.pasteComponentValues(nodeId, component.type)) {
+                    st.showToast(
+                      t('contextMenu.toastComponentPasted', {
+                        type: component.type,
+                      })
+                    );
+                  }
+                },
+              },
+              ...(isImg
+                ? [
+                    { type: 'separator' as const },
+                    ...(component.spriteId
+                      ? [
+                          {
+                            type: 'item' as const,
+                            id: 'comp-img-native',
+                            label: t('contextMenu.setNativeSize'),
+                            icon: <Maximize2 className="w-3.5 h-3.5" />,
+                            onSelect: () => {
+                              if (st.setImageNativeSize(nodeId)) {
+                                st.showToast(
+                                  t('contextMenu.toastNativeSizeApplied')
+                                );
+                              }
+                            },
+                          },
+                          {
+                            type: 'item' as const,
+                            id: 'comp-img-9slice',
+                            label: t('contextMenu.editNineSlice'),
+                            icon: <Scissors className="w-3.5 h-3.5" />,
+                            onSelect: () =>
+                              setNineSliceSpriteId(component.spriteId!),
+                          },
+                        ]
+                      : []),
+                    {
+                      type: 'submenu' as const,
+                      id: 'comp-img-type',
+                      label: t('contextMenu.imageType'),
+                      icon: <ImageIcon className="w-3.5 h-3.5" />,
+                      items: (['Simple', 'Sliced', 'Tiled', 'Filled'] as const).map(
+                        (it) => ({
+                          type: 'item' as const,
+                          id: `comp-img-type-${it}`,
+                          label: it,
+                          checked: component.imageType === it,
+                          onSelect: () => upd('imageType', it),
+                        })
+                      ),
+                    },
+                    {
+                      type: 'item' as const,
+                      id: 'comp-img-preserve',
+                      label: t('contextMenu.preserveAspect'),
+                      checked: component.preserveAspect,
+                      onSelect: () =>
+                        upd('preserveAspect', !component.preserveAspect),
+                    },
+                  ]
+                : []),
+              ...(isTxt
+                ? [
+                    { type: 'separator' as const },
+                    {
+                      type: 'item' as const,
+                      id: 'comp-txt-copy',
+                      label: t('contextMenu.copyText'),
+                      icon: <Copy className="w-3.5 h-3.5" />,
+                      onSelect: () => {
+                        void copyTextToClipboard(component.text).then((ok) => {
+                          if (ok) st.showToast(t('contextMenu.toastCopied'));
+                        });
+                      },
+                    },
+                    {
+                      type: 'item' as const,
+                      id: 'comp-txt-strip-rt',
+                      label: t('contextMenu.stripRichText'),
+                      icon: <Type className="w-3.5 h-3.5" />,
+                      onSelect: () =>
+                        upd('text', component.text.replace(/<[^>]+>/g, '')),
+                    },
+                    {
+                      type: 'submenu' as const,
+                      id: 'comp-txt-case',
+                      label: t('contextMenu.transformCase'),
+                      icon: <Type className="w-3.5 h-3.5" />,
+                      items: [
+                        {
+                          type: 'item' as const,
+                          id: 'comp-txt-upper',
+                          label: t('contextMenu.caseUpper'),
+                          onSelect: () =>
+                            upd('text', component.text.toUpperCase()),
+                        },
+                        {
+                          type: 'item' as const,
+                          id: 'comp-txt-lower',
+                          label: t('contextMenu.caseLower'),
+                          onSelect: () =>
+                            upd('text', component.text.toLowerCase()),
+                        },
+                        {
+                          type: 'item' as const,
+                          id: 'comp-txt-title',
+                          label: t('contextMenu.caseTitle'),
+                          onSelect: () =>
+                            upd(
+                              'text',
+                              component.text
+                                .toLowerCase()
+                                .replace(
+                                  /(^|[\s\-_/])(\p{L})/gu,
+                                  (_, sep: string, ch: string) =>
+                                    sep + ch.toUpperCase()
+                                )
+                            ),
+                        },
+                      ],
+                    },
+                  ]
+                : []),
+              ...(component.type === 'Button' && existingTransition
+                ? [
+                    { type: 'separator' as const },
+                    {
+                      type: 'item' as const,
+                      id: 'comp-btn-remove-tr',
+                      label: t('contextMenu.removeTransition'),
+                      icon: <Unlink className="w-3.5 h-3.5" />,
+                      danger: true,
+                      onSelect: () => deleteTransition(existingTransition.id),
+                    },
+                  ]
+                : []),
+              ...(isHOrVLayout && canRemove
+                ? [
+                    { type: 'separator' as const },
+                    {
+                      type: 'item' as const,
+                      id: 'comp-layout-convert',
+                      label:
+                        component.type === 'HorizontalLayoutGroup'
+                          ? t('contextMenu.convertToVerticalLayout')
+                          : t('contextMenu.convertToHorizontalLayout'),
+                      icon: <ArrowUpDown className="w-3.5 h-3.5" />,
+                      onSelect: () => st.convertLayoutGroupDirection(nodeId),
+                    },
+                  ]
+                : []),
+              ...(canRemove
+                ? [
+                    { type: 'separator' as const },
+                    {
+                      type: 'item' as const,
+                      id: 'comp-remove',
+                      label: t('contextMenu.removeComponent'),
+                      icon: <Trash2 className="w-3.5 h-3.5" />,
+                      danger: true,
+                      onSelect: () =>
+                        removeComponentFromNode(nodeId, component.type),
+                    },
+                  ]
+                : []),
+            ],
+            { testId: `ctx-component-${component.type}` }
+          );
+        }}
+        className="flex items-center justify-between"
+      >
         <label
           className={`flex items-center gap-2 ${
             component.type === 'CanvasRenderer' ? '' : 'cursor-pointer'
@@ -1171,7 +1597,141 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
             </div>
             <div className="space-y-1 max-h-36 overflow-y-auto">
               {component.options.map((opt, idx) => (
-                <div key={idx} className="flex items-center gap-1">
+                <div
+                  key={idx}
+                  onContextMenu={(e) => {
+                    openContextMenuFromEvent(
+                      e,
+                      [
+                        {
+                          type: 'item',
+                          id: `dd-opt-default-${idx}`,
+                          label: t('contextMenu.setDefaultOption'),
+                          icon: <Star className="w-3.5 h-3.5" />,
+                          checked: component.value === idx,
+                          onSelect: () => upd('value', idx),
+                        },
+                        {
+                          type: 'item',
+                          id: `dd-opt-dup-${idx}`,
+                          label: t('contextMenu.duplicateOption'),
+                          icon: <Copy className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            const next = [...component.options];
+                            next.splice(idx + 1, 0, { ...opt });
+                            upd('options', next);
+                            if (idx < component.value) {
+                              upd('value', component.value + 1);
+                            }
+                          },
+                        },
+                        { type: 'separator' },
+                        {
+                          type: 'item',
+                          id: `dd-opt-up-${idx}`,
+                          label: t('contextMenu.moveOptionUp'),
+                          icon: <ArrowUp className="w-3.5 h-3.5" />,
+                          disabled: idx === 0,
+                          onSelect: () => {
+                            const next = [...component.options];
+                            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                            upd('options', next);
+                            if (component.value === idx) upd('value', idx - 1);
+                            else if (component.value === idx - 1) upd('value', idx);
+                          },
+                        },
+                        {
+                          type: 'item',
+                          id: `dd-opt-down-${idx}`,
+                          label: t('contextMenu.moveOptionDown'),
+                          icon: <ArrowDown className="w-3.5 h-3.5" />,
+                          disabled: idx >= component.options.length - 1,
+                          onSelect: () => {
+                            const next = [...component.options];
+                            [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                            upd('options', next);
+                            if (component.value === idx) upd('value', idx + 1);
+                            else if (component.value === idx + 1) upd('value', idx);
+                          },
+                        },
+                        {
+                          type: 'item',
+                          id: `dd-opt-ins-above-${idx}`,
+                          label: t('contextMenu.insertOptionAbove'),
+                          icon: <Plus className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            const next = [...component.options];
+                            next.splice(idx, 0, {
+                              text: `Option ${component.options.length + 1}`,
+                              imageId: null,
+                            });
+                            upd('options', next);
+                            if (idx <= component.value) {
+                              upd('value', component.value + 1);
+                            }
+                          },
+                        },
+                        {
+                          type: 'item',
+                          id: `dd-opt-ins-below-${idx}`,
+                          label: t('contextMenu.insertOptionBelow'),
+                          icon: <Plus className="w-3.5 h-3.5" />,
+                          onSelect: () => {
+                            const next = [...component.options];
+                            next.splice(idx + 1, 0, {
+                              text: `Option ${component.options.length + 1}`,
+                              imageId: null,
+                            });
+                            upd('options', next);
+                            if (idx < component.value) {
+                              upd('value', component.value + 1);
+                            }
+                          },
+                        },
+                        ...(opt.imageId
+                          ? [
+                              { type: 'separator' as const },
+                              {
+                                type: 'item' as const,
+                                id: `dd-opt-clear-icon-${idx}`,
+                                label: t('contextMenu.clearOptionIcon'),
+                                icon: <X className="w-3.5 h-3.5" />,
+                                onSelect: () => {
+                                  const next = component.options.map((o, i) =>
+                                    i === idx ? { ...o, imageId: null } : o
+                                  );
+                                  upd('options', next);
+                                },
+                              },
+                            ]
+                          : []),
+                        { type: 'separator' },
+                        {
+                          type: 'item',
+                          id: `dd-opt-remove-${idx}`,
+                          label: t('contextMenu.removeOption'),
+                          icon: <Trash2 className="w-3.5 h-3.5" />,
+                          danger: true,
+                          onSelect: () => {
+                            const next = component.options.filter(
+                              (_, i) => i !== idx
+                            );
+                            upd('options', next);
+                            if (next.length === 0) {
+                              upd('value', 0);
+                            } else if (idx < component.value) {
+                              upd('value', component.value - 1);
+                            } else if (component.value >= next.length) {
+                              upd('value', next.length - 1);
+                            }
+                          },
+                        },
+                      ],
+                      { testId: `ctx-dropdown-option-${idx}` }
+                    );
+                  }}
+                  className="flex items-center gap-1"
+                >
                   <span className="text-[10px] font-mono text-zinc-500 w-4 text-right shrink-0">
                     {idx}
                   </span>
@@ -1855,6 +2415,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           <PaddingEditor
             padding={component.padding}
             onChange={(side, val) => upd(`padding.${side}`, val)}
+            onChangeAll={(next) => upd('padding', next)}
           />
 
           <label className="flex items-center justify-between gap-2">
@@ -1978,6 +2539,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
           <PaddingEditor
             padding={component.padding}
             onChange={(side, val) => upd(`padding.${side}`, val)}
+            onChangeAll={(next) => upd('padding', next)}
           />
 
           <div className="grid grid-cols-2 gap-2">

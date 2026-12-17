@@ -20,6 +20,14 @@ export function rgbaToHex(c: RGBA): string {
   return `#${hex(c.r)}${hex(c.g)}${hex(c.b)}`;
 }
 
+export function rgbaToHex8(c: RGBA): string {
+  const hex = (n: number) =>
+    Math.round(clamp01(n) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${hex(c.r)}${hex(c.g)}${hex(c.b)}${hex(c.a)}`.toUpperCase();
+}
+
 export function hexToRgba(hex: string, alpha = 1): RGBA {
   const clean = hex.replace('#', '').trim();
   if (clean.length === 3) {

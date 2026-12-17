@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
+  BookmarkPlus,
   Check,
+  Copy,
   FolderOpen,
   Globe,
   Info,
@@ -36,6 +38,8 @@ import {
   useI18n,
 } from '../../i18n';
 import type { NavigationInputMode } from '../../utils/viewportNavigation';
+import { copyTextToClipboard } from '../../utils/clipboard';
+import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
 
 const ASPECT_RATIO_CHIPS: ReadonlyArray<{
   label: string;
@@ -262,6 +266,196 @@ export const SettingsModal: React.FC = () => {
     setPresetHeight(preset.height);
     setPresetDpi(preset.dpi ?? 96);
     setPresetCategory(preset.category);
+  };
+
+  const handleProjectPresetContextMenu = (
+    e: React.MouseEvent,
+    preset: DevicePreset
+  ) => {
+    const resStr = `${preset.width}×${preset.height}`;
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'use-preset',
+        label: t('contextMenu.useThisPreset'),
+        icon: <Check className="w-3.5 h-3.5" />,
+        checked: project.activeDevicePresetId === preset.id,
+        onSelect: () => setActiveDevicePreset(preset.id),
+      },
+      {
+        type: 'item',
+        id: 'rotate-preset',
+        label: t('screens.rotatePreset'),
+        icon: <RotateCw className="w-3.5 h-3.5" />,
+        onSelect: () =>
+          updateDevicePreset(preset.id, {
+            width: preset.height,
+            height: preset.width,
+          }),
+      },
+      {
+        type: 'item',
+        id: 'edit-preset',
+        label: t('screens.editPreset'),
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onSelect: () => handleStartEditPreset(preset),
+      },
+      {
+        type: 'item',
+        id: 'duplicate-preset',
+        label: t('contextMenu.duplicatePreset'),
+        icon: <Copy className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          const dup = addDevicePreset(
+            {
+              name: `${preset.name} Copy`,
+              width: preset.width,
+              height: preset.height,
+              dpi: preset.dpi,
+              category: preset.category,
+            },
+            { setActive: false, saveGlobally: false }
+          );
+          showToast(t('screens.toastAdded', { name: dup.name }));
+        },
+      },
+      {
+        type: 'item',
+        id: 'save-preset-globally',
+        label: t('contextMenu.saveGlobally'),
+        icon: <BookmarkPlus className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          addDevicePreset(
+            {
+              name: preset.name,
+              width: preset.width,
+              height: preset.height,
+              dpi: preset.dpi,
+              category: preset.category,
+            },
+            { setActive: false, saveGlobally: true }
+          );
+          showToast(t('screens.toastAdded', { name: preset.name }));
+        },
+      },
+      { type: 'separator', id: 'sep-pr-1' },
+      {
+        type: 'item',
+        id: 'copy-res',
+        label: t('contextMenu.copyResolution', { res: resStr }),
+        icon: <Copy className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          void copyTextToClipboard(resStr);
+          showToast(t('contextMenu.toastCopied'));
+        },
+      },
+      { type: 'separator', id: 'sep-pr-2' },
+      {
+        type: 'item',
+        id: 'delete-preset',
+        label: t('screens.deletePreset'),
+        icon: <Trash2 className="w-3.5 h-3.5" />,
+        danger: true,
+        disabled: project.devicePresets.length <= 1,
+        onSelect: () => {
+          if (removeDevicePreset(preset.id)) {
+            showToast(t('screens.toastRemoved', { name: preset.name }));
+          }
+        },
+      },
+    ]);
+  };
+
+  const handleSavedPresetContextMenu = (
+    e: React.MouseEvent,
+    preset: DevicePreset,
+    already: boolean
+  ) => {
+    const resStr = `${preset.width}×${preset.height}`;
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'add-saved',
+        label: t('contextMenu.addAndActivate'),
+        icon: <Plus className="w-3.5 h-3.5" />,
+        disabled: already,
+        onSelect: () => {
+          addDevicePreset(preset, { setActive: true });
+          showToast(t('screens.toastAdded', { name: preset.name }));
+        },
+      },
+      {
+        type: 'item',
+        id: 'copy-saved-res',
+        label: t('contextMenu.copyResolution', { res: resStr }),
+        icon: <Copy className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          void copyTextToClipboard(resStr);
+          showToast(t('contextMenu.toastCopied'));
+        },
+      },
+      { type: 'separator', id: 'sep-saved' },
+      {
+        type: 'item',
+        id: 'delete-saved',
+        label: t('contextMenu.delete'),
+        icon: <Trash2 className="w-3.5 h-3.5" />,
+        danger: true,
+        onSelect: () => void removeSavedDevicePreset(preset.id),
+      },
+    ]);
+  };
+
+  const handleCatalogPresetContextMenu = (
+    e: React.MouseEvent,
+    preset: DevicePreset,
+    already: boolean
+  ) => {
+    const resStr = `${preset.width}×${preset.height}`;
+    const rotStr = `${preset.height}×${preset.width}`;
+    openContextMenuFromEvent(e, [
+      {
+        type: 'item',
+        id: 'add-cat',
+        label: t('contextMenu.addAndActivate'),
+        icon: <Plus className="w-3.5 h-3.5" />,
+        disabled: already,
+        onSelect: () => {
+          addDevicePreset(preset, { setActive: true });
+          showToast(t('screens.toastAdded', { name: preset.name }));
+        },
+      },
+      {
+        type: 'item',
+        id: 'add-cat-rotated',
+        label: t('contextMenu.addRotated', { res: rotStr }),
+        icon: <RotateCw className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          const created = addDevicePreset(
+            {
+              name: `${preset.name} (${rotStr})`,
+              width: preset.height,
+              height: preset.width,
+              dpi: preset.dpi,
+              category: preset.category,
+            },
+            { setActive: true }
+          );
+          showToast(t('screens.toastAdded', { name: created.name }));
+        },
+      },
+      { type: 'separator', id: 'sep-cat' },
+      {
+        type: 'item',
+        id: 'copy-cat-res',
+        label: t('contextMenu.copyResolution', { res: resStr }),
+        icon: <Copy className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          void copyTextToClipboard(resStr);
+          showToast(t('contextMenu.toastCopied'));
+        },
+      },
+    ]);
   };
 
   const tabs: Array<{
@@ -651,6 +845,9 @@ export const SettingsModal: React.FC = () => {
                       return (
                         <div
                           key={preset.id}
+                          onContextMenu={(e) =>
+                            handleProjectPresetContextMenu(e, preset)
+                          }
                           className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition ${
                             isActive
                               ? 'bg-blue-600/15 border-blue-500/40 text-blue-100'
@@ -1018,6 +1215,9 @@ export const SettingsModal: React.FC = () => {
                         return (
                           <div
                             key={preset.id}
+                            onContextMenu={(e) =>
+                              handleSavedPresetContextMenu(e, preset, already)
+                            }
                             className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-zinc-950/60 border border-zinc-800 text-xs"
                           >
                             <div className="min-w-0">
@@ -1113,6 +1313,9 @@ export const SettingsModal: React.FC = () => {
                       return (
                         <div
                           key={preset.id}
+                          onContextMenu={(e) =>
+                            handleCatalogPresetContextMenu(e, preset, already)
+                          }
                           className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-zinc-950/60 border border-zinc-800 hover:border-zinc-700 text-xs"
                         >
                           <div className="flex items-center gap-2 min-w-0">
