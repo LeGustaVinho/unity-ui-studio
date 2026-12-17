@@ -758,10 +758,20 @@ export const es: Record<TranslationKey, string> = {
 
   // FlowMapView & ScreenFlowNode
   'flow.title': 'Flujo Macro de Pantallas',
+  'flow.mode.view': 'Visualización',
+  'flow.mode.edit': 'Edición',
+  'flow.mode.viewTooltip':
+    'Modo Visualización: oculta la lista de botones y saca las líneas directamente desde cada botón en la miniatura',
+  'flow.mode.editTooltip':
+    'Modo Edición: muestra la lista de botones para arrastrar y conectar con Pantallas, Popups y Alternativas',
   'flow.allFeatures': 'Todas las Features ({count})',
   'flow.featureOption': 'Feature: {name}',
   'flow.instructions':
     'Arrastra desde el punto de cualquier Botón a otra Pantalla/Popup · Haz clic en una flecha para eliminar · Doble clic en una tarjeta para editar',
+  'flow.instructionsView':
+    'Las líneas salen desde cada botón · Haz clic en una flecha para destacar · Haz clic en una Alternativa para inspeccionar · Doble clic para editar',
+  'flow.instructionsEdit':
+    'Arrastra desde el punto de cualquier Botón a una Pantalla, Popup o Alternativa · Haz clic en una flecha para eliminar · Doble clic para editar',
   'flow.autoArrange': 'Auto Organizar',
   'flow.testFlow': 'Probar Flujo',
   'flow.edge.openPopup': 'Abrir Popup',
@@ -770,15 +780,21 @@ export const es: Record<TranslationKey, string> = {
   'flow.connectedToast': 'Botón conectado → {target} ({kind})',
   'flow.connectedVariantToast': 'Botón conectado → {target} · {variant} ({kind})',
   'flow.deleteSelectedTooltip': 'Eliminar Pantallas/Popups seleccionados (Del)',
-  'flow.arrangedToast': 'Mapa de flujo organizado por Feature',
+  'flow.arrangedToast': 'Flujo organizado evitando cruces y superposiciones',
   'flow.node.directTooltip': 'Prefab Directo Unity: {asset} (GUID: {guid})',
   'flow.node.variantTooltip': 'Prefab Variant Unity: {asset} (GUID: {guid})',
   'flow.node.editDesignTooltip': 'Editar en Modo Diseño',
   'flow.node.addAltPrompt': 'Añadir Alternativa / Estado para {name}:',
   'flow.node.addAltTooltip': 'Crear Alternativa / Estado',
   'flow.node.altShort': 'Alt',
+  'flow.node.altsCount': '{count} Alts',
+  'flow.node.expandAltsTooltip': 'Mostrar {count} alternativas / estados',
+  'flow.node.collapseAltsTooltip': 'Contraer alternativas / estados',
   'flow.node.buttonsHeader': 'Botones (Arrastra para Conectar)',
   'flow.node.noButtons': 'No hay botones en esta {kind}',
+  'flow.node.dropTargetDefaultTooltip': 'Suelta aquí para conectar al Predeterminado',
+  'flow.node.dropTargetAltTooltip': 'Suelta aquí para conectar a {name} ({kind})',
+  'flow.node.buttonTargetsTooltip': '{button} → {target}',
 
   // PrototypePlayer
   'play.modeBadge': 'MODO PRUEBA',

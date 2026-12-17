@@ -561,7 +561,7 @@ export const App: React.FC = () => {
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (state.mode === 'flow') {
+        if (state.mode === 'flow' && state.flowViewMode === 'edit') {
           const visibleFlowSelected = state.selectedScreenIds.filter((id) => {
             const sc = state.project.screens[id];
             if (!sc) return false;

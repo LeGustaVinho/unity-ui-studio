@@ -742,10 +742,20 @@ export const en = {
 
   // FlowMapView & ScreenFlowNode
   'flow.title': 'Macro Screen Flow',
+  'flow.mode.view': 'View',
+  'flow.mode.edit': 'Edit',
+  'flow.mode.viewTooltip':
+    'View Mode: hides button lists and draws lines directly from each button in the preview',
+  'flow.mode.editTooltip':
+    'Edit Mode: shows button lists to drag and connect buttons to Screens, Popups, and Alternatives',
   'flow.allFeatures': 'All Features ({count})',
   'flow.featureOption': 'Feature: {name}',
   'flow.instructions':
     'Drag from any Button dot to another Screen/Popup · Click an arrow to delete · Double-click a card to edit',
+  'flow.instructionsView':
+    'Lines emerge from each button · Click an arrow to highlight · Click an Alt pill to inspect · Double-click a card to edit',
+  'flow.instructionsEdit':
+    'Drag from any Button dot to a Screen, Popup, or Alternative handle · Click an arrow to remove · Double-click a card to edit',
   'flow.autoArrange': 'Auto Arrange',
   'flow.testFlow': 'Test Flow',
   'flow.edge.openPopup': 'Open Popup',
@@ -754,15 +764,21 @@ export const en = {
   'flow.connectedToast': 'Connected button → {target} ({kind})',
   'flow.connectedVariantToast': 'Connected button → {target} · {variant} ({kind})',
   'flow.deleteSelectedTooltip': 'Delete selected Screens/Popups (Del)',
-  'flow.arrangedToast': 'Arranged flow map by Feature',
+  'flow.arrangedToast': 'Auto-arranged flow map minimizing crossings and overlaps',
   'flow.node.directTooltip': 'Direct Unity Prefab: {asset} (GUID: {guid})',
   'flow.node.variantTooltip': 'Unity Prefab Variant: {asset} (GUID: {guid})',
   'flow.node.editDesignTooltip': 'Edit in Design Mode',
   'flow.node.addAltPrompt': 'Add Alternative / State for {name}:',
   'flow.node.addAltTooltip': 'Create Alternative / State',
   'flow.node.altShort': 'Alt',
+  'flow.node.altsCount': '{count} Alts',
+  'flow.node.expandAltsTooltip': 'Show {count} alternatives / states',
+  'flow.node.collapseAltsTooltip': 'Collapse alternatives / states',
   'flow.node.buttonsHeader': 'Buttons (Drag to Connect)',
   'flow.node.noButtons': 'No buttons on this {kind}',
+  'flow.node.dropTargetDefaultTooltip': 'Drop here to connect to Default',
+  'flow.node.dropTargetAltTooltip': 'Drop here to connect to {name} ({kind})',
+  'flow.node.buttonTargetsTooltip': '{button} → {target}',
 
   // PrototypePlayer
   'play.modeBadge': 'PLAY MODE',

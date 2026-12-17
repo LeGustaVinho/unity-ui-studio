@@ -84,3 +84,12 @@ input[type="number"] {
 .react-flow__controls-button:hover {
   background: #2f3240 !important;
 }
+
+/* Flow View Mode: render button-originated transition lines above card previews cleanly */
+.flow-view-mode .react-flow__edges {
+  z-index: 1500 !important;
+  pointer-events: none;
+}
+.flow-view-mode .react-flow__edgelabel-renderer {
+  z-index: 2000 !important;
+}

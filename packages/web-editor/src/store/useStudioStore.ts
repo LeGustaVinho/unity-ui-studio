@@ -221,6 +221,7 @@ export interface ProjectLoadingState {
   error?: string | null;
   retryAction?: (() => void) | null;
 }
+export type FlowViewMode = 'view' | 'edit';
 export type CanvasTool =
   | 'select'
   | 'hand'
@@ -430,6 +431,7 @@ export interface StudioState {
   pan: Vec2;
   navigationInputMode: NavigationInputMode;
   flowFilterFeatureId: string | null;
+  flowViewMode: FlowViewMode;
   /** Editor-only visually hidden nodes per view key (never mutates Unity SetActive / node.active or project JSON) */
   editorHiddenNodesByView: Record<string, Record<string, true>>;
 
@@ -529,6 +531,7 @@ export interface StudioState {
   setHoveredCommentId: (commentId: string | null) => void;
   setCommentAuthor: (author: string) => void;
   setFlowFilterFeatureId: (id: string | null) => void;
+  setFlowViewMode: (mode: FlowViewMode) => void;
   setActiveDevicePreset: (presetId: string) => void;
   addDevicePreset: (
     preset: Omit<DevicePreset, 'id'> & { id?: string },
@@ -622,6 +625,10 @@ export interface StudioState {
   deleteScreenAlternative: (screenId: string, alternativeId: string) => void;
   updatePopupOptions: (screenId: string, partial: Partial<PopupOptions>) => void;
   updateScreenFlowPosition: (screenId: string, pos: Vec2) => void;
+  updateScreenFlowPositions: (
+    positions: Record<string, Vec2>,
+    options?: { skipHistory?: boolean }
+  ) => void;
 
   // Hierarchy & Nodes
   addWidgetNode: (
@@ -1275,6 +1282,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       readStoredString('uistudio_nav_input_mode', 'auto')
     ),
     flowFilterFeatureId: null,
+    flowViewMode: 'view',
     editorHiddenNodesByView: {},
 
     bridgeOnline: false,
@@ -2487,6 +2495,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       set({ commentAuthor: cleaned });
     },
     setFlowFilterFeatureId: (flowFilterFeatureId) => set({ flowFilterFeatureId }),
+    setFlowViewMode: (flowViewMode) => set({ flowViewMode }),
 
     setActiveDevicePreset: (presetId) => {
       get().commitProject(
@@ -3459,6 +3468,24 @@ export const useStudioStore = create<StudioState>((set, get) => {
           }
         },
         { skipHistory: true }
+      );
+    },
+
+    updateScreenFlowPositions: (positions, options) => {
+      const entries = Object.entries(positions);
+      if (entries.length === 0) return;
+      get().commitProject(
+        (draft) => {
+          for (const [screenId, pos] of entries) {
+            if (draft.screens[screenId]) {
+              draft.screens[screenId].flowPosition = {
+                x: Math.round(pos.x),
+                y: Math.round(pos.y),
+              };
+            }
+          }
+        },
+        { skipHistory: options?.skipHistory ?? false }
       );
     },
 

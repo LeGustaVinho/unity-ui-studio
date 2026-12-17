@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   Connection,
@@ -12,12 +12,36 @@ import {
   ReactFlow,
   useReactFlow,
 } from '@xyflow/react';
-import { useStudioStore } from '../../store/useStudioStore';
+import {
+  computeCanvasMetrics,
+  expandNodeTreeWithPrefabs,
+  resolveTreeLayout,
+} from '@unity-ui-studio/layout-engine';
+import {
+  FlowViewMode,
+  getScreenVariantView,
+  useStudioStore,
+} from '../../store/useStudioStore';
 import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { confirmAndDeleteScreens } from '../../utils/screenDeletion';
 import { ScreenFlowNode, ScreenFlowNodeData } from './ScreenFlowNode';
 import {
+  FlowObstacleBox,
+  FlowTransitionEdge,
+  FlowTransitionEdgeData,
+} from './FlowTransitionEdge';
+import {
+  computeFlowAutoArrangeLayout,
+  computeFlowPreviewDimensions,
+  DEFAULT_FLOW_NODE_WIDTH,
+  estimateFlowNodeSize,
+  type FlowNodeSize,
+} from '../../utils/flowAutoArrange';
+import { measureBrowserText } from '../../utils/textMeasure';
+import {
+  Eye,
   LayoutGrid,
+  Link2,
   Play,
   Plus,
   Smartphone,
@@ -31,8 +55,37 @@ import {
   shouldUseTrackpadPanForFlow,
 } from '../../utils/viewportNavigation';
 
-const FlowViewportBridge: React.FC = () => {
+interface FlowControllerHandle {
+  getMeasuredNodeSizes: () => Record<string, FlowNodeSize>;
+  fitToViewport: (duration?: number) => void;
+}
+
+const FlowViewportBridge: React.FC<{
+  controllerRef: React.MutableRefObject<FlowControllerHandle | null>;
+}> = ({ controllerRef }) => {
   const reactFlow = useReactFlow();
+
+  useEffect(() => {
+    controllerRef.current = {
+      getMeasuredNodeSizes: () => {
+        const result: Record<string, FlowNodeSize> = {};
+        for (const n of reactFlow.getNodes()) {
+          const w = n.measured?.width;
+          const h = n.measured?.height;
+          if (typeof w === 'number' && typeof h === 'number' && w > 0 && h > 0) {
+            result[n.id] = { width: w, height: h };
+          }
+        }
+        return result;
+      },
+      fitToViewport: (duration = 220) => {
+        void reactFlow.fitView({ padding: 0.14, duration });
+      },
+    };
+    return () => {
+      controllerRef.current = null;
+    };
+  }, [reactFlow, controllerRef]);
 
   useEffect(() => {
     const bridge = {
@@ -51,7 +104,11 @@ const FlowViewportBridge: React.FC = () => {
       zoomToSelection: () => {
         const selected = reactFlow.getNodes().filter((n) => n.selected);
         if (selected.length > 0) {
-          void reactFlow.fitView({ nodes: selected, padding: 0.25, duration: 160 });
+          void reactFlow.fitView({
+            nodes: selected,
+            padding: 0.25,
+            duration: 160,
+          });
         } else {
           void reactFlow.fitView({ padding: 0.16, duration: 160 });
         }
@@ -72,6 +129,10 @@ const nodeTypes = {
   screenFlowNode: ScreenFlowNode,
 };
 
+const edgeTypes = {
+  flowTransition: FlowTransitionEdge,
+};
+
 export const FlowMapView: React.FC = () => {
   const { t, locale } = useI18n();
   const project = useStudioStore((s) => s.project);
@@ -80,13 +141,16 @@ export const FlowMapView: React.FC = () => {
   const navigationInputMode = useStudioStore((s) => s.navigationInputMode);
   const setNavigationInputMode = useStudioStore((s) => s.setNavigationInputMode);
   const flowFilterFeatureId = useStudioStore((s) => s.flowFilterFeatureId);
-  const isMac = useMemo(() => isMacPlatform(), []);
-  const useTrackpadPan = shouldUseTrackpadPanForFlow(navigationInputMode, isMac);
   const setFlowFilterFeatureId = useStudioStore(
     (s) => s.setFlowFilterFeatureId
   );
+  const flowViewMode = useStudioStore((s) => s.flowViewMode);
+  const setFlowViewMode = useStudioStore((s) => s.setFlowViewMode);
   const updateScreenFlowPosition = useStudioStore(
     (s) => s.updateScreenFlowPosition
+  );
+  const updateScreenFlowPositions = useStudioStore(
+    (s) => s.updateScreenFlowPositions
   );
   const upsertButtonTransition = useStudioStore(
     (s) => s.upsertButtonTransition
@@ -96,15 +160,48 @@ export const FlowMapView: React.FC = () => {
   const setMode = useStudioStore((s) => s.setMode);
   const showToast = useStudioStore((s) => s.showToast);
 
+  const isMac = useMemo(() => isMacPlatform(), []);
+  const useTrackpadPan = shouldUseTrackpadPanForFlow(navigationInputMode, isMac);
+  const isEditMode = flowViewMode === 'edit';
+
+  const controllerRef = useRef<FlowControllerHandle | null>(null);
+  const [focusedEdgeId, setFocusedEdgeId] = useState<string | null>(null);
+  const [measuredSizeByScreen, setMeasuredSizeByScreen] = useState<
+    Record<string, FlowNodeSize>
+  >({});
   const [previewAltByScreen, setPreviewAltByScreen] = useState<
     Record<string, string | null>
   >({});
+
+  useEffect(() => {
+    setFocusedEdgeId(null);
+    setMeasuredSizeByScreen({});
+  }, [flowViewMode, flowFilterFeatureId]);
 
   const handleChangePreviewAlt = useCallback(
     (screenId: string, altId: string | null) => {
       setPreviewAltByScreen((prev) => ({ ...prev, [screenId]: altId }));
     },
     []
+  );
+
+  const canvasMetrics = useMemo(
+    () =>
+      computeCanvasMetrics(
+        project.canvasConfig,
+        project.canvasConfig.referenceResolution
+      ),
+    [project.canvasConfig]
+  );
+
+  const { previewW: previewWidth, previewH: previewHeight } = useMemo(
+    () =>
+      computeFlowPreviewDimensions(
+        canvasMetrics.canvasWidth,
+        canvasMetrics.canvasHeight,
+        flowViewMode
+      ),
+    [canvasMetrics.canvasWidth, canvasMetrics.canvasHeight, flowViewMode]
   );
 
   const visibleScreens = useMemo(() => {
@@ -133,6 +230,77 @@ export const FlowMapView: React.FC = () => {
     [selectedScreenIds, visibleScreenIds]
   );
 
+  // Fast map of button counts & button display names for visible screens
+  const screenButtonMeta = useMemo(() => {
+    const countByScreen: Record<string, number> = {};
+    const namesByKey = new Map<string, string>();
+    for (const sc of visibleScreens) {
+      const rawPreviewAlt = previewAltByScreen[sc.id] ?? null;
+      const activePreviewAlt =
+        rawPreviewAlt && sc.alternatives?.[rawPreviewAlt] ? rawPreviewAlt : null;
+      const view = getScreenVariantView(sc, activePreviewAlt);
+      if (view) {
+        const expanded = expandNodeTreeWithPrefabs(
+          view.rootNodeId,
+          view.nodes,
+          project.prefabs
+        );
+        const btns = Object.values(expanded.nodes).filter((n) =>
+          n.components.some((c) => c.type === 'Button' && c.enabled)
+        );
+        countByScreen[sc.id] = btns.length;
+        for (const b of btns) {
+          namesByKey.set(`${sc.id}:${activePreviewAlt ?? ''}:${b.id}`, b.name);
+        }
+      }
+      // Also index non-previewed variants lightly if needed by labels
+      const defaultView = getScreenVariantView(sc, null);
+      if (defaultView) {
+        for (const n of Object.values(defaultView.nodes)) {
+          if (!namesByKey.has(`${sc.id}::${n.id}`)) {
+            namesByKey.set(`${sc.id}::${n.id}`, n.name);
+          }
+        }
+      }
+      for (const altId of Object.keys(sc.alternatives ?? {})) {
+        const altView = getScreenVariantView(sc, altId);
+        if (!altView) continue;
+        for (const n of Object.values(altView.nodes)) {
+          if (!namesByKey.has(`${sc.id}:${altId}:${n.id}`)) {
+            namesByKey.set(`${sc.id}:${altId}:${n.id}`, n.name);
+          }
+        }
+      }
+    }
+    return { countByScreen, namesByKey };
+  }, [visibleScreens, previewAltByScreen, project.prefabs]);
+
+  // Effective card sizes per visible screen (preferring actual DOM measurements when available)
+  const effectiveSizeByScreen = useMemo(() => {
+    const map: Record<string, FlowNodeSize> = {};
+    for (const sc of visibleScreens) {
+      const measured = measuredSizeByScreen[sc.id];
+      const estimated = estimateFlowNodeSize(sc, {
+        flowViewMode,
+        previewWidth,
+        previewHeight,
+        buttonCount: screenButtonMeta.countByScreen[sc.id] ?? 0,
+      });
+      map[sc.id] =
+        measured && measured.width > 0 && measured.height > 0
+          ? measured
+          : estimated;
+    }
+    return map;
+  }, [
+    visibleScreens,
+    measuredSizeByScreen,
+    flowViewMode,
+    previewWidth,
+    previewHeight,
+    screenButtonMeta.countByScreen,
+  ]);
+
   const nodes: Node<ScreenFlowNodeData>[] = useMemo(() => {
     return visibleScreens.map((screen) => {
       const feat = project.features[screen.featureId];
@@ -151,107 +319,209 @@ export const FlowMapView: React.FC = () => {
           featureName: feat?.name ?? t('common.feature'),
           featureColor: feat?.color ?? '#3b82f6',
           transitions: transitionsList,
+          visibleScreenIds,
           previewAltId,
+          flowViewMode,
           onChangePreviewAlt: handleChangePreviewAlt,
         },
       };
     });
   }, [
     visibleScreens,
+    visibleScreenIds,
     project.features,
     transitionsList,
     selectedScreenIdSet,
     previewAltByScreen,
+    flowViewMode,
     handleChangePreviewAlt,
     locale,
     t,
   ]);
 
-  const edges: Edge[] = useMemo(() => {
-    return transitionsList
-      .filter(
-        (tr) =>
-          tr.targetScreenId &&
-          visibleScreenIds.has(tr.sourceScreenId) &&
-          visibleScreenIds.has(tr.targetScreenId)
-      )
-      .map((tr) => {
-        const srcScreen = project.screens[tr.sourceScreenId];
-        const dstScreen = project.screens[tr.targetScreenId!];
-        const srcAltId =
-          tr.sourceAlternativeId &&
-          srcScreen?.alternatives?.[tr.sourceAlternativeId]
-            ? tr.sourceAlternativeId
-            : null;
-        const dstAlt =
-          tr.targetAlternativeId &&
-          dstScreen?.alternatives?.[tr.targetAlternativeId]
-            ? dstScreen.alternatives[tr.targetAlternativeId]
-            : null;
-        const rawPreviewAlt = previewAltByScreen[tr.sourceScreenId] ?? null;
-        const activePreviewAlt =
-          rawPreviewAlt && srcScreen?.alternatives?.[rawPreviewAlt]
-            ? rawPreviewAlt
-            : null;
+  const edges: Edge<FlowTransitionEdgeData>[] = useMemo(() => {
+    const visibleTransitions = transitionsList.filter(
+      (tr) =>
+        tr.targetScreenId &&
+        visibleScreenIds.has(tr.sourceScreenId) &&
+        visibleScreenIds.has(tr.targetScreenId)
+    );
 
-        const sourceHandle =
-          srcAltId === activePreviewAlt
-            ? srcAltId
-              ? `altbtn:${srcAltId}:${tr.sourceButtonNodeId}`
-              : `btn:${tr.sourceButtonNodeId}`
-            : srcAltId
-              ? `alt-out:${srcAltId}`
-              : 'default-out';
+    // Group outgoing transitions per source screen to stagger parallel corridor offsets
+    const outgoingBySource = new Map<string, string[]>();
+    for (const tr of visibleTransitions) {
+      const list = outgoingBySource.get(tr.sourceScreenId) ?? [];
+      list.push(tr.id);
+      outgoingBySource.set(tr.sourceScreenId, list);
+    }
 
-        const targetHandle = dstAlt ? `alt-in:${dstAlt.id}` : 'screen-in';
-        const isPopup = tr.action === 'openPopup';
-        const color = dstAlt
-          ? dstAlt.kind === 'state'
-            ? '#06b6d4'
-            : '#a855f7'
-          : isPopup
-            ? '#f59e0b'
-            : '#3b82f6';
-        const baseLabel =
-          tr.label ||
-          (isPopup ? t('flow.edge.openPopup') : t('flow.edge.openScreen'));
-        const edgeLabel =
-          !tr.label && dstAlt ? `${baseLabel} · ${dstAlt.name}` : baseLabel;
+    const activeFocusedId =
+      focusedEdgeId && visibleTransitions.some((tr) => tr.id === focusedEdgeId)
+        ? focusedEdgeId
+        : null;
 
-        return {
-          id: tr.id,
-          type: 'smoothstep',
-          source: tr.sourceScreenId,
-          sourceHandle,
-          target: tr.targetScreenId!,
-          targetHandle,
-          label: edgeLabel,
-          animated: isPopup || Boolean(dstAlt),
-          style: {
-            stroke: color,
-            strokeWidth: 2.2,
-            strokeDasharray: isPopup ? '6 4' : undefined,
-          },
-          labelStyle: {
-            fill: '#f4f4f5',
-            fontSize: 11,
-            fontWeight: 600,
-          },
-          labelBgStyle: {
-            fill: '#18181b',
-            fillOpacity: 0.9,
-          },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            color,
-          },
-        };
-      });
+    const obstacleBoxes: FlowObstacleBox[] = visibleScreens.map((sc) => {
+      const p = sc.flowPosition ?? { x: 80, y: 80 };
+      const sz = effectiveSizeByScreen[sc.id] ?? {
+        width: DEFAULT_FLOW_NODE_WIDTH,
+        height: 460,
+      };
+      return {
+        id: sc.id,
+        left: p.x,
+        right: p.x + sz.width,
+        top: p.y,
+        bottom: p.y + sz.height,
+      };
+    });
+
+    // Assign monotonic detour slots per direction/target bucket so parallel back-edges & self-loops never overlap
+    const detourBucketCounts = new Map<string, number>();
+
+    return visibleTransitions.map((tr) => {
+      const srcScreen = project.screens[tr.sourceScreenId];
+      const dstScreen = project.screens[tr.targetScreenId!];
+      const srcAltId =
+        tr.sourceAlternativeId &&
+        srcScreen?.alternatives?.[tr.sourceAlternativeId]
+          ? tr.sourceAlternativeId
+          : null;
+      const dstAlt =
+        tr.targetAlternativeId &&
+        dstScreen?.alternatives?.[tr.targetAlternativeId]
+          ? dstScreen.alternatives[tr.targetAlternativeId]
+          : null;
+      const rawPreviewAlt = previewAltByScreen[tr.sourceScreenId] ?? null;
+      const activePreviewAlt =
+        rawPreviewAlt && srcScreen?.alternatives?.[rawPreviewAlt]
+          ? rawPreviewAlt
+          : null;
+
+      const originatesOnButton = srcAltId === activePreviewAlt;
+      const sourceHandle = originatesOnButton
+        ? srcAltId
+          ? `altbtn:${srcAltId}:${tr.sourceButtonNodeId}`
+          : `btn:${tr.sourceButtonNodeId}`
+        : srcAltId
+          ? `alt-out:${srcAltId}`
+          : 'default-out';
+
+      const targetHandle = dstAlt ? `alt-in:${dstAlt.id}` : 'screen-in';
+      const isPopup = tr.action === 'openPopup';
+      const color = dstAlt
+        ? dstAlt.kind === 'state'
+          ? '#06b6d4'
+          : '#a855f7'
+        : isPopup
+          ? '#f59e0b'
+          : '#3b82f6';
+      const baseLabel = isPopup
+        ? t('flow.edge.openPopup')
+        : t('flow.edge.openScreen');
+      const customLabel = tr.label?.trim() ? tr.label.trim() : null;
+      const defaultLabel = dstAlt ? `${baseLabel} · ${dstAlt.name}` : baseLabel;
+      const edgeLabel = customLabel ?? defaultLabel;
+
+      const srcPos = srcScreen?.flowPosition ?? { x: 80, y: 80 };
+      const dstPos = dstScreen?.flowPosition ?? { x: 80, y: 80 };
+      const srcSize = effectiveSizeByScreen[tr.sourceScreenId] ?? {
+        width: DEFAULT_FLOW_NODE_WIDTH,
+        height: 460,
+      };
+      const dstSize = effectiveSizeByScreen[tr.targetScreenId!] ?? {
+        width: DEFAULT_FLOW_NODE_WIDTH,
+        height: 460,
+      };
+
+      const siblings = outgoingBySource.get(tr.sourceScreenId) ?? [tr.id];
+      const sibIndex = Math.max(0, siblings.indexOf(tr.id));
+      const centeredIdx = sibIndex - (siblings.length - 1) / 2;
+      const channelOffset = Math.max(-36, Math.min(36, centeredIdx * 16));
+
+      const isSelfLoop = tr.sourceScreenId === tr.targetScreenId;
+      const isBackEdge = !isSelfLoop && dstPos.x + dstSize.width < srcPos.x + 12;
+      const detourBucketKey = isSelfLoop
+        ? `self:${tr.sourceScreenId}`
+        : isBackEdge
+          ? `back:${tr.targetScreenId}`
+          : `fwd:${tr.sourceScreenId}:${tr.targetScreenId}`;
+      const detourSlot = detourBucketCounts.get(detourBucketKey) ?? 0;
+      detourBucketCounts.set(detourBucketKey, detourSlot + 1);
+
+      const buttonName =
+        screenButtonMeta.namesByKey.get(
+          `${tr.sourceScreenId}:${srcAltId ?? ''}:${tr.sourceButtonNodeId}`
+        ) ?? null;
+      const targetSummary = dstScreen
+        ? dstAlt
+          ? `${dstScreen.name} · ${dstAlt.name}`
+          : dstScreen.name
+        : '';
+
+      const isFocused = activeFocusedId === tr.id;
+      const isDimmed = Boolean(activeFocusedId) && !isFocused;
+
+      return {
+        id: tr.id,
+        type: 'flowTransition',
+        source: tr.sourceScreenId,
+        sourceHandle,
+        target: tr.targetScreenId!,
+        targetHandle,
+        label: edgeLabel,
+        animated: isPopup || Boolean(dstAlt),
+        zIndex:
+          flowViewMode === 'view'
+            ? isFocused
+              ? 2400
+              : 2000
+            : isFocused
+              ? 20
+              : 0,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color,
+          width: 16,
+          height: 16,
+        },
+        data: {
+          flowViewMode,
+          color,
+          isPopup,
+          isSelfLoop,
+          isDimmed,
+          isFocused,
+          channelOffset,
+          detourSlot,
+          sourceNodeId: tr.sourceScreenId,
+          targetNodeId: tr.targetScreenId!,
+          sourceNodeLeft: srcPos.x,
+          sourceNodeRight: srcPos.x + srcSize.width,
+          sourceNodeTop: srcPos.y,
+          sourceNodeBottom: srcPos.y + srcSize.height,
+          targetNodeTop: dstPos.y,
+          targetNodeBottom: dstPos.y + dstSize.height,
+          obstacleBoxes,
+          customLabel,
+          defaultLabel,
+          variantBadge: dstAlt ? dstAlt.name : null,
+          variantKind: dstAlt ? dstAlt.kind : null,
+          buttonName,
+          targetSummary,
+          originatesOnButton,
+        },
+      };
+    });
   }, [
     transitionsList,
+    visibleScreens,
     visibleScreenIds,
     project.screens,
     previewAltByScreen,
+    flowViewMode,
+    focusedEdgeId,
+    effectiveSizeByScreen,
+    screenButtonMeta.namesByKey,
     locale,
     t,
   ]);
@@ -262,6 +532,8 @@ export const FlowMapView: React.FC = () => {
     (changes: NodeChange[]) => {
       let hasSelectionChange = false;
       const nextSelected = new Set(useStudioStore.getState().selectedScreenIds);
+      const dimUpdates: Record<string, FlowNodeSize> = {};
+      let hasDimUpdate = false;
 
       for (const ch of changes) {
         if (ch.type === 'position' && ch.position && ch.dragging) {
@@ -270,14 +542,48 @@ export const FlowMapView: React.FC = () => {
             useStudioStore.getState().pushHistorySnapshot();
           }
           updateScreenFlowPosition(ch.id, ch.position);
-        } else if (ch.type === 'position' && ch.position && ch.dragging === false) {
+        } else if (
+          ch.type === 'position' &&
+          ch.position &&
+          ch.dragging === false
+        ) {
           dragSnapshotPushedRef.current = false;
           updateScreenFlowPosition(ch.id, ch.position);
         } else if (ch.type === 'select') {
           hasSelectionChange = true;
           if (ch.selected) nextSelected.add(ch.id);
           else nextSelected.delete(ch.id);
+        } else if (
+          ch.type === 'dimensions' &&
+          ch.dimensions &&
+          ch.dimensions.width > 0 &&
+          ch.dimensions.height > 0
+        ) {
+          dimUpdates[ch.id] = {
+            width: Math.round(ch.dimensions.width),
+            height: Math.round(ch.dimensions.height),
+          };
+          hasDimUpdate = true;
         }
+      }
+
+      if (hasDimUpdate) {
+        setMeasuredSizeByScreen((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [id, sz] of Object.entries(dimUpdates)) {
+            const old = prev[id];
+            if (
+              !old ||
+              Math.abs(old.width - sz.width) > 2 ||
+              Math.abs(old.height - sz.height) > 2
+            ) {
+              next[id] = sz;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
       }
 
       if (hasSelectionChange) {
@@ -289,6 +595,7 @@ export const FlowMapView: React.FC = () => {
 
   const onConnect = useCallback(
     (conn: Connection) => {
+      if (!isEditMode) return;
       if (!conn.source || !conn.target || !conn.sourceHandle) return;
       let sourceAlternativeId: string | null = null;
       let buttonNodeId: string | null = null;
@@ -357,30 +664,153 @@ export const FlowMapView: React.FC = () => {
             })
       );
     },
-    [project.screens, upsertButtonTransition, showToast, t]
+    [isEditMode, project.screens, upsertButtonTransition, showToast, t]
   );
 
-  const handleAutoArrange = () => {
-    useStudioStore.getState().pushHistorySnapshot();
-    let rowY = 60;
-    const featureIds = flowFilterFeatureId
-      ? [flowFilterFeatureId]
-      : project.featureOrder;
-    for (const fid of featureIds) {
-      const feat = project.features[fid];
-      if (!feat) continue;
-      feat.screenIds.forEach((sid, idx) => {
-        const sc = project.screens[sid];
-        if (!sc) return;
-        updateScreenFlowPosition(sid, {
-          x: 60 + idx * 340,
-          y: rowY + (sc.kind === 'popup' ? 60 : 0),
-        });
+  const handleAutoArrange = useCallback(() => {
+    const measuredSizes =
+      controllerRef.current?.getMeasuredNodeSizes() ?? undefined;
+
+    // Compute normalized vertical origin (0..1) of each transition's source button
+    // and target handle so crossing minimization aligns cards with button positions
+    const sourceButtonOrderByTransition: Record<string, number> = {};
+    const targetHandleOrderByTransition: Record<string, number> = {};
+
+    const layoutByScreenCache = new Map<
+      string,
+      {
+        buttonIds: string[];
+        buttonYFraction: Map<string, number>;
+      }
+    >();
+
+    for (const sc of visibleScreens) {
+      const rawPreviewAlt = previewAltByScreen[sc.id] ?? null;
+      const activePreviewAlt =
+        rawPreviewAlt && sc.alternatives?.[rawPreviewAlt] ? rawPreviewAlt : null;
+      const view = getScreenVariantView(sc, activePreviewAlt);
+      if (!view) continue;
+      const expanded = expandNodeTreeWithPrefabs(
+        view.rootNodeId,
+        view.nodes,
+        project.prefabs
+      );
+      const btns = Object.values(expanded.nodes).filter((n) =>
+        n.components.some((c) => c.type === 'Button' && c.enabled)
+      );
+      const layout =
+        flowViewMode === 'view'
+          ? resolveTreeLayout(
+              view.rootNodeId,
+              expanded.nodes,
+              {
+                x: canvasMetrics.canvasWidth,
+                y: canvasMetrics.canvasHeight,
+              },
+              {
+                sprites: project.assets.sprites,
+                fonts: project.assets.fonts,
+                referencePixelsPerUnit: canvasMetrics.referencePixelsPerUnit,
+                measureText: measureBrowserText,
+              }
+            )
+          : null;
+
+      const yFraction = new Map<string, number>();
+      btns.forEach((b, idx) => {
+        if (flowViewMode === 'edit' || !layout) {
+          yFraction.set(b.id, (idx + 0.5) / Math.max(1, btns.length));
+        } else {
+          const rect = layout[b.id];
+          if (rect && canvasMetrics.canvasHeight > 0) {
+            const centerYFromTop =
+              canvasMetrics.canvasHeight -
+              (rect.canvasBounds.minY + rect.canvasBounds.maxY) / 2;
+            yFraction.set(
+              b.id,
+              Math.max(0, Math.min(1, centerYFromTop / canvasMetrics.canvasHeight))
+            );
+          } else {
+            yFraction.set(b.id, (idx + 0.5) / Math.max(1, btns.length));
+          }
+        }
       });
-      rowY += 540;
+
+      layoutByScreenCache.set(sc.id, {
+        buttonIds: btns.map((b) => b.id),
+        buttonYFraction: yFraction,
+      });
     }
+
+    for (const tr of transitionsList) {
+      if (!tr.targetScreenId) continue;
+      const srcMeta = layoutByScreenCache.get(tr.sourceScreenId);
+      if (srcMeta) {
+        const frac = srcMeta.buttonYFraction.get(tr.sourceButtonNodeId);
+        if (frac !== undefined) {
+          sourceButtonOrderByTransition[tr.id] = frac;
+        }
+      }
+      const dstScreen = project.screens[tr.targetScreenId];
+      if (dstScreen) {
+        if (tr.targetAlternativeId && dstScreen.alternatives?.[tr.targetAlternativeId]) {
+          const altIds =
+            dstScreen.alternativeOrder ??
+            Object.keys(dstScreen.alternatives ?? {});
+          const altIdx = altIds.indexOf(tr.targetAlternativeId);
+          // Alternative handles sit near the upper portion of the card (0.15 .. 0.35)
+          targetHandleOrderByTransition[tr.id] =
+            altIdx >= 0
+              ? 0.15 + (altIdx / Math.max(1, altIds.length)) * 0.2
+              : 0.25;
+        } else {
+          targetHandleOrderByTransition[tr.id] = 0.55;
+        }
+      }
+    }
+
+    const nextPositions = computeFlowAutoArrangeLayout({
+      screens: visibleScreens,
+      transitions: transitionsList,
+      features: project.features,
+      featureOrder: flowFilterFeatureId
+        ? [flowFilterFeatureId]
+        : project.featureOrder,
+      flowViewMode,
+      previewWidth,
+      previewHeight,
+      measuredSizes,
+      buttonCountByScreen: screenButtonMeta.countByScreen,
+      sourceButtonOrderByTransition,
+      targetHandleOrderByTransition,
+    });
+
+    // Single atomic undoable update for all screen/popup positions
+    updateScreenFlowPositions(nextPositions, { skipHistory: false });
+    window.requestAnimationFrame(() => {
+      controllerRef.current?.fitToViewport(240);
+    });
     showToast(t('flow.arrangedToast'));
-  };
+  }, [
+    visibleScreens,
+    transitionsList,
+    project.features,
+    project.featureOrder,
+    project.prefabs,
+    project.assets.sprites,
+    project.assets.fonts,
+    project.screens,
+    flowFilterFeatureId,
+    flowViewMode,
+    previewWidth,
+    previewHeight,
+    previewAltByScreen,
+    canvasMetrics,
+    screenButtonMeta.countByScreen,
+    updateScreenFlowPositions,
+    showToast,
+    t,
+  ]);
 
   const targetFeatureId =
     flowFilterFeatureId ?? project.featureOrder[0] ?? null;
@@ -388,15 +818,61 @@ export const FlowMapView: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-[#121316]">
       {/* Macro Flow Toolbar */}
-      <div className="h-11 px-4 border-b border-zinc-800 bg-[#191a20] flex items-center justify-between text-xs">
-        <div className="flex items-center gap-2">
-          <span className="font-semibold text-zinc-200">
+      <div className="h-11 px-4 border-b border-zinc-800 bg-[#191a20] flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-semibold text-zinc-200 shrink-0">
             {t('flow.title')}
           </span>
+
+          {/* View / Edit Mode Segmented Control */}
+          <div
+            role="group"
+            aria-label={t('flow.title')}
+            className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded-md p-0.5 text-[11px] shrink-0"
+          >
+            {(
+              [
+                {
+                  id: 'view' as FlowViewMode,
+                  label: t('flow.mode.view'),
+                  title: t('flow.mode.viewTooltip'),
+                  Icon: Eye,
+                },
+                {
+                  id: 'edit' as FlowViewMode,
+                  label: t('flow.mode.edit'),
+                  title: t('flow.mode.editTooltip'),
+                  Icon: Link2,
+                },
+              ] as const
+            ).map(({ id: modeId, label, title, Icon }) => {
+              const active = flowViewMode === modeId;
+              return (
+                <button
+                  key={modeId}
+                  type="button"
+                  data-testid={`flow-mode-${modeId}-btn`}
+                  title={title}
+                  onClick={() => setFlowViewMode(modeId)}
+                  className={`flex items-center gap-1 px-2.5 py-0.5 rounded transition cursor-pointer ${
+                    active
+                      ? modeId === 'edit'
+                        ? 'bg-blue-600 text-white font-semibold shadow-sm'
+                        : 'bg-emerald-600 text-white font-semibold shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Icon className="w-3 h-3" />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
           <select
             value={flowFilterFeatureId ?? ''}
             onChange={(e) => setFlowFilterFeatureId(e.target.value || null)}
-            className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs text-zinc-100"
+            className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs text-zinc-100 shrink-0"
           >
             <option value="">
               {t('flow.allFeatures', { count: project.featureOrder.length })}
@@ -410,12 +886,15 @@ export const FlowMapView: React.FC = () => {
               ) : null;
             })}
           </select>
-          <span className="text-[11px] text-zinc-400 hidden md:inline">
-            {t('flow.instructions')}
+
+          <span className="text-[11px] text-zinc-400 hidden xl:inline truncate">
+            {isEditMode
+              ? t('flow.instructionsEdit')
+              : t('flow.instructionsView')}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <div
             title={t('viewport.inputMode.title')}
             className="hidden sm:flex items-center bg-zinc-900 border border-zinc-800 rounded-md p-0.5 text-[11px]"
@@ -441,7 +920,8 @@ export const FlowMapView: React.FC = () => {
               </button>
             ))}
           </div>
-          {targetFeatureId && (
+
+          {isEditMode && targetFeatureId && (
             <>
               <button
                 type="button"
@@ -485,7 +965,8 @@ export const FlowMapView: React.FC = () => {
               </button>
             </>
           )}
-          {visibleSelectedScreenIds.length > 0 && (
+
+          {isEditMode && visibleSelectedScreenIds.length > 0 && (
             <button
               type="button"
               data-testid="flow-delete-selected-btn"
@@ -501,7 +982,10 @@ export const FlowMapView: React.FC = () => {
               })}
             </button>
           )}
+
           <button
+            type="button"
+            data-testid="flow-auto-arrange-btn"
             onClick={handleAutoArrange}
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
           >
@@ -509,6 +993,7 @@ export const FlowMapView: React.FC = () => {
             {t('flow.autoArrange')}
           </button>
           <button
+            type="button"
             onClick={() => setMode('play')}
             className="flex items-center gap-1 px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
           >
@@ -519,14 +1004,25 @@ export const FlowMapView: React.FC = () => {
       </div>
 
       {/* React Flow Canvas */}
-      <div className="flex-1" style={{ touchAction: 'none' }}>
+      <div
+        className={`flex-1 ${flowViewMode === 'view' ? 'flow-view-mode' : 'flow-edit-mode'}`}
+        style={{ touchAction: 'none' }}
+      >
         <ReactFlow
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           onNodesChange={onNodesChange}
           onConnect={onConnect}
+          nodesConnectable={isEditMode}
+          elevateNodesOnSelect={isEditMode}
+          onPaneClick={() => setFocusedEdgeId(null)}
           onEdgeClick={(_, edge) => {
+            if (!isEditMode) {
+              setFocusedEdgeId((prev) => (prev === edge.id ? null : edge.id));
+              return;
+            }
             void (async () => {
               const ok = await openConfirmDialog({
                 title: t('dialog.removeTransitionTitle'),
@@ -555,7 +1051,7 @@ export const FlowMapView: React.FC = () => {
           zoomActivationKeyCode={['Meta', 'Control']}
           proOptions={{ hideAttribution: true }}
         >
-          <FlowViewportBridge />
+          <FlowViewportBridge controllerRef={controllerRef} />
           <Background color="#2a2d38" gap={22} size={1.2} />
           <Controls />
           <MiniMap
