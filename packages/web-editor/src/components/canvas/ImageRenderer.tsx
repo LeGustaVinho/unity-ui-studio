@@ -3,6 +3,7 @@ import { ImageComponent, RGBA, SpriteAsset } from '@unity-ui-studio/schema';
 import { computeNineSlicePatches } from '@unity-ui-studio/layout-engine';
 import { isWhiteOpaque, rgbaToCss } from '../../utils/color';
 import type { NodeSpecialFxInfo } from '../../utils/specialFx';
+import { useProcessedSpriteUrl } from '../../utils/visualAssetCache';
 
 interface ImageRendererProps {
   component: ImageComponent;
@@ -55,6 +56,26 @@ export const ImageRenderer: React.FC<ImageRendererProps> = React.memo(({
   const tint = overrideColor ?? component.color;
   const safeW = Math.max(0.01, width);
   const safeH = Math.max(0.01, height);
+
+  const spriteUrl = sprite?.url;
+  const hasSpriteUrl = Boolean(spriteUrl);
+  const isSvgUrl = Boolean(
+    spriteUrl &&
+      (spriteUrl.startsWith('data:image/svg') || /\.svg(?:[?#]|$)/i.test(spriteUrl))
+  );
+  const sr = sprite?.spriteRect;
+  const isRgbWhite =
+    tint.r >= 0.995 && tint.g >= 0.995 && tint.b >= 0.995;
+  const needsCanvasProcess =
+    hasSpriteUrl && !isSvgUrl && (Boolean(sr) || !isRgbWhite);
+  const processedUrl = useProcessedSpriteUrl(
+    sprite?.url,
+    sr,
+    tint.r,
+    tint.g,
+    tint.b,
+    needsCanvasProcess
+  );
 
   // Spriteless Image driven by a custom Unity Shader/Material (no browser shader preview):
   // signal its special FX bounds cleanly instead of obscuring underlying UI with an opaque quad.
@@ -120,7 +141,6 @@ export const ImageRenderer: React.FC<ImageRendererProps> = React.memo(({
     return <div className="pointer-events-none" style={fillStyle} />;
   }
 
-  const sr = sprite.spriteRect;
   const srcOffsetX = sr ? sr.x : 0;
   const srcOffsetY = sr ? sr.y : 0;
   const srcWidth = sr ? sr.width : sprite.width || 128;
@@ -133,29 +153,140 @@ export const ImageRenderer: React.FC<ImageRendererProps> = React.memo(({
     sprite.border.right > 0 ||
     sprite.border.top > 0 ||
     sprite.border.bottom > 0;
-  const isRgbWhite =
-    tint.r >= 0.995 && tint.g >= 0.995 && tint.b >= 0.995;
+  const resolvedUrl = needsCanvasProcess ? processedUrl : sprite.url;
+  const opacityStyle = tint.a < 0.999 ? tint.a : undefined;
 
-  // GPU-accelerated native <img> fast path for uncropped Simple (and borderless Sliced) sprites without RGB color tint
-  if (
-    !sr &&
-    isRgbWhite &&
-    (component.imageType === 'Simple' ||
-      (component.imageType === 'Sliced' && !hasBorder))
-  ) {
-    return (
-      <img
-        src={sprite.url}
-        alt=""
-        decoding="async"
-        draggable={false}
-        className="block w-full h-full pointer-events-none select-none"
-        style={{
-          objectFit: component.preserveAspect ? 'contain' : 'fill',
-          opacity: tint.a < 0.999 ? tint.a : undefined,
-        }}
-      />
-    );
+  // GPU-accelerated fast paths (1 DOM node, zero SVG <filter> / 21-node 9-slice trees)
+  if (resolvedUrl && !(isSvgUrl && (Boolean(sr) || !isRgbWhite))) {
+    // 1. Simple or borderless Sliced -> native <img>
+    if (
+      component.imageType === 'Simple' ||
+      (component.imageType === 'Sliced' && !hasBorder)
+    ) {
+      return (
+        <img
+          src={resolvedUrl}
+          alt=""
+          decoding="async"
+          draggable={false}
+          className="block w-full h-full pointer-events-none select-none"
+          style={{
+            objectFit: component.preserveAspect ? 'contain' : 'fill',
+            opacity: opacityStyle,
+          }}
+        />
+      );
+    }
+
+    // 2. Sliced 9-slice -> single <div> with CSS border-image (replaces up to 21 SVG DOM nodes!)
+    if (component.imageType === 'Sliced' && hasBorder && !isSvgUrl) {
+      const ppuScale =
+        referencePixelsPerUnit /
+        Math.max(
+          0.001,
+          (sprite.pixelsPerUnit || 100) * (component.pixelsPerUnitMultiplier || 1)
+        );
+      let bl = Math.max(0, sprite.border.left * ppuScale);
+      let br = Math.max(0, sprite.border.right * ppuScale);
+      let bt = Math.max(0, sprite.border.top * ppuScale);
+      let bb = Math.max(0, sprite.border.bottom * ppuScale);
+      const sumX = bl + br;
+      if (sumX > safeW && sumX > 0) {
+        const s = safeW / sumX;
+        bl *= s;
+        br *= s;
+      }
+      const sumY = bt + bb;
+      if (sumY > safeH && sumY > 0) {
+        const s = safeH / sumY;
+        bt *= s;
+        bb *= s;
+      }
+      // Match Unity computeNineSlicePatches clamping and emit percentage slices
+      // so intrinsic preview texture dimensions always map proportionally.
+      const safeSrcW = Math.max(1, srcWidth);
+      const safeSrcH = Math.max(1, srcHeight);
+      const sliceLeft = Math.min(safeSrcW, Math.max(0, sprite.border.left));
+      const sliceRight = Math.min(safeSrcW - sliceLeft, Math.max(0, sprite.border.right));
+      const sliceBottom = Math.min(safeSrcH, Math.max(0, sprite.border.bottom));
+      const sliceTop = Math.min(safeSrcH - sliceBottom, Math.max(0, sprite.border.top));
+      const pctTop = `${(sliceTop / safeSrcH) * 100}%`;
+      const pctRight = `${(sliceRight / safeSrcW) * 100}%`;
+      const pctBottom = `${(sliceBottom / safeSrcH) * 100}%`;
+      const pctLeft = `${(sliceLeft / safeSrcW) * 100}%`;
+
+      return (
+        <div
+          className="pointer-events-none select-none w-full h-full"
+          data-visual-asset-url={resolvedUrl}
+          style={{
+            boxSizing: 'border-box',
+            borderStyle: 'solid',
+            borderColor: 'transparent',
+            borderWidth: `${bt}px ${br}px ${bb}px ${bl}px`,
+            borderImageSource: `url("${resolvedUrl}")`,
+            borderImageSlice: `${pctTop} ${pctRight} ${pctBottom} ${pctLeft}${component.fillCenter !== false ? ' fill' : ''}`,
+            borderImageWidth: `${bt}px ${br}px ${bb}px ${bl}px`,
+            borderImageRepeat: 'stretch',
+            opacity: opacityStyle,
+          }}
+        />
+      );
+    }
+
+    // 3. Filled (Horizontal / Vertical) -> native <img> + CSS clip-path
+    if (
+      component.imageType === 'Filled' &&
+      (component.fillMethod === 'Horizontal' || component.fillMethod === 'Vertical')
+    ) {
+      const pct = Math.min(1, Math.max(0, component.fillAmount)) * 100;
+      const clipPath =
+        component.fillMethod === 'Horizontal'
+          ? component.fillOrigin === 1
+            ? `inset(0 0 0 ${100 - pct}%)`
+            : `inset(0 ${100 - pct}% 0 0)`
+          : component.fillOrigin === 1
+            ? `inset(0 0 ${100 - pct}% 0)`
+            : `inset(${100 - pct}% 0 0 0)`;
+      return (
+        <img
+          src={resolvedUrl}
+          alt=""
+          decoding="async"
+          draggable={false}
+          className="block w-full h-full pointer-events-none select-none"
+          style={{
+            objectFit: component.preserveAspect ? 'contain' : 'fill',
+            opacity: opacityStyle,
+            clipPath,
+          }}
+        />
+      );
+    }
+
+    // 4. Tiled -> single <div> with CSS background-repeat
+    if (component.imageType === 'Tiled') {
+      const scale =
+        referencePixelsPerUnit /
+        Math.max(
+          0.001,
+          (sprite.pixelsPerUnit || 100) * (component.pixelsPerUnitMultiplier || 1)
+        );
+      const tileW = Math.max(4, srcWidth * scale);
+      const tileH = Math.max(4, srcHeight * scale);
+      return (
+        <div
+          className="pointer-events-none select-none w-full h-full"
+          data-visual-asset-url={resolvedUrl}
+          style={{
+            backgroundImage: `url("${resolvedUrl}")`,
+            backgroundRepeat: 'repeat',
+            backgroundSize: `${tileW}px ${tileH}px`,
+            opacity: opacityStyle,
+          }}
+        />
+      );
+    }
   }
 
   const useTintFilter = !isWhiteOpaque(tint);

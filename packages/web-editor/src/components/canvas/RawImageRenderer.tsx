@@ -1,6 +1,7 @@
 import React, { useId } from 'react';
 import { RawImageComponent, RGBA, SpriteAsset } from '@unity-ui-studio/schema';
 import { isWhiteOpaque, rgbaToCss } from '../../utils/color';
+import { useProcessedSpriteUrl } from '../../utils/visualAssetCache';
 
 interface RawImageRendererProps {
   component: RawImageComponent;
@@ -22,6 +23,25 @@ export const RawImageRenderer: React.FC<RawImageRendererProps> = React.memo(({
   const safeW = Math.max(0.01, width);
   const safeH = Math.max(0.01, height);
 
+  const uv = component.uvRect ?? { x: 0, y: 0, width: 1, height: 1 };
+  const uvW = Math.abs(uv.width) < 0.0001 ? 1 : Math.abs(uv.width);
+  const uvH = Math.abs(uv.height) < 0.0001 ? 1 : Math.abs(uv.height);
+  const isDefaultUv =
+    Math.abs(uv.x) < 0.0001 &&
+    Math.abs(uv.y) < 0.0001 &&
+    Math.abs(uvW - 1) < 0.0001 &&
+    Math.abs(uvH - 1) < 0.0001;
+  const isRgbWhite =
+    tint.r >= 0.995 && tint.g >= 0.995 && tint.b >= 0.995;
+  const processedUrl = useProcessedSpriteUrl(
+    texture?.url,
+    undefined,
+    tint.r,
+    tint.g,
+    tint.b,
+    Boolean(texture?.url && isDefaultUv && !isRgbWhite)
+  );
+
   if (!texture || !texture.url) {
     return (
       <div
@@ -35,13 +55,27 @@ export const RawImageRenderer: React.FC<RawImageRendererProps> = React.memo(({
     );
   }
 
+  // GPU-accelerated native <img> fast path for default [0,0,1,1] UV RawImage
+  const fastImgUrl = isDefaultUv ? (isRgbWhite ? texture.url : processedUrl) : null;
+  if (fastImgUrl) {
+    return (
+      <img
+        src={fastImgUrl}
+        alt=""
+        decoding="async"
+        draggable={false}
+        className="block w-full h-full pointer-events-none select-none"
+        style={{
+          objectFit: 'fill',
+          opacity: tint.a < 0.999 ? tint.a : undefined,
+        }}
+      />
+    );
+  }
+
   const useTintFilter = !isWhiteOpaque(tint);
   const filterId = `raw_tint_${uid}`;
   const patternId = `raw_pat_${uid}`;
-
-  const uv = component.uvRect ?? { x: 0, y: 0, width: 1, height: 1 };
-  const uvW = Math.abs(uv.width) < 0.0001 ? 1 : Math.abs(uv.width);
-  const uvH = Math.abs(uv.height) < 0.0001 ? 1 : Math.abs(uv.height);
   const texW = texture.width || 256;
   const texH = texture.height || 256;
 

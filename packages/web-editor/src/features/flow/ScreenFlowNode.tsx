@@ -1,15 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Handle,
   NodeProps,
   Position,
+  useStore as useFlowStore,
   useUpdateNodeInternals,
 } from '@xyflow/react';
-import {
-  computeCanvasMetrics,
-  expandNodeTreeWithPrefabs,
-  resolveTreeLayout,
-} from '@unity-ui-studio/layout-engine';
+import { computeCanvasMetrics } from '@unity-ui-studio/layout-engine';
 import { ScreenDocument, ScreenTransition } from '@unity-ui-studio/schema';
 import {
   FlowViewMode,
@@ -21,9 +18,12 @@ import {
   ContextMenuEntry,
   openContextMenuFromEvent,
 } from '../../store/useContextMenuStore';
-import { NodeRenderer } from '../../components/canvas/NodeRenderer';
 import { rgbaToCss } from '../../utils/color';
-import { measureBrowserText } from '../../utils/textMeasure';
+import {
+  getCachedExpandedTree,
+  getCachedResolvedLayout,
+} from '../../utils/layoutCache';
+import { useCachedScreenThumbnail } from '../../utils/screenThumbnailRenderer';
 import {
   computeFlowPreviewDimensions,
   VIEW_FLOW_NODE_MIN_WIDTH,
@@ -49,11 +49,20 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
+export interface FlowTargetSummary {
+  targetId: string;
+  targetName: string;
+  targetX: number;
+  targetAltName?: string;
+  targetAltKind?: 'state' | 'visual';
+}
+
 export interface ScreenFlowNodeData extends Record<string, unknown> {
   screen: ScreenDocument;
   featureName: string;
   featureColor: string;
   transitions: ScreenTransition[];
+  targetSummaryByTransitionId: Record<string, FlowTargetSummary>;
   visibleScreenIds: ReadonlySet<string>;
   previewAltId: string | null;
   flowViewMode: FlowViewMode;
@@ -65,13 +74,17 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-export const ScreenFlowNode: React.FC<NodeProps> = ({
+const selectIsLowZoom = (s: { transform: [number, number, number] }) =>
+  s.transform[2] < 0.35;
+
+export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
   id,
   data,
   selected,
 }) => {
   const { t } = useI18n();
   const updateNodeInternals = useUpdateNodeInternals();
+  const isLowZoom = useFlowStore(selectIsLowZoom);
   const {
     screen,
     featureName,
@@ -83,7 +96,12 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
     onChangePreviewAlt,
   } = data as ScreenFlowNodeData;
 
-  const project = useStudioStore((s) => s.project);
+  // Narrow Zustand selectors (never subscribe to root `s.project`!)
+  const canvasConfig = useStudioStore((s) => s.project.canvasConfig);
+  const prefabs = useStudioStore((s) => s.project.prefabs);
+  const sprites = useStudioStore((s) => s.project.assets.sprites);
+  const fonts = useStudioStore((s) => s.project.assets.fonts);
+  const tmpStyles = useStudioStore((s) => s.project.assets.tmpStyles);
   const selectScreen = useStudioStore((s) => s.selectScreen);
   const selectNodes = useStudioStore((s) => s.selectNodes);
   const addScreenAlternative = useStudioStore((s) => s.addScreenAlternative);
@@ -130,33 +148,28 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
   const metrics = useMemo(
     () =>
       computeCanvasMetrics(
-        project.canvasConfig,
-        project.canvasConfig.referenceResolution
+        canvasConfig,
+        canvasConfig.referenceResolution
       ),
-    [project.canvasConfig]
+    [canvasConfig]
   );
 
   const expanded = useMemo(
-    () =>
-      expandNodeTreeWithPrefabs(view.rootNodeId, view.nodes, project.prefabs),
-    [view.rootNodeId, view.nodes, project.prefabs]
+    () => getCachedExpandedTree(view.rootNodeId, view.nodes, prefabs),
+    [view.rootNodeId, view.nodes, prefabs]
   );
 
   const layout = useMemo(
     () =>
-      resolveTreeLayout(
+      getCachedResolvedLayout(
         view.rootNodeId,
         expanded.nodes,
-        {
-          x: metrics.canvasWidth,
-          y: metrics.canvasHeight,
-        },
-        {
-          sprites: project.assets.sprites,
-          fonts: project.assets.fonts,
-          referencePixelsPerUnit: metrics.referencePixelsPerUnit,
-          measureText: measureBrowserText,
-        }
+        metrics.canvasWidth,
+        metrics.canvasHeight,
+        metrics.referencePixelsPerUnit,
+        sprites,
+        fonts,
+        tmpStyles
       ),
     [
       view.rootNodeId,
@@ -164,8 +177,9 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
       metrics.canvasWidth,
       metrics.canvasHeight,
       metrics.referencePixelsPerUnit,
-      project.assets.sprites,
-      project.assets.fonts,
+      sprites,
+      fonts,
+      tmpStyles,
     ]
   );
 
@@ -186,8 +200,46 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
     [metrics.canvasWidth, metrics.canvasHeight, flowViewMode]
   );
 
+  // Backdrop is painted once by the DOM layer underneath the transparent thumbnail <img>
+  // (avoids double-compositing semi-transparent popup backdrops).
+  const thumbReq = useMemo(
+    () => ({
+      rootNodeId: view.rootNodeId,
+      sourceNodes: view.nodes,
+      prefabs,
+      canvasWidth: metrics.canvasWidth,
+      canvasHeight: metrics.canvasHeight,
+      referencePixelsPerUnit: metrics.referencePixelsPerUnit,
+      sprites,
+      fonts,
+      tmpStyles,
+      targetWidth: Math.round(previewW),
+      targetHeight: Math.round(previewH),
+      maxPaintedNodes: 600,
+    }),
+    [
+      view.rootNodeId,
+      view.nodes,
+      prefabs,
+      metrics.canvasWidth,
+      metrics.canvasHeight,
+      metrics.referencePixelsPerUnit,
+      sprites,
+      fonts,
+      tmpStyles,
+      previewW,
+      previewH,
+    ]
+  );
+
+  // 2-tier LOD: skip rasterizing & mounting preview thumbnails when zoomed far out (<35%)
+  const thumbUrl = useCachedScreenThumbnail(thumbReq, !isLowZoom);
+
   const viewCardWidth = Math.max(VIEW_FLOW_NODE_MIN_WIDTH, previewW);
   const currentCardWidth = isEditMode ? 248 : viewCardWidth;
+  const targetSummaryByTransitionId = data.targetSummaryByTransitionId as
+    | Record<string, FlowTargetSummary>
+    | undefined;
 
   // Resolve transitions and exact visual preview coordinates for each button
   const buttonEntries = useMemo(() => {
@@ -199,12 +251,16 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
           (trItem.sourceAlternativeId || null) === effectiveAltId &&
           trItem.sourceButtonNodeId === btn.id
       );
-      const targetScreen = tr?.targetScreenId
-        ? project.screens[tr.targetScreenId] ?? null
+      const targetMeta =
+        tr && targetSummaryByTransitionId
+          ? targetSummaryByTransitionId[tr.id] ?? null
+          : null;
+      const targetScreen = targetMeta
+        ? { id: targetMeta.targetId, name: targetMeta.targetName }
         : null;
       const targetAlt =
-        targetScreen && tr?.targetAlternativeId
-          ? targetScreen.alternatives?.[tr.targetAlternativeId] ?? null
+        targetMeta?.targetAltName && targetMeta.targetAltKind
+          ? { name: targetMeta.targetAltName, kind: targetMeta.targetAltKind }
           : null;
       const sourceHandleId = effectiveAltId
         ? `altbtn:${effectiveAltId}:${btn.id}`
@@ -246,13 +302,13 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
       // emit line cleanly from the left edge of the button; otherwise from its right edge.
       const isTargetVisible = Boolean(
         tr?.targetScreenId &&
-          targetScreen &&
+          targetMeta &&
           visibleScreenIds.has(tr.targetScreenId)
       );
       const isTargetStrictlyLeft =
         isTargetVisible &&
-        targetScreen!.id !== screen.id &&
-        (targetScreen!.flowPosition?.x ?? 0) + currentCardWidth < srcX - 16;
+        targetMeta!.targetId !== screen.id &&
+        targetMeta!.targetX + currentCardWidth < srcX - 16;
 
       const exitPosition = isTargetStrictlyLeft ? Position.Left : Position.Right;
       const handleX = isTargetStrictlyLeft
@@ -286,12 +342,12 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
   }, [
     buttonNodes,
     transitions,
+    targetSummaryByTransitionId,
     visibleScreenIds,
     screen.id,
     screen.flowPosition?.x,
     currentCardWidth,
     effectiveAltId,
-    project.screens,
     layout,
     previewScale,
     metrics.canvasHeight,
@@ -307,8 +363,8 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
     )
     .join('|');
 
+  // Always sync handle positions on mount/remount (onlyRenderVisibleElements) and layout/handle changes
   useEffect(() => {
-    updateNodeInternals(id);
     const raf = window.requestAnimationFrame(() => {
       updateNodeInternals(id);
     });
@@ -795,26 +851,28 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
                   }}
                 />
               )}
-              <div
-                className="pointer-events-none"
-                style={{
-                  width: metrics.canvasWidth,
-                  height: metrics.canvasHeight,
-                  transform: `scale(${previewScale})`,
-                  transformOrigin: 'top left',
-                }}
-              >
-                <NodeRenderer
-                  nodeId={view.rootNodeId}
-                  nodes={expanded.nodes}
-                  layout={layout}
-                  sprites={project.assets.sprites}
-                  fonts={project.assets.fonts}
-                  tmpStyles={project.assets.tmpStyles}
-                  showSpecialFxPlaceholders={false}
-                  referencePixelsPerUnit={metrics.referencePixelsPerUnit}
+              {isLowZoom ? (
+                <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-[#191b23] text-zinc-400 px-3 text-center">
+                  <span className="text-[11px] font-semibold text-zinc-200 truncate max-w-full">
+                    {screen.name}
+                  </span>
+                  <span className="text-[9.5px] font-mono text-zinc-500">
+                    {buttonNodes.length} btn
+                  </span>
+                </div>
+              ) : thumbUrl ? (
+                <img
+                  src={thumbUrl}
+                  alt={screen.name}
+                  decoding="async"
+                  draggable={false}
+                  className="block w-full h-full object-contain pointer-events-none select-none"
                 />
-              </div>
+              ) : (
+                <div className="w-full h-full flex items-center justify-center bg-[#181a22] text-[10px] text-zinc-500">
+                  {screen.name}
+                </div>
+              )}
             </div>
 
             {/* Unclipped Button Highlights & Exact Button-Originated Source Handles */}
@@ -845,7 +903,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
 
                 return (
                   <React.Fragment key={btn.id}>
-                    {hasRect && (
+                    {!isLowZoom && hasRect && (
                       <div
                         className="absolute rounded-[3px]"
                         style={{
@@ -1174,26 +1232,25 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
               }}
             />
           )}
-          <div
-            className="pointer-events-none"
-            style={{
-              width: metrics.canvasWidth,
-              height: metrics.canvasHeight,
-              transform: `scale(${previewScale})`,
-              transformOrigin: 'top left',
-            }}
-          >
-            <NodeRenderer
-              nodeId={view.rootNodeId}
-              nodes={expanded.nodes}
-              layout={layout}
-              sprites={project.assets.sprites}
-              fonts={project.assets.fonts}
-              tmpStyles={project.assets.tmpStyles}
-              showSpecialFxPlaceholders={false}
-              referencePixelsPerUnit={metrics.referencePixelsPerUnit}
+          {isLowZoom ? (
+            <div className="w-full h-full flex items-center justify-center bg-[#191b23] px-2 text-center">
+              <span className="text-[10px] font-medium text-zinc-400 truncate">
+                {screen.name}
+              </span>
+            </div>
+          ) : thumbUrl ? (
+            <img
+              src={thumbUrl}
+              alt={screen.name}
+              decoding="async"
+              draggable={false}
+              className="block w-full h-full object-contain pointer-events-none select-none"
             />
-          </div>
+          ) : (
+            <div className="w-full h-full flex items-center justify-center bg-[#181a22] text-[10px] text-zinc-500">
+              {screen.name}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1295,4 +1352,4 @@ export const ScreenFlowNode: React.FC<NodeProps> = ({
       </div>
     </div>
   );
-};
+});

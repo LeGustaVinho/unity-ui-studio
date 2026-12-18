@@ -397,6 +397,51 @@ function findTagClose(raw: string, startIdx: number): number {
   return -1;
 }
 
+const tmpStylesLowerCache = new WeakMap<
+  Record<string, TmpTextStyleDefinition>,
+  Map<string, TmpTextStyleDefinition>
+>();
+
+function getTmpStylesLowerMap(
+  tmpStyles: Record<string, TmpTextStyleDefinition>
+): Map<string, TmpTextStyleDefinition> {
+  let byLower = tmpStylesLowerCache.get(tmpStyles);
+  if (!byLower) {
+    byLower = new Map<string, TmpTextStyleDefinition>();
+    for (const [k, def] of Object.entries(tmpStyles)) {
+      byLower.set(k.toLowerCase(), def);
+      if (def.name) byLower.set(def.name.toLowerCase(), def);
+    }
+    tmpStylesLowerCache.set(tmpStyles, byLower);
+  }
+  return byLower;
+}
+
+function sameSpanStyle(a: TmpSpanStyle, b: TmpSpanStyle): boolean {
+  return (
+    a.bold === b.bold &&
+    a.italic === b.italic &&
+    a.underline === b.underline &&
+    a.strikethrough === b.strikethrough &&
+    a.superscript === b.superscript &&
+    a.subscript === b.subscript &&
+    a.textTransform === b.textTransform &&
+    a.color === b.color &&
+    a.alpha === b.alpha &&
+    a.mark === b.mark &&
+    a.fontSize === b.fontSize &&
+    a.fontFamily === b.fontFamily &&
+    a.fontWeight === b.fontWeight &&
+    a.letterSpacing === b.letterSpacing &&
+    a.monospace === b.monospace &&
+    a.voffset === b.voffset &&
+    a.rotate === b.rotate &&
+    a.scaleX === b.scaleX &&
+    a.nobr === b.nobr &&
+    a.linkId === b.linkId
+  );
+}
+
 /**
  * Expands Unity TextMeshPro `<style=Name>...</style>` (or `<style="Name">...</style>`)
  * tags using a TMP_StyleSheet dictionary, respecting `<noparse>` blocks and guarding
@@ -409,12 +454,7 @@ export function expandTmpStyles(
 ): string {
   if (!raw || !tmpStyles || !raw.includes('<')) return raw;
 
-  // Build case-insensitive lookup map alongside exact match
-  const byLower = new Map<string, TmpTextStyleDefinition>();
-  for (const [k, def] of Object.entries(tmpStyles)) {
-    byLower.set(k.toLowerCase(), def);
-    if (def.name) byLower.set(def.name.toLowerCase(), def);
-  }
+  const byLower = getTmpStylesLowerMap(tmpStyles);
   if (byLower.size === 0) return raw;
 
   let current = raw;
@@ -645,7 +685,7 @@ export function parseTmpRichText(
     if (
       prev &&
       prev.kind === 'text' &&
-      JSON.stringify(prev.style) === JSON.stringify(style)
+      sameSpanStyle(prev.style, style)
     ) {
       prev.text += text;
     } else {

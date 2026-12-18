@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { FontAsset, makeAssetFavoriteKey } from '@unity-ui-studio/schema';
 import {
   ChevronDown,
@@ -54,7 +55,7 @@ function stripRichTextTags(raw?: string): string {
     .slice(0, 48);
 }
 
-export const FontPickerField: React.FC<FontPickerFieldProps> = ({
+export const FontPickerField: React.FC<FontPickerFieldProps> = React.memo(({
   label,
   fontId,
   previewSample,
@@ -74,24 +75,30 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = ({
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
 
   const [open, setOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
   const [query, setQuery] = useState('');
   const [customSample, setCustomSample] = useState('');
+  const deferredSample = useDeferredValue(customSample);
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [formatFilter, setFormatFilter] = useState<FontFormatFilter>('all');
   const [sourceFilter, setSourceFilter] = useState<AssetSourceFilter>('all');
   const [groupByFolder, setGroupByFolder] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [focusedIdx, setFocusedIdx] = useState(-1);
-  const [recentIds, setRecentIds] = useState<string[]>(() =>
-    getRecentPickedIds(projectId, 'font')
-  );
+  const [recentIds, setRecentIds] = useState<string[]>([]);
 
-  const allFonts = useMemo(() => Object.values(fontsById), [fontsById]);
-  const favoriteKeys = useMemo(() => new Set(favorites ?? []), [favorites]);
+  const allFonts = useMemo(
+    () => (open ? Object.values(fontsById) : []),
+    [open, fontsById]
+  );
+  const favoriteKeys = useMemo(
+    () => (open ? new Set(favorites ?? []) : new Set<string>()),
+    [open, favorites]
+  );
   const selectedFont = fontId ? fontsById[fontId] ?? null : null;
 
   // Ensure selected font is loaded for the trigger preview
@@ -101,59 +108,112 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = ({
     }
   }, [selectedFont]);
 
-  // Ensure all visible fonts are loaded when popover opens
+  // Sync recent list & focus input when opening (font previews load lazily as rows enter the virtual viewport)
   useEffect(() => {
     if (!open) return;
     setRecentIds(getRecentPickedIds(projectId, 'font'));
     setFocusedIdx(-1);
-    for (const f of allFonts.slice(0, 40)) {
-      void ensureFontLoaded(f);
-    }
     requestAnimationFrame(() => {
       searchInputRef.current?.focus();
     });
-  }, [open, projectId, allFonts]);
+  }, [open, projectId]);
 
   const effectiveSample =
-    customSample.trim() ||
+    deferredSample.trim() ||
     stripRichTextTags(previewSample) ||
     t('assets.fonts.sampleText');
 
   const favoriteFontCount = useMemo(
     () =>
-      allFonts.filter((f) =>
-        favoriteKeys.has(makeAssetFavoriteKey('font', f.id))
-      ).length,
-    [allFonts, favoriteKeys]
+      open
+        ? allFonts.filter((f) =>
+            favoriteKeys.has(makeAssetFavoriteKey('font', f.id))
+          ).length
+        : 0,
+    [open, allFonts, favoriteKeys]
   );
 
   const filteredFonts = useMemo(
     () =>
-      filterAndSortFonts(allFonts, {
-        query,
-        onlyFavorites,
-        formatFilter,
-        sourceFilter,
-        favoriteKeys,
-      }),
-    [allFonts, query, onlyFavorites, formatFilter, sourceFilter, favoriteKeys]
+      open
+        ? filterAndSortFonts(allFonts, {
+            query,
+            onlyFavorites,
+            formatFilter,
+            sourceFilter,
+            favoriteKeys,
+          })
+        : [],
+    [open, allFonts, query, onlyFavorites, formatFilter, sourceFilter, favoriteKeys]
   );
 
   const recentFonts = useMemo(() => {
+    if (!open) return [];
     const out: FontAsset[] = [];
     for (const id of recentIds) {
       const f = fontsById[id];
       if (f) out.push(f);
     }
     return out;
-  }, [recentIds, fontsById]);
+  }, [open, recentIds, fontsById]);
 
   const folderTree = useMemo(() => {
-    if (!groupByFolder) return [];
+    if (!open || !groupByFolder) return [];
     return buildAssetFolderTree(filteredFonts, (f) =>
       extractFolderSegments(f.unityAssetPath, f.path, t('common.local'))
     );
-  }, [groupByFolder, filteredFonts, t]);
+  }, [open, groupByFolder, filteredFonts, t]);
+
+  const fontRowVirtualizer = useVirtualizer({
+    count: open && !groupByFolder ? filteredFonts.length : 0,
+    getScrollElement: () => listScrollEl,
+    estimateSize: () => 68,
+    overscan: 6,
+  });
+
+  const visibleVirtualFonts = fontRowVirtualizer.getVirtualItems();
+  const virtualRangeKey =
+    visibleVirtualFonts.length > 0
+      ? `${visibleVirtualFonts[0].index}-${visibleVirtualFonts[visibleVirtualFonts.length - 1].index}`
+      : 'empty';
+
+  useEffect(() => {
+    if (!open) return;
+    for (const f of recentFonts) {
+      void ensureFontLoaded(f);
+    }
+  }, [open, recentFonts]);
+
+  useEffect(() => {
+    if (!open || groupByFolder || virtualRangeKey === 'empty') return;
+    const [startStr, endStr] = virtualRangeKey.split('-');
+    const start = Number(startStr);
+    const end = Number(endStr);
+    for (let i = start; i <= end; i++) {
+      const f = filteredFonts[i];
+      if (f) void ensureFontLoaded(f);
+    }
+  }, [open, groupByFolder, virtualRangeKey, filteredFonts]);
+
+  useEffect(() => {
+    if (!open || !groupByFolder) return;
+    let loaded = 0;
+    const visit = (nodes: typeof folderTree, depth: number) => {
+      for (const folder of nodes) {
+        if (loaded >= 32) return;
+        const isExpanded =
+          query.trim().length > 0 ? true : expandedFolders[folder.id] ?? depth === 0;
+        if (isExpanded) {
+          for (const f of folder.items) {
+            if (loaded++ >= 32) return;
+            void ensureFontLoaded(f);
+          }
+          visit(folder.subfolders, depth + 1);
+        }
+      }
+    };
+    visit(folderTree, 0);
+  }, [open, groupByFolder, folderTree, expandedFolders, query]);
 
   const commitPick = (fid: string | null, closeAfter = false) => {
     if (fid) {
@@ -210,6 +270,9 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = ({
           ? Math.min(filteredFonts.length - 1, focusedIdx + 1)
           : Math.max(0, focusedIdx - 1);
       setFocusedIdx(next);
+      if (!groupByFolder) {
+        fontRowVirtualizer.scrollToIndex(next, { align: 'auto' });
+      }
       const target = filteredFonts[next];
       if (target) {
         void ensureFontLoaded(target);
@@ -408,7 +471,9 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = ({
         onContextMenu={(e) => {
           const st = useStudioStore.getState();
           const isFav = selectedFont
-            ? favoriteKeys.has(makeAssetFavoriteKey('font', selectedFont.id))
+            ? (st.project.assets.favorites ?? []).includes(
+                makeAssetFavoriteKey('font', selectedFont.id)
+              )
             : false;
           openContextMenuFromEvent(
             e,
@@ -550,7 +615,8 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = ({
         }}
       />
 
-      {/* Floating Font Picker Popover */}
+      {/* Floating Font Picker Popover (conditionally mounted so closed pickers build zero dead JSX) */}
+      {open && (
       <FloatingPickerPopover
         open={open}
         anchorRef={anchorRef}
@@ -687,7 +753,10 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = ({
         </div>
 
         {/* Font Cards List */}
-        <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
+        <div
+          ref={setListScrollEl}
+          className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2"
+        >
           {/* Recent Fonts */}
           {!query.trim() && activeFilterCount === 0 && recentFonts.length > 0 && (
             <div className="space-y-1">
@@ -759,8 +828,25 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = ({
           ) : groupByFolder ? (
             <div className="space-y-1.5">{renderFolderNodes(folderTree, 0)}</div>
           ) : (
-            <div className="space-y-1.5">
-              {filteredFonts.map((f, idx) => renderFontRow(f, idx))}
+            <div
+              className="relative w-full"
+              style={{ height: `${fontRowVirtualizer.getTotalSize()}px` }}
+            >
+              {visibleVirtualFonts.map((vi) => {
+                const f = filteredFonts[vi.index];
+                if (!f) return null;
+                return (
+                  <div
+                    key={f.id}
+                    data-index={vi.index}
+                    ref={fontRowVirtualizer.measureElement}
+                    className="absolute left-0 right-0 pb-1.5"
+                    style={{ transform: `translateY(${vi.start}px)` }}
+                  >
+                    {renderFontRow(f, vi.index)}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -789,6 +875,7 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = ({
           </div>
         </div>
       </FloatingPickerPopover>
+      )}
     </div>
   );
-};
+});

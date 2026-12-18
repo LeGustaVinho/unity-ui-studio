@@ -54,7 +54,7 @@ interface CommentCanvasOverlayProps {
   ) => void;
 }
 
-export const CommentCanvasOverlay: React.FC<CommentCanvasOverlayProps> = ({
+export const CommentCanvasOverlay: React.FC<CommentCanvasOverlayProps> = React.memo(({
   screen,
   comments,
   nodes,
@@ -95,15 +95,13 @@ export const CommentCanvasOverlay: React.FC<CommentCanvasOverlayProps> = ({
   const highlightedRect = highlightedNodeId ? layout[highlightedNodeId] : null;
   const highlightedNode = highlightedNodeId ? nodes[highlightedNodeId] : null;
 
-  const clientToCanvasCss = (clientX: number, clientY: number) => {
-    const frame = canvasFrameRef.current;
-    if (!frame) return { x: 0, y: 0 };
-    const box = frame.getBoundingClientRect();
-    return {
-      x: (clientX - box.left) / Math.max(0.05, zoom),
-      y: (clientY - box.top) / Math.max(0.05, zoom),
+  const activeDragCleanupRef = React.useRef<(() => void) | null>(null);
+  React.useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+      activeDragCleanupRef.current = null;
     };
-  };
+  }, []);
 
   const handlePinPointerDown = (
     e: React.PointerEvent,
@@ -114,25 +112,28 @@ export const CommentCanvasOverlay: React.FC<CommentCanvasOverlayProps> = ({
     if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
+    activeDragCleanupRef.current?.();
 
     const startClientX = e.clientX;
     const startClientY = e.clientY;
+    const cachedFrameBox = canvasFrameRef.current?.getBoundingClientRect() ?? null;
+    const safeZoom = Math.max(0.05, zoom);
     let moved = false;
     let lastCssX = startCssX;
     let lastCssY = startCssY;
     let lastHitNodeId: string | null = comment.nodeId ?? null;
+    let rafId: number | null = null;
+    let pendingClientX = startClientX;
+    let pendingClientY = startClientY;
 
-    const onMove = (ev: PointerEvent) => {
-      const dist = Math.hypot(
-        ev.clientX - startClientX,
-        ev.clientY - startClientY
-      );
-      if (!moved && dist < 4) return;
-      moved = true;
-
-      const pt = clientToCanvasCss(ev.clientX, ev.clientY);
-      lastCssX = Math.min(canvasWidth, Math.max(0, pt.x));
-      lastCssY = Math.min(canvasHeight, Math.max(0, pt.y));
+    const flushDragMove = () => {
+      rafId = null;
+      const box = cachedFrameBox ?? canvasFrameRef.current?.getBoundingClientRect();
+      if (!box) return;
+      const ptX = (pendingClientX - box.left) / safeZoom;
+      const ptY = (pendingClientY - box.top) / safeZoom;
+      lastCssX = Math.min(canvasWidth, Math.max(0, ptX));
+      lastCssY = Math.min(canvasHeight, Math.max(0, ptY));
       lastHitNodeId = hitTestNodeForComment({
         canvasCssX: lastCssX,
         canvasCssY: lastCssY,
@@ -151,25 +152,53 @@ export const CommentCanvasOverlay: React.FC<CommentCanvasOverlayProps> = ({
       });
     };
 
-    const onUp = () => {
+    const onMove = (ev: PointerEvent) => {
+      const dist = Math.hypot(
+        ev.clientX - startClientX,
+        ev.clientY - startClientY
+      );
+      if (!moved && dist < 4) return;
+      moved = true;
+      pendingClientX = ev.clientX;
+      pendingClientY = ev.clientY;
+      if (rafId === null) {
+        rafId = requestAnimationFrame(flushDragMove);
+      }
+    };
+
+    const cleanup = (commit: boolean) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+        if (commit) flushDragMove();
+      }
+      if (activeDragCleanupRef.current === abort) {
+        activeDragCleanupRef.current = null;
+      }
       setDragging(null);
 
-      if (moved) {
-        const hitName = lastHitNodeId ? nodes[lastHitNodeId]?.name : undefined;
-        onMoveComment(
-          comment.id,
-          lastCssX,
-          lastCssY,
-          lastHitNodeId,
-          hitName
-        );
-      } else {
-        onSelectComment(comment.id);
+      if (commit) {
+        if (moved) {
+          const hitName = lastHitNodeId ? nodes[lastHitNodeId]?.name : undefined;
+          onMoveComment(
+            comment.id,
+            lastCssX,
+            lastCssY,
+            lastHitNodeId,
+            hitName
+          );
+        } else {
+          onSelectComment(comment.id);
+        }
       }
     };
+
+    const onUp = () => cleanup(true);
+    const abort = () => cleanup(false);
+    activeDragCleanupRef.current = abort;
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -288,7 +317,7 @@ export const CommentCanvasOverlay: React.FC<CommentCanvasOverlayProps> = ({
 
             {/* Compact Hover Preview Tooltip (hidden while active popover or dragging) */}
             {isHovered && !isActive && !isDraggingThis && (
-              <div className="pointer-events-none absolute left-8 bottom-0 w-56 rounded-lg bg-[#1d1f27]/95 backdrop-blur border border-zinc-700 shadow-2xl p-2 text-left">
+              <div className="pointer-events-none absolute left-8 bottom-0 w-56 rounded-lg bg-[#1d1f27]/96 border border-zinc-700 shadow-2xl p-2 text-left">
                 <div className="flex items-center justify-between gap-1.5 mb-1">
                   <span
                     className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold uppercase ${style.badgeClass}`}
@@ -337,4 +366,4 @@ export const CommentCanvasOverlay: React.FC<CommentCanvasOverlayProps> = ({
       )}
     </div>
   );
-};
+});

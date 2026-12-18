@@ -159,9 +159,9 @@ export function detectFlowOverlaps(
 }
 
 /**
- * Counts weighted edge crossings between two adjacent ordered layers,
- * taking button/target port vertical positions into account so ports on the
- * same card prefer non-crossing vertical alignment.
+ * Counts weighted edge crossings between two adjacent ordered layers in O(E log E)
+ * using a Fenwick Tree (Binary Indexed Tree), taking button/target port vertical
+ * positions into account so ports on the same card prefer non-crossing alignment.
  */
 export function countAdjacentLayerCrossings(
   leftOrder: string[],
@@ -171,11 +171,12 @@ export function countAdjacentLayerCrossings(
   if (edges.length <= 1) return 0;
   const leftIdx = new Map<string, number>();
   const rightIdx = new Map<string, number>();
-  leftOrder.forEach((id, idx) => leftIdx.set(id, idx));
-  rightOrder.forEach((id, idx) => rightIdx.set(id, idx));
+  for (let i = 0; i < leftOrder.length; i++) leftIdx.set(leftOrder[i], i);
+  for (let i = 0; i < rightOrder.length; i++) rightIdx.set(rightOrder[i], i);
 
   const pairs: Array<{ l: number; r: number; w: number }> = [];
-  for (const e of edges) {
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
     const li = leftIdx.get(e.source);
     const ri = rightIdx.get(e.target);
     if (li === undefined || ri === undefined) continue;
@@ -185,19 +186,91 @@ export function countAdjacentLayerCrossings(
     pairs.push({ l, r, w: e.weight });
   }
 
-  let crossings = 0;
+  const m = pairs.length;
+  if (m <= 1) return 0;
   const EPS = 1e-6;
-  for (let i = 0; i < pairs.length; i++) {
-    const a = pairs[i];
-    for (let j = i + 1; j < pairs.length; j++) {
-      const b = pairs[j];
-      const dl = a.l - b.l;
-      const dr = a.r - b.r;
-      if ((dl < -EPS && dr > EPS) || (dl > EPS && dr < -EPS)) {
-        crossings += a.w * b.w;
+
+  // Fast O(E^2) path for small edge sets (zero sort/BIT allocation overhead)
+  if (m <= 16) {
+    let crossings = 0;
+    for (let i = 0; i < m; i++) {
+      const a = pairs[i];
+      for (let j = i + 1; j < m; j++) {
+        const b = pairs[j];
+        const dl = a.l - b.l;
+        const dr = a.r - b.r;
+        if ((dl < -EPS && dr > EPS) || (dl > EPS && dr < -EPS)) {
+          crossings += a.w * b.w;
+        }
       }
     }
+    return crossings;
   }
+
+  // O(E log E) coordinate-compressed Fenwick Tree weighted inversion count
+  // Exact sorted unique r values + upperBound(r + EPS) matches `dr > EPS` identically to O(E^2)
+  const sortedRs = pairs.map((p) => p.r).sort((a, b) => a - b);
+  const uniqueRs: number[] = [];
+  for (let i = 0; i < sortedRs.length; i++) {
+    if (uniqueRs.length === 0 || sortedRs[i] !== uniqueRs[uniqueRs.length - 1]) {
+      uniqueRs.push(sortedRs[i]);
+    }
+  }
+  const exactRankOf = (val: number): number => {
+    let lo = 0;
+    let hi = uniqueRs.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (uniqueRs[mid] < val) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo + 1; // 1-indexed for BIT
+  };
+  // Largest 1-based index k such that uniqueRs[k - 1] <= limit (0 if none)
+  const upperBoundRank = (limit: number): number => {
+    let lo = 0;
+    let hi = uniqueRs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (uniqueRs[mid] <= limit) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  // Strict weak ordering on l (ties within EPS are batched below)
+  pairs.sort((a, b) => (a.l !== b.l ? a.l - b.l : a.r - b.r));
+
+  const bitSize = uniqueRs.length + 2;
+  const bit = new Float64Array(bitSize);
+  let totalWeight = 0;
+  let crossings = 0;
+
+  // Flush ties in `l` (within EPS) as a batch so equal `l` edges never count as crossing each other
+  let i = 0;
+  while (i < m) {
+    let j = i;
+    while (j < m && pairs[j].l - pairs[i].l <= EPS) {
+      // Query sum of weights strictly greater than pairs[j].r + EPS
+      const queryIdx = upperBoundRank(pairs[j].r + EPS);
+      let prefix = 0;
+      for (let idx = queryIdx; idx > 0; idx -= idx & -idx) {
+        prefix += bit[idx];
+      }
+      crossings += pairs[j].w * (totalWeight - prefix);
+      j++;
+    }
+    for (let k = i; k < j; k++) {
+      const rRank = exactRankOf(pairs[k].r);
+      const w = pairs[k].w;
+      totalWeight += w;
+      for (let idx = rRank; idx < bitSize; idx += idx & -idx) {
+        bit[idx] += w;
+      }
+    }
+    i = j;
+  }
+
   return crossings;
 }
 
@@ -831,10 +904,12 @@ function minimizeCrossings(
     current[targetLayerIdx] = keyed.map((k) => k.id);
   };
 
+  const totalLayeredCount = current.reduce((acc, l) => acc + l.length, 0);
+  const maxTransposeGuard = totalLayeredCount > 80 ? 4 : totalLayeredCount > 40 ? 10 : 24;
   const runTranspose = () => {
     let improved = true;
     let guard = 0;
-    while (improved && guard < 24) {
+    while (improved && guard < maxTransposeGuard) {
       improved = false;
       guard++;
       for (let l = 0; l < numLayers; l++) {
@@ -877,7 +952,7 @@ function minimizeCrossings(
     }
   };
 
-  const MAX_SWEEPS = 16;
+  const MAX_SWEEPS = totalLayeredCount > 80 ? 8 : 16;
   for (let sweep = 0; sweep < MAX_SWEEPS; sweep++) {
     if (sweep % 2 === 0) {
       for (let l = 1; l < numLayers; l++) {
@@ -910,25 +985,36 @@ function alignLayerVertically(
 ): void {
   if (layerIds.length === 0) return;
 
+  // Pre-index edges by node ID so alignment is O(|layer| + |edges|) instead of O(|layer| * |edges|)
+  const edgesByNode = new Map<string, LayeredEdge[]>();
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    const key = direction === 'fromLeft' ? e.target : e.source;
+    const list = edgesByNode.get(key);
+    if (list) list.push(e);
+    else edgesByNode.set(key, [e]);
+  }
+
   const desiredTop: number[] = layerIds.map((id) => {
     const node = layeredNodes.get(id)!;
     let sumY = 0;
     let sumW = 0;
 
-    for (const e of edges) {
-      const isMatch =
-        direction === 'fromLeft' ? e.target === id : e.source === id;
-      if (!isMatch) continue;
-      const otherId = direction === 'fromLeft' ? e.source : e.target;
-      const otherNode = layeredNodes.get(otherId);
-      if (!otherNode) continue;
-      const otherY = yByNode.get(otherId) ?? 0;
-      const otherPort = direction === 'fromLeft' ? e.sourcePort : e.targetPort;
-      const selfPort = direction === 'fromLeft' ? e.targetPort : e.sourcePort;
-      const otherAnchorY = otherY + clamp01(otherPort) * otherNode.height;
-      const desiredSelfTop = otherAnchorY - clamp01(selfPort) * node.height;
-      sumY += desiredSelfTop * e.weight;
-      sumW += e.weight;
+    const nodeEdges = edgesByNode.get(id);
+    if (nodeEdges) {
+      for (let i = 0; i < nodeEdges.length; i++) {
+        const e = nodeEdges[i];
+        const otherId = direction === 'fromLeft' ? e.source : e.target;
+        const otherNode = layeredNodes.get(otherId);
+        if (!otherNode) continue;
+        const otherY = yByNode.get(otherId) ?? 0;
+        const otherPort = direction === 'fromLeft' ? e.sourcePort : e.targetPort;
+        const selfPort = direction === 'fromLeft' ? e.targetPort : e.sourcePort;
+        const otherAnchorY = otherY + clamp01(otherPort) * otherNode.height;
+        const desiredSelfTop = otherAnchorY - clamp01(selfPort) * node.height;
+        sumY += desiredSelfTop * e.weight;
+        sumW += e.weight;
+      }
     }
 
     if (sumW > 0) {

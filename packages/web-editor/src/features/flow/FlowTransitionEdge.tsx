@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   EdgeLabelRenderer,
   EdgeProps,
@@ -121,7 +121,7 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-export const FlowTransitionEdge: React.FC<EdgeProps> = ({
+export const FlowTransitionEdge: React.FC<EdgeProps> = React.memo(({
   id,
   sourceX,
   sourceY,
@@ -160,9 +160,9 @@ export const FlowTransitionEdge: React.FC<EdgeProps> = ({
 
   const originatesOnButton = Boolean(edgeData.originatesOnButton);
 
-  // Helper: find intermediate cards whose horizontal span lies between xMin..xMax
-  // and whose vertical box would intersect a horizontal line at y (with padding)
-  const findBlockingCards = (x1: number, x2: number, y: number, pad = 10) => {
+  // Memoize orthogonal obstacle-avoiding SVG path strictly on geometric inputs (decoupled from hover/focus/dim!)
+  const { edgePath, labelX, labelY } = useMemo(() => {
+    const findBlockingCards = (x1: number, x2: number, y: number, pad = 10) => {
     const loX = Math.min(x1, x2);
     const hiX = Math.max(x1, x2);
     return obstacleBoxes.filter(
@@ -385,6 +385,29 @@ export const FlowTransitionEdge: React.FC<EdgeProps> = ({
       labelY = ly;
     }
   }
+    return { edgePath, labelX, labelY };
+  }, [
+    sourceX,
+    sourceY,
+    targetX,
+    targetY,
+    sourcePosition,
+    targetPosition,
+    isSelfLoop,
+    channelOffset,
+    detourStep,
+    sourceNodeId,
+    targetNodeId,
+    sourceNodeLeft,
+    sourceNodeRight,
+    sourceNodeTop,
+    sourceNodeBottom,
+    targetNodeTop,
+    targetNodeBottom,
+    obstacleBoxes,
+    flowViewMode,
+    originatesOnButton,
+  ]);
 
   const baseStrokeWidth = isFocused || hovered ? 3 : 2.2;
   const opacity = isDimmed ? 0.16 : 1;
@@ -447,7 +470,7 @@ export const FlowTransitionEdge: React.FC<EdgeProps> = ({
         strokeLinejoin="round"
         markerEnd={markerEnd}
         className={
-          edgeData.isPopup || edgeData.variantBadge
+          (edgeData.isPopup || edgeData.variantBadge) && (hovered || isFocused)
             ? 'react-flow__edge-path animated'
             : 'react-flow__edge-path'
         }
@@ -512,4 +535,4 @@ export const FlowTransitionEdge: React.FC<EdgeProps> = ({
       )}
     </g>
   );
-};
+});

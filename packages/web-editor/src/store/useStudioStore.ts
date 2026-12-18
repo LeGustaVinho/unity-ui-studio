@@ -211,6 +211,10 @@ import { idbLoadLatestProject, idbSaveProject } from '../utils/indexedDb';
 import { ensureAllFontsLoaded, ensureFontLoaded } from '../utils/fontLoader';
 import { measureBrowserText } from '../utils/textMeasure';
 import { resolveCommentCanvasPoint } from '../utils/comments';
+import {
+  getCachedExpandedTree,
+  getCachedResolvedLayout,
+} from '../utils/layoutCache';
 
 export type WorkspaceMode = 'design' | 'flow' | 'play';
 export type LeftTab = 'features' | 'hierarchy' | 'assets' | 'comments';
@@ -252,6 +256,13 @@ export type CanvasTool =
 const MAX_HISTORY = 80;
 
 function clone<T>(v: T): T {
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(v);
+    } catch {
+      // Fallback for proxy/non-cloneable values
+    }
+  }
   return JSON.parse(JSON.stringify(v)) as T;
 }
 
@@ -896,6 +907,8 @@ export interface StudioState {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let saveInFlightPromise: Promise<void> | null = null;
+let saveQueued = false;
 let lastSavedProjectRef: UIStudioProject | null = null;
 let cachedUnityCatalogSummary: UnitySyncCatalogSummary | null = null;
 let activeLoadId: string | null = null;
@@ -982,8 +995,64 @@ function detectIncrementalSaveTarget(
 ):
   | { kind: 'screen'; screen: ScreenDocument }
   | { kind: 'template'; prefab: PrefabAsset }
+  | {
+      kind: 'meta';
+      meta: Pick<
+        UIStudioProject,
+        | 'name'
+        | 'updatedAt'
+        | 'canvasConfig'
+        | 'devicePresets'
+        | 'activeDevicePresetId'
+        | 'unityLink'
+        | 'features'
+        | 'featureOrder'
+        | 'transitions'
+      >;
+    }
   | null {
   if (!prev || prev.id !== next.id) return null;
+
+  // Case 0: Manifest-only metadata changed (transitions, devicePreset, canvasConfig, name, etc.)
+  // while screens, prefabs, and assets are 100% untouched -> tiny <5 KB incremental save!
+  // Fall back to full save if unityLink was unlinked (undefined stripped by JSON) or a feature was
+  // renamed (so sharded-v2 relocates screen files to the renamed feature folder).
+  if (
+    prev.screens === next.screens &&
+    prev.prefabs === next.prefabs &&
+    prev.assets === next.assets
+  ) {
+    const unlinkedUnity = Boolean(prev.unityLink) && !next.unityLink;
+    let featureRenamed = false;
+    if (prev.features !== next.features) {
+      for (const fid of Object.keys(prev.features)) {
+        const pf = prev.features[fid];
+        const nf = next.features[fid];
+        if (pf && nf && pf.name !== nf.name) {
+          featureRenamed = true;
+          break;
+        }
+      }
+    }
+    if (!unlinkedUnity && !featureRenamed) {
+      return {
+        kind: 'meta',
+        meta: {
+          name: next.name,
+          updatedAt: next.updatedAt,
+          canvasConfig: next.canvasConfig,
+          devicePresets: next.devicePresets,
+          activeDevicePresetId: next.activeDevicePresetId,
+          unityLink: next.unityLink,
+          features: next.features,
+          featureOrder: next.featureOrder,
+          transitions: next.transitions,
+        },
+      };
+    }
+    return null;
+  }
+
   if (
     prev.name !== next.name ||
     prev.canvasConfig !== next.canvasConfig ||
@@ -1064,7 +1133,9 @@ const initialScreenId = initialFeatureId
 export const useStudioStore = create<StudioState>((set, get) => {
   const scheduleAutoSave = () => {
     if (saveTimer) clearTimeout(saveTimer);
-    set({ saveStatus: 'saving' });
+    if (get().saveStatus !== 'saving') {
+      set({ saveStatus: 'saving' });
+    }
     saveTimer = setTimeout(() => {
       void get().saveNow();
     }, 600);
@@ -1101,24 +1172,20 @@ export const useStudioStore = create<StudioState>((set, get) => {
       editingPrefabId
     );
     if (!editable) return null;
-    const expanded = expandNodeTreeWithPrefabs(
+    const expanded = getCachedExpandedTree(
       editable.rootNodeId,
       editable.nodes,
       project.prefabs
     );
-    const layout = resolveTreeLayout(
+    const layout = getCachedResolvedLayout(
       editable.rootNodeId,
       expanded.nodes,
-      {
-        x: metrics.canvasWidth,
-        y: metrics.canvasHeight,
-      },
-      {
-        sprites: project.assets.sprites,
-        fonts: project.assets.fonts,
-        referencePixelsPerUnit: metrics.referencePixelsPerUnit,
-        measureText: measureBrowserText,
-      }
+      metrics.canvasWidth,
+      metrics.canvasHeight,
+      metrics.referencePixelsPerUnit,
+      project.assets.sprites,
+      project.assets.fonts,
+      project.assets.tmpStyles
     );
     return { metrics, editable, expanded, layout };
   };
@@ -1751,9 +1818,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
                     ? msg.payload.projectId
                     : null;
                 const current = get();
-                const list = await bridgeApi.listProjects().catch(() => null);
-                if (list) {
-                  set({ projectList: list });
+                // Skip full workspace directory scan on single-screen/template live edits
+                if (
+                  msg.event !== 'screen:saved' &&
+                  msg.event !== 'template:saved'
+                ) {
+                  const list = await bridgeApi.listProjects().catch(() => null);
+                  if (list) {
+                    set({ projectList: list });
+                  }
                 }
 
                 if (
@@ -1770,17 +1843,33 @@ export const useStudioStore = create<StudioState>((set, get) => {
                       .loadScreen(targetProjectId, msg.payload.screenId)
                       .catch(() => null);
                     if (screenRes?.screen) {
-                      set((s) => ({
-                        project: {
+                      let applied = false;
+                      set((s) => {
+                        if (s.project.id !== targetProjectId) return s;
+                        applied = true;
+                        const nextProj: UIStudioProject = {
                           ...s.project,
                           updatedAt: screenRes.updatedAt || s.project.updatedAt,
                           screens: {
                             ...s.project.screens,
                             [screenRes.screen.id]: screenRes.screen,
                           },
-                        },
-                      }));
-                      get().showToast(`Synced screen "${screenRes.screen.name}"`);
+                        };
+                        if (lastSavedProjectRef?.id === targetProjectId) {
+                          lastSavedProjectRef = {
+                            ...lastSavedProjectRef,
+                            updatedAt: nextProj.updatedAt,
+                            screens: {
+                              ...lastSavedProjectRef.screens,
+                              [screenRes.screen.id]: screenRes.screen,
+                            },
+                          };
+                        }
+                        return { project: nextProj };
+                      });
+                      if (applied) {
+                        get().showToast(`Synced screen "${screenRes.screen.name}"`);
+                      }
                     }
                   } else if (
                     msg.event === 'template:saved' &&
@@ -1790,17 +1879,33 @@ export const useStudioStore = create<StudioState>((set, get) => {
                       .loadTemplate(targetProjectId, msg.payload.templateId)
                       .catch(() => null);
                     if (tplRes?.prefab) {
-                      set((s) => ({
-                        project: {
+                      let applied = false;
+                      set((s) => {
+                        if (s.project.id !== targetProjectId) return s;
+                        applied = true;
+                        const nextProj: UIStudioProject = {
                           ...s.project,
                           updatedAt: tplRes.updatedAt || s.project.updatedAt,
                           prefabs: {
                             ...s.project.prefabs,
                             [tplRes.prefab.id]: tplRes.prefab,
                           },
-                        },
-                      }));
-                      get().showToast(`Synced template "${tplRes.prefab.name}"`);
+                        };
+                        if (lastSavedProjectRef?.id === targetProjectId) {
+                          lastSavedProjectRef = {
+                            ...lastSavedProjectRef,
+                            updatedAt: nextProj.updatedAt,
+                            prefabs: {
+                              ...lastSavedProjectRef.prefabs,
+                              [tplRes.prefab.id]: tplRes.prefab,
+                            },
+                          };
+                        }
+                        return { project: nextProj };
+                      });
+                      if (applied) {
+                        get().showToast(`Synced template "${tplRes.prefab.name}"`);
+                      }
                     }
                   } else {
                     const reloaded = await bridgeApi
@@ -2318,52 +2423,91 @@ export const useStudioStore = create<StudioState>((set, get) => {
         clearTimeout(saveTimer);
         saveTimer = null;
       }
-      const { project, bridgeOnline, workspaceConfigured } = get();
-      if (bridgeOnline && !workspaceConfigured) {
-        set({ workspaceModalOpen: true, saveStatus: 'error' });
-        return;
+      if (saveInFlightPromise) {
+        saveQueued = true;
+        return saveInFlightPromise;
       }
-      if (!bridgeOnline) {
-        await idbSaveProject(project);
-        set({ saveStatus: 'offline-saved' });
-        return;
-      }
-      try {
-        const incremental = detectIncrementalSaveTarget(lastSavedProjectRef, project);
-        if (incremental?.kind === 'screen') {
-          const referencedAssets = collectReferencedAssetsFromProject(project, [
-            incremental.screen.nodes,
-            ...Object.values(incremental.screen.alternatives ?? {}).map(
-              (a) => a.nodes
-            ),
-          ]);
-          await bridgeApi.saveScreen(
-            project.id,
-            incremental.screen,
-            project.updatedAt,
-            referencedAssets
-          );
-        } else if (incremental?.kind === 'template') {
-          const referencedAssets = collectReferencedAssetsFromProject(project, [
-            incremental.prefab.nodes,
-          ]);
-          await bridgeApi.saveTemplate(
-            project.id,
-            incremental.prefab,
-            project.updatedAt,
-            referencedAssets
-          );
-        } else {
-          await bridgeApi.saveProject(project);
+      const runSaveLoop = async () => {
+        try {
+          while (true) {
+            saveQueued = false;
+            const { project, bridgeOnline, workspaceConfigured } = get();
+            if (bridgeOnline && !workspaceConfigured) {
+              set({ workspaceModalOpen: true, saveStatus: 'error' });
+              return;
+            }
+            if (!bridgeOnline) {
+              await idbSaveProject(project);
+              if (!saveQueued && !saveTimer) {
+                set({ saveStatus: 'offline-saved' });
+                return;
+              }
+              if (!saveQueued) return;
+              continue;
+            }
+            try {
+              const incremental = detectIncrementalSaveTarget(
+                lastSavedProjectRef,
+                project
+              );
+              if (incremental?.kind === 'meta') {
+                try {
+                  await bridgeApi.saveProjectMeta(project.id, incremental.meta);
+                } catch {
+                  // Graceful fallback if connected to an older bridge without /meta
+                  await bridgeApi.saveProjectAck(project);
+                }
+              } else if (incremental?.kind === 'screen') {
+                const referencedAssets = collectReferencedAssetsFromProject(project, [
+                  incremental.screen.nodes,
+                  ...Object.values(incremental.screen.alternatives ?? {}).map(
+                    (a) => a.nodes
+                  ),
+                ]);
+                await bridgeApi.saveScreen(
+                  project.id,
+                  incremental.screen,
+                  project.updatedAt,
+                  referencedAssets
+                );
+              } else if (incremental?.kind === 'template') {
+                const referencedAssets = collectReferencedAssetsFromProject(project, [
+                  incremental.prefab.nodes,
+                ]);
+                await bridgeApi.saveTemplate(
+                  project.id,
+                  incremental.prefab,
+                  project.updatedAt,
+                  referencedAssets
+                );
+              } else {
+                await bridgeApi.saveProjectAck(project);
+              }
+              lastSavedProjectRef = project;
+              // Do NOT run synchronous main-thread IndexedDB structuredClone of the full project
+              // when Bridge Server already persisted to disk! (IDB remains active for offline fallback.)
+              if (!saveQueued) {
+                if (!saveTimer) {
+                  set({ saveStatus: 'saved' });
+                }
+                return;
+              }
+            } catch {
+              await idbSaveProject(project).catch(() => undefined);
+              if (!saveQueued) {
+                if (!saveTimer) {
+                  set({ saveStatus: 'offline-saved' });
+                }
+                return;
+              }
+            }
+          }
+        } finally {
+          saveInFlightPromise = null;
         }
-        lastSavedProjectRef = project;
-        set({ saveStatus: 'saved' });
-        // Update IndexedDB backup asynchronously without blocking UI save status
-        void idbSaveProject(project).catch(() => undefined);
-      } catch {
-        await idbSaveProject(project).catch(() => undefined);
-        set({ saveStatus: 'offline-saved' });
-      }
+      };
+      saveInFlightPromise = runSaveLoop();
+      return saveInFlightPromise;
     },
 
     commitProject: (updater, options) => {

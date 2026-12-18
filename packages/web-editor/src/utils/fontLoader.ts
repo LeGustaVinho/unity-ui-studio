@@ -6,14 +6,31 @@ import { clearLayoutCache } from './layoutCache';
 const loadedFontPromises = new Map<string, Promise<void>>();
 let fontLoadVersion = 0;
 const fontLoadListeners = new Set<() => void>();
+let pendingNotifyTimer: ReturnType<typeof setTimeout> | null = null;
+let batchDepth = 0;
+let dirtyDuringBatch = false;
 
-function notifyFontLoaded(): void {
+function flushFontLoadNotification(): void {
+  if (pendingNotifyTimer) {
+    clearTimeout(pendingNotifyTimer);
+    pendingNotifyTimer = null;
+  }
+  dirtyDuringBatch = false;
   fontLoadVersion++;
   clearTextMeasureCache();
   clearLayoutCache();
   for (const listener of fontLoadListeners) {
     listener();
   }
+}
+
+function scheduleFontLoadNotification(): void {
+  if (batchDepth > 0) {
+    dirtyDuringBatch = true;
+    return;
+  }
+  if (pendingNotifyTimer) return;
+  pendingNotifyTimer = setTimeout(flushFontLoadNotification, 48);
 }
 
 export function getFontLoadVersion(): number {
@@ -57,7 +74,7 @@ export async function ensureFontLoaded(font: FontAsset): Promise<void> {
       const face = new FontFace(font.familyName, `url("${font.url}")`);
       const loaded = await face.load();
       document.fonts.add(loaded);
-      notifyFontLoaded();
+      scheduleFontLoadNotification();
     } catch (err) {
       console.warn(`[FontLoader] Failed to load font ${font.name}:`, err);
       loadedFontPromises.delete(key);
@@ -77,11 +94,19 @@ export async function ensureAllFontsLoaded(
 
   let loaded = 0;
   const total = entries.length;
-  const tasks = entries.map((font) =>
-    ensureFontLoaded(font).finally(() => {
-      loaded += 1;
-      onProgress?.(loaded, total, font.name || font.familyName);
-    })
-  );
-  await Promise.allSettled(tasks);
+  batchDepth++;
+  try {
+    const tasks = entries.map((font) =>
+      ensureFontLoaded(font).finally(() => {
+        loaded += 1;
+        onProgress?.(loaded, total, font.name || font.familyName);
+      })
+    );
+    await Promise.allSettled(tasks);
+  } finally {
+    batchDepth = Math.max(0, batchDepth - 1);
+    if (batchDepth === 0 && dirtyDuringBatch) {
+      flushFontLoadNotification();
+    }
+  }
 }

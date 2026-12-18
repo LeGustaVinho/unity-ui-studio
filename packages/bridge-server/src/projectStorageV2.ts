@@ -214,19 +214,24 @@ export class PreservedDataPool {
       } else if (k === 'customComponents' && Array.isArray(v)) {
         normalized[k] = (v as UnityPreservedComponentData[]).map((cc) => {
           const item: Record<string, unknown> = { ...cc };
-          delete item.serializedJson;
-          Object.assign(item, this.internJsonString(cc.serializedJson));
+          if (typeof cc.serializedJson === 'string') {
+            delete item.serializedJson;
+            Object.assign(item, this.internJsonString(cc.serializedJson));
+          }
           return item;
         });
       } else if (k === 'unityEvents' && Array.isArray(v)) {
         normalized[k] = (v as UnityPreservedEventData[]).map((ev) => {
           const item: Record<string, unknown> = { ...ev };
-          delete item.serializedJson;
-          Object.assign(item, this.internJsonString(ev.serializedJson));
+          if (typeof ev.serializedJson === 'string') {
+            delete item.serializedJson;
+            Object.assign(item, this.internJsonString(ev.serializedJson));
+          }
           return item;
         });
       } else {
-        normalized[k] = cloneJson(v);
+        // canonicalizeForHash below already deep-clones plain objects/arrays
+        normalized[k] = v;
       }
     }
 
@@ -316,7 +321,7 @@ export class PreservedDataPool {
     for (const key of sortedKeys) {
       const line = `  ${JSON.stringify(key)}: ${JSON.stringify(this.blobs.get(key))}`;
       const lineBytes = Buffer.byteLength(line, 'utf8') + 2; // ",\n"
-      if (currentLines.length > 0 && currentBytes + lineBytes > maxShardBytes) {
+      if (currentLines.length > 0 && currentBytes + lineBytes - 1 > maxShardBytes) {
         flushChunk();
       }
       currentLines.push(line);
@@ -342,6 +347,101 @@ export class PreservedDataPool {
  * respecting `maxShardBytes` (unless a single entry alone exceeds the budget,
  * in which case that entry is isolated in its own chunk).
  */
+interface FormattedRecordEntry {
+  key: string;
+  line: string;
+  bytes: number;
+  lineCount: number;
+}
+
+function formatRecordEntries<T>(
+  record: Record<string, T>,
+  formatEntry: (value: T) => unknown,
+  compactLines: boolean
+): FormattedRecordEntry[] {
+  const keys = Object.keys(record).sort((a, b) => a.localeCompare(b));
+  const out: FormattedRecordEntry[] = new Array(keys.length);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const formatted = formatEntry(record[k]);
+    let line: string;
+    let lineCount = 1;
+    if (compactLines) {
+      line = `  ${JSON.stringify(k)}: ${JSON.stringify(formatted)}`;
+    } else {
+      const valText = stringifyGitFriendlyJson(formatted).trimEnd();
+      if (valText.includes('\n')) {
+        const indentedVal = valText.replace(/\n/g, '\n  ');
+        line = `  ${JSON.stringify(k)}: ${indentedVal}`;
+        let nl = 0;
+        for (let idx = 0; idx < valText.length; idx++) {
+          if (valText.charCodeAt(idx) === 10) nl++;
+        }
+        lineCount = nl + 1;
+      } else {
+        line = `  ${JSON.stringify(k)}: ${valText}`;
+      }
+    }
+    const bytes = Buffer.byteLength(line, 'utf8') + 2; // ",\n"
+    out[i] = { key: k, line, bytes, lineCount };
+  }
+  return out;
+}
+
+function packFormattedEntriesIntoChunks(
+  entries: FormattedRecordEntry[],
+  baseRelPathWithoutExt: string,
+  maxShardBytes: number,
+  allowSingleFile: boolean
+): { files: Map<string, string>; relPaths: string[] } {
+  const files = new Map<string, string>();
+  const relPaths: string[] = [];
+  if (entries.length === 0) {
+    return { files, relPaths };
+  }
+
+  if (allowSingleFile) {
+    let totalBytes = 4; // "{\n}\n"
+    for (let i = 0; i < entries.length; i++) {
+      totalBytes += entries[i].bytes;
+    }
+    // Last entry has no trailing comma (-1 byte)
+    if (totalBytes - 1 <= maxShardBytes) {
+      const singleRel = `${baseRelPathWithoutExt}.json`;
+      const lines = entries.map((e) => e.line);
+      files.set(singleRel, `{\n${lines.join(',\n')}\n}\n`);
+      relPaths.push(singleRel);
+      return { files, relPaths };
+    }
+  }
+
+  let partNum = 1;
+  let bucketLines: string[] = [];
+  let bucketBytes = 4;
+
+  const flushBucket = () => {
+    if (bucketLines.length === 0) return;
+    const rel = `${baseRelPathWithoutExt}.part-${String(partNum).padStart(3, '0')}.json`;
+    partNum += 1;
+    files.set(rel, `{\n${bucketLines.join(',\n')}\n}\n`);
+    relPaths.push(rel);
+    bucketLines = [];
+    bucketBytes = 4;
+  };
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (bucketLines.length > 0 && bucketBytes + entry.bytes - 1 > maxShardBytes) {
+      flushBucket();
+    }
+    bucketLines.push(entry.line);
+    bucketBytes += entry.bytes;
+  }
+  flushBucket();
+
+  return { files, relPaths };
+}
+
 export function serializeRecordIntoChunks<T>(
   record: Record<string, T>,
   baseRelPathWithoutExt: string,
@@ -349,85 +449,20 @@ export function serializeRecordIntoChunks<T>(
   formatEntry: (value: T) => unknown = (v) => v,
   compactLines = false
 ): { files: Map<string, string>; relPaths: string[] } {
-  const keys = Object.keys(record).sort((a, b) => a.localeCompare(b));
-  const files = new Map<string, string>();
-  const relPaths: string[] = [];
-
-  if (keys.length === 0) {
-    return { files, relPaths };
-  }
-
-  // Fast check: try single file first
-  const allObj: Record<string, unknown> = {};
-  for (const k of keys) {
-    allObj[k] = formatEntry(record[k]);
-  }
-  const singleText = compactLines
-    ? formatCompactLineRecord(allObj)
-    : stringifyGitFriendlyJson(allObj);
-
-  if (Buffer.byteLength(singleText, 'utf8') <= maxShardBytes) {
-    const singleRel = `${baseRelPathWithoutExt}.json`;
-    files.set(singleRel, singleText);
-    relPaths.push(singleRel);
-    return { files, relPaths };
-  }
-
-  // Partition deterministically by byte budget
-  let partNum = 1;
-  let bucket: Record<string, unknown> = {};
-  let bucketBytes = 4;
-
-  const flushBucket = () => {
-    const bucketKeys = Object.keys(bucket);
-    if (bucketKeys.length === 0) return;
-    const rel = `${baseRelPathWithoutExt}.part-${String(partNum).padStart(3, '0')}.json`;
-    partNum += 1;
-    const text = compactLines
-      ? formatCompactLineRecord(bucket)
-      : stringifyGitFriendlyJson(bucket);
-    files.set(rel, text);
-    relPaths.push(rel);
-    bucket = {};
-    bucketBytes = 4;
-  };
-
-  for (const k of keys) {
-    const formatted = formatEntry(record[k]);
-    const entryText = compactLines
-      ? `  ${JSON.stringify(k)}: ${JSON.stringify(formatted)}`
-      : `  ${JSON.stringify(k)}: ${stringifyGitFriendlyJson(formatted).trimEnd()}`;
-    // When nested inside the outer object at depth 1, each continuation line gains 2 indent spaces
-    const extraIndentBytes = compactLines
-      ? 0
-      : (entryText.split('\n').length - 1) * 2;
-    const entryBytes = Buffer.byteLength(entryText, 'utf8') + extraIndentBytes + 2;
-
-    if (
-      Object.keys(bucket).length > 0 &&
-      bucketBytes + entryBytes > maxShardBytes
-    ) {
-      flushBucket();
-    }
-    bucket[k] = formatted;
-    bucketBytes += entryBytes;
-  }
-  flushBucket();
-
-  return { files, relPaths };
-}
-
-function formatCompactLineRecord(obj: Record<string, unknown>): string {
-  const keys = Object.keys(obj);
-  if (keys.length === 0) return '{}\n';
-  const lines = keys.map((k) => `  ${JSON.stringify(k)}: ${JSON.stringify(obj[k])}`);
-  return `{\n${lines.join(',\n')}\n}\n`;
+  const entries = formatRecordEntries(record, formatEntry, compactLines);
+  return packFormattedEntriesIntoChunks(
+    entries,
+    baseRelPathWithoutExt,
+    maxShardBytes,
+    true
+  );
 }
 
 /**
  * Serializes a node-bearing container (Screen, Alternative, or Template) into
  * either a single JSON file (`<= maxShardBytes`) or a lightweight header file +
  * sorted `.nodes.part-NNN.json` chunks (`<= maxShardBytes` each).
+ * Formats each node strictly once (eliminates multi-MB double/triple stringification).
  */
 export function serializeNodeContainer(
   header: CompactObject,
@@ -436,24 +471,54 @@ export function serializeNodeContainer(
   maxShardBytes: number
 ): Map<string, string> {
   const files = new Map<string, string>();
-  const combined: ChunkedContainerHeader = {
-    ...header,
-    nodes,
-  };
-  const singleText = stringifyGitFriendlyJson(combined);
-  if (Buffer.byteLength(singleText, 'utf8') <= maxShardBytes) {
-    files.set(headerRelPath, singleText);
+  const nodeKeys = Object.keys(nodes);
+  if (nodeKeys.length === 0) {
+    const combined: ChunkedContainerHeader = { ...header, nodes };
+    files.set(headerRelPath, stringifyGitFriendlyJson(combined));
     return files;
   }
 
-  // Split nodes into deterministic <= maxShardBytes chunks
+  const entries = formatRecordEntries(nodes, (v) => v, false);
+  const headerText = stringifyGitFriendlyJson(header);
+  const headerBytes = Buffer.byteLength(headerText, 'utf8');
+
+  let nestedNodesBytes = 18; // ',\n  "nodes": {\n  }\n'
+  for (let i = 0; i < entries.length; i++) {
+    // Nested inside "nodes": each line of the entry gets 2 extra spaces
+    nestedNodesBytes += entries[i].bytes + entries[i].lineCount * 2;
+  }
+
+  if (headerBytes + nestedNodesBytes - 1 <= maxShardBytes) {
+    if (
+      !('nodes' in header) &&
+      headerText.startsWith('{\n') &&
+      headerText.endsWith('\n}\n')
+    ) {
+      const nestedLines = entries.map(
+        (e) => `  ${e.line.replace(/\n/g, '\n  ')}`
+      );
+      const singleText = `${headerText.slice(0, -3)},\n  "nodes": {\n${nestedLines.join(',\n')}\n  }\n}\n`;
+      if (Buffer.byteLength(singleText, 'utf8') <= maxShardBytes) {
+        files.set(headerRelPath, singleText);
+        return files;
+      }
+    } else {
+      const combined: ChunkedContainerHeader = { ...header, nodes };
+      const singleText = stringifyGitFriendlyJson(combined);
+      if (Buffer.byteLength(singleText, 'utf8') <= maxShardBytes) {
+        files.set(headerRelPath, singleText);
+        return files;
+      }
+    }
+  }
+
+  // Split pre-formatted node entries directly into deterministic <= maxShardBytes chunks
   const stem = headerRelPath.replace(/\.json$/i, '');
-  const { files: nodeFiles, relPaths } = serializeRecordIntoChunks(
-    nodes,
+  const { files: nodeFiles, relPaths } = packFormattedEntriesIntoChunks(
+    entries,
     `${stem}.nodes`,
     maxShardBytes,
-    (v) => v,
-    false
+    true
   );
   for (const [p, content] of nodeFiles.entries()) {
     files.set(p, content);

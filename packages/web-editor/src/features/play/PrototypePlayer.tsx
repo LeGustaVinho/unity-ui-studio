@@ -1,20 +1,30 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  computeCanvasMetrics,
-  expandNodeTreeWithPrefabs,
-  resolveTreeLayout,
-} from '@unity-ui-studio/layout-engine';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { computeCanvasMetrics } from '@unity-ui-studio/layout-engine';
+import type {
+  FontAsset,
+  PrefabAsset,
+  ScreenDocument,
+  ScreenTransition,
+  SpriteAsset,
+  TmpTextStyleDefinition,
+  UINode,
+} from '@unity-ui-studio/schema';
 import {
   getScreenVariantView,
   useStudioStore,
 } from '../../store/useStudioStore';
 import {
+  getNodeRelationIndex,
   NodeRenderer,
   PlayRuntimeState,
 } from '../../components/canvas/NodeRenderer';
 import { ResizeHandleBar } from '../../components/layout/ResizeHandleBar';
 import { rgbaToCss } from '../../utils/color';
-import { measureBrowserText } from '../../utils/textMeasure';
+import {
+  getCachedExpandedTree,
+  getCachedResolvedLayout,
+  getCachedSubtreeVersions,
+} from '../../utils/layoutCache';
 import {
   ArrowLeft,
   Copy,
@@ -40,6 +50,179 @@ import {
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+interface PlayLayerProps {
+  screen: ScreenDocument;
+  alternativeId: string | null;
+  prefabs: Record<string, PrefabAsset>;
+  sprites: Record<string, SpriteAsset>;
+  fonts: Record<string, FontAsset>;
+  tmpStyles?: Record<string, TmpTextStyleDefinition>;
+  canvasWidth: number;
+  canvasHeight: number;
+  referencePixelsPerUnit: number;
+  toggles: Record<string, boolean>;
+  sliders: Record<string, number>;
+  inputs: Record<string, string>;
+  dropdowns: Record<string, number>;
+  openDropdownId: string | null;
+  scrollOffsets: Record<string, { x: number; y: number }>;
+  hoveredNodeId: string | null;
+  pressedNodeId: string | null;
+  setHoveredNodeId: (id: string | null) => void;
+  setPressedNodeId: (id: string | null) => void;
+  onButtonClick: (ownerScreenId: string, ownerAltId: string | null, btnNodeId: string) => void;
+  onToggleChange: (expandedNodes: Record<string, UINode>, id: string, val: boolean) => void;
+  onSliderChange: (id: string, val: number) => void;
+  onInputChange: (id: string, text: string) => void;
+  onDropdownChange: (expandedNodes: Record<string, UINode>, id: string, idx: number) => void;
+  onToggleDropdownOpen: (id: string | null) => void;
+  onScrollChange: (id: string, dx: number, dy: number) => void;
+}
+
+const PlayLayer: React.FC<PlayLayerProps> = React.memo(({
+  screen,
+  alternativeId,
+  prefabs,
+  sprites,
+  fonts,
+  tmpStyles,
+  canvasWidth,
+  canvasHeight,
+  referencePixelsPerUnit,
+  toggles,
+  sliders,
+  inputs,
+  dropdowns,
+  openDropdownId,
+  scrollOffsets,
+  hoveredNodeId,
+  pressedNodeId,
+  setHoveredNodeId,
+  setPressedNodeId,
+  onButtonClick,
+  onToggleChange,
+  onSliderChange,
+  onInputChange,
+  onDropdownChange,
+  onToggleDropdownOpen,
+  onScrollChange,
+}) => {
+  const validAltId =
+    alternativeId && screen.alternatives?.[alternativeId] ? alternativeId : null;
+  const view = getScreenVariantView(screen, validAltId);
+  const rootNodeId = view?.rootNodeId ?? null;
+  const sourceNodes = view?.nodes ?? null;
+
+  const expanded = useMemo(() => {
+    if (!rootNodeId || !sourceNodes) return null;
+    return getCachedExpandedTree(rootNodeId, sourceNodes, prefabs);
+  }, [rootNodeId, sourceNodes, prefabs]);
+
+  const layout = useMemo(() => {
+    if (!rootNodeId || !expanded) return {};
+    return getCachedResolvedLayout(
+      rootNodeId,
+      expanded.nodes,
+      canvasWidth,
+      canvasHeight,
+      referencePixelsPerUnit,
+      sprites,
+      fonts,
+      tmpStyles
+    );
+  }, [
+    rootNodeId,
+    expanded,
+    canvasWidth,
+    canvasHeight,
+    referencePixelsPerUnit,
+    sprites,
+    fonts,
+    tmpStyles,
+  ]);
+
+  const subtreeVersions = useMemo(() => {
+    if (!rootNodeId || !expanded) return undefined;
+    return getCachedSubtreeVersions(
+      rootNodeId,
+      expanded.nodes,
+      layout,
+      sprites,
+      fonts,
+      tmpStyles
+    );
+  }, [rootNodeId, expanded, layout, sprites, fonts, tmpStyles]);
+
+  const layerHoveredId =
+    hoveredNodeId && expanded?.nodes[hoveredNodeId] ? hoveredNodeId : null;
+  const layerPressedId =
+    pressedNodeId && expanded?.nodes[pressedNodeId] ? pressedNodeId : null;
+  const layerOpenDropdownId =
+    openDropdownId && expanded?.nodes[openDropdownId] ? openDropdownId : null;
+
+  const playState = useMemo<PlayRuntimeState>(() => {
+    const expNodes = expanded?.nodes ?? {};
+    return {
+      toggles,
+      sliders,
+      inputs,
+      dropdowns,
+      openDropdownId: layerOpenDropdownId,
+      scrollOffsets,
+      hoveredNodeId: layerHoveredId,
+      pressedNodeId: layerPressedId,
+      setHoveredNodeId,
+      setPressedNodeId,
+      onButtonClick: (btnNodeId) => onButtonClick(screen.id, validAltId, btnNodeId),
+      onToggleChange: (id, val) => onToggleChange(expNodes, id, val),
+      onSliderChange,
+      onInputChange,
+      onDropdownChange: (id, idx) => onDropdownChange(expNodes, id, idx),
+      onToggleDropdownOpen,
+      onScrollChange,
+    };
+  }, [
+    expanded,
+    screen.id,
+    validAltId,
+    toggles,
+    sliders,
+    inputs,
+    dropdowns,
+    layerOpenDropdownId,
+    scrollOffsets,
+    layerHoveredId,
+    layerPressedId,
+    setHoveredNodeId,
+    setPressedNodeId,
+    onButtonClick,
+    onToggleChange,
+    onSliderChange,
+    onInputChange,
+    onDropdownChange,
+    onToggleDropdownOpen,
+    onScrollChange,
+  ]);
+
+  if (!rootNodeId || !expanded) return null;
+
+  return (
+    <NodeRenderer
+      nodeId={rootNodeId}
+      nodes={expanded.nodes}
+      layout={layout}
+      subtreeVersions={subtreeVersions}
+      sprites={sprites}
+      fonts={fonts}
+      tmpStyles={tmpStyles}
+      referencePixelsPerUnit={referencePixelsPerUnit}
+      interactive
+      showSpecialFxPlaceholders={false}
+      playState={playState}
+    />
+  );
+});
 
 export const PrototypePlayer: React.FC = () => {
   const { t } = useI18n();
@@ -163,6 +346,8 @@ export const PrototypePlayer: React.FC = () => {
       setInputs({});
       setDropdowns({});
       setOpenDropdownId(null);
+      setHoveredNodeId(null);
+      setPressedNodeId(null);
       setScrollOffsets({});
       if (targetScreen.kind === 'popup') {
         const ownerFeat = project.features[targetScreen.featureId];
@@ -210,6 +395,12 @@ export const PrototypePlayer: React.FC = () => {
   const pushLog = (msg: string) =>
     setEventLog((prev) => [msg, ...prev.slice(0, 14)]);
 
+  const clearTransientPointerState = useCallback(() => {
+    setHoveredNodeId(null);
+    setPressedNodeId(null);
+    setOpenDropdownId(null);
+  }, []);
+
   const handleReset = (nextFeatureId = featureId) => {
     const f = project.features[nextFeatureId];
     const start =
@@ -225,7 +416,7 @@ export const PrototypePlayer: React.FC = () => {
     setSliders({});
     setInputs({});
     setDropdowns({});
-    setOpenDropdownId(null);
+    clearTransientPointerState();
     setScrollOffsets({});
     pushLog(
       t('play.log.reset', {
@@ -236,61 +427,64 @@ export const PrototypePlayer: React.FC = () => {
     );
   };
 
-  const makePlayStateForScreen = (
-    ownerScreenId: string,
-    ownerAltId: string | null,
-    expandedNodes: Record<string, import('@unity-ui-studio/schema').UINode>
-  ): PlayRuntimeState => ({
-    toggles,
-    sliders,
-    inputs,
-    dropdowns,
-    openDropdownId,
-    scrollOffsets,
-    hoveredNodeId,
-    pressedNodeId,
-    setHoveredNodeId,
-    setPressedNodeId,
-    onButtonClick: (btnNodeId) => {
-      const transitions = Object.values(project.transitions);
-      const exactTr = transitions.find(
-        (trItem) =>
-          trItem.sourceScreenId === ownerScreenId &&
-          (trItem.sourceAlternativeId || null) === ownerAltId &&
-          trItem.sourceButtonNodeId === btnNodeId
+  // Pre-index transitions by (sourceScreenId, sourceAlternativeId, sourceButtonNodeId) for O(1) clicks
+  const transitionsByKey = useMemo(() => {
+    const map = new Map<string, ScreenTransition>();
+    for (const tr of Object.values(project.transitions)) {
+      const key = `${tr.sourceScreenId}|${tr.sourceAlternativeId || ''}|${tr.sourceButtonNodeId}`;
+      if (!map.has(key)) map.set(key, tr);
+    }
+    return map;
+  }, [project.transitions]);
+
+  const currentScreenIdRef = useRef(currentScreenId);
+  currentScreenIdRef.current = currentScreenId;
+  const activeAltByScreenRef = useRef(activeAltByScreen);
+  activeAltByScreenRef.current = activeAltByScreen;
+  const popupStackRef = useRef(popupStack);
+  popupStackRef.current = popupStack;
+  const screenHistoryRef = useRef(screenHistory);
+  screenHistoryRef.current = screenHistory;
+
+  const handlePlayButtonClick = useCallback(
+    (ownerScreenId: string, ownerAltId: string | null, btnNodeId: string) => {
+      const exactTr = transitionsByKey.get(
+        `${ownerScreenId}|${ownerAltId ?? ''}|${btnNodeId}`
       );
       const tr =
         exactTr ??
         (ownerAltId !== null
-          ? transitions.find(
-              (trItem) =>
-                trItem.sourceScreenId === ownerScreenId &&
-                (trItem.sourceAlternativeId || null) === null &&
-                trItem.sourceButtonNodeId === btnNodeId
-            )
+          ? transitionsByKey.get(`${ownerScreenId}||${btnNodeId}`)
           : undefined);
       if (!tr) {
         pushLog(t('play.log.clickedUnbound', { node: btnNodeId }));
         return;
       }
 
+      const screensMap = useStudioStore.getState().project.screens;
+      const curScreenId = currentScreenIdRef.current;
+      const curAltMap = activeAltByScreenRef.current;
+      const curPopupStack = popupStackRef.current;
+      const curHistory = screenHistoryRef.current;
+
       if (tr.action === 'openScreen' && tr.targetScreenId) {
-        const dest = project.screens[tr.targetScreenId];
+        const dest = screensMap[tr.targetScreenId];
         if (!dest) return;
+        clearTransientPointerState();
         const validTargetAltId =
           tr.targetAlternativeId && dest.alternatives?.[tr.targetAlternativeId]
             ? tr.targetAlternativeId
             : null;
-        const currentAlt = currentScreenId
-          ? (activeAltByScreen[currentScreenId] ?? null)
+        const currentAlt = curScreenId
+          ? (curAltMap[curScreenId] ?? null)
           : null;
         if (
-          currentScreenId &&
-          (currentScreenId !== dest.id || currentAlt !== validTargetAltId)
+          curScreenId &&
+          (curScreenId !== dest.id || currentAlt !== validTargetAltId)
         ) {
           setScreenHistory((h) => [
             ...h,
-            { screenId: currentScreenId, alternativeId: currentAlt },
+            { screenId: curScreenId, alternativeId: currentAlt },
           ]);
         }
         setCurrentScreenId(dest.id);
@@ -311,8 +505,9 @@ export const PrototypePlayer: React.FC = () => {
             : t('play.log.openScreen', { name: dest.name })
         );
       } else if (tr.action === 'openPopup' && tr.targetScreenId) {
-        const dest = project.screens[tr.targetScreenId];
+        const dest = screensMap[tr.targetScreenId];
         if (!dest) return;
+        clearTransientPointerState();
         const validTargetAltId =
           tr.targetAlternativeId && dest.alternatives?.[tr.targetAlternativeId]
             ? tr.targetAlternativeId
@@ -336,28 +531,31 @@ export const PrototypePlayer: React.FC = () => {
             : t('play.log.openPopup', { name: dest.name })
         );
       } else if (tr.action === 'closePopup') {
-        if (popupStack.length > 0) {
-          const closedId = popupStack[popupStack.length - 1];
+        if (curPopupStack.length > 0) {
+          clearTransientPointerState();
+          const closedId = curPopupStack[curPopupStack.length - 1];
           setPopupStack((stack) => stack.slice(0, -1));
           pushLog(
             t('play.log.closePopup', {
-              name: project.screens[closedId]?.name ?? closedId,
+              name: screensMap[closedId]?.name ?? closedId,
             })
           );
         }
       } else if (tr.action === 'goBack') {
-        if (popupStack.length > 0) {
+        if (curPopupStack.length > 0) {
+          clearTransientPointerState();
           setPopupStack((s) => s.slice(0, -1));
           pushLog(t('play.log.backClosedPopup'));
-        } else if (screenHistory.length > 0) {
-          const prevEntry = screenHistory[screenHistory.length - 1];
+        } else if (curHistory.length > 0) {
+          clearTransientPointerState();
+          const prevEntry = curHistory[curHistory.length - 1];
           setScreenHistory((h) => h.slice(0, -1));
           setCurrentScreenId(prevEntry.screenId);
           setActiveAltByScreen((prev) => ({
             ...prev,
             [prevEntry.screenId]: prevEntry.alternativeId,
           }));
-          const prevScreen = project.screens[prevEntry.screenId];
+          const prevScreen = screensMap[prevEntry.screenId];
           const prevAlt =
             prevScreen && prevEntry.alternativeId
               ? prevScreen.alternatives?.[prevEntry.alternativeId]
@@ -375,7 +573,11 @@ export const PrototypePlayer: React.FC = () => {
         }
       }
     },
-    onToggleChange: (id, val) => {
+    [transitionsByKey, clearTransientPointerState, t]
+  );
+
+  const handlePlayToggleChange = useCallback(
+    (expandedNodes: Record<string, UINode>, id: string, val: boolean) => {
       const clickedNode = expandedNodes[id];
       const clickedToggle = clickedNode?.components.find(
         (c) => c.type === 'Toggle' && c.enabled
@@ -385,34 +587,30 @@ export const PrototypePlayer: React.FC = () => {
           ? clickedToggle.toggleGroupNodeId
           : null;
 
+      if (groupNodeId && !val) {
+        const groupNode = expandedNodes[groupNodeId];
+        const groupComp = groupNode?.components.find(
+          (c) => c.type === 'ToggleGroup' && c.enabled
+        );
+        const allowSwitchOff =
+          groupComp && groupComp.type === 'ToggleGroup'
+            ? groupComp.allowSwitchOff
+            : false;
+        if (!allowSwitchOff) {
+          return; // Unity ToggleGroup keeps at least one toggle active (no state change or log)
+        }
+      }
+
       setToggles((prev) => {
         const next = { ...prev };
-        if (groupNodeId) {
-          const groupNode = expandedNodes[groupNodeId];
-          const groupComp = groupNode?.components.find(
-            (c) => c.type === 'ToggleGroup' && c.enabled
-          );
-          const allowSwitchOff =
-            groupComp && groupComp.type === 'ToggleGroup'
-              ? groupComp.allowSwitchOff
-              : false;
-          if (!val && !allowSwitchOff) {
-            return prev; // Unity ToggleGroup keeps at least one toggle active
-          }
-          if (val) {
-            for (const other of Object.values(expandedNodes)) {
-              if (other.id === id) continue;
-              const ot = other.components.find(
-                (c) => c.type === 'Toggle' && c.enabled
-              );
-              if (
-                ot &&
-                ot.type === 'Toggle' &&
-                ot.toggleGroupNodeId === groupNodeId
-              ) {
-                next[other.id] = false;
-              }
-            }
+        if (groupNodeId && val) {
+          // O(1) indexed ToggleGroup lookup via NodeRelationIndex!
+          const peerIds =
+            getNodeRelationIndex(expandedNodes).togglesByGroupId.get(
+              groupNodeId
+            ) ?? [];
+          for (const otherId of peerIds) {
+            if (otherId !== id) next[otherId] = false;
           }
         }
         next[id] = val;
@@ -425,13 +623,19 @@ export const PrototypePlayer: React.FC = () => {
         })
       );
     },
-    onSliderChange: (id, val) => {
-      setSliders((prev) => ({ ...prev, [id]: val }));
-    },
-    onInputChange: (id, text) => {
-      setInputs((prev) => ({ ...prev, [id]: text }));
-    },
-    onDropdownChange: (id, idx) => {
+    [t]
+  );
+
+  const handlePlaySliderChange = useCallback((id: string, val: number) => {
+    setSliders((prev) => ({ ...prev, [id]: val }));
+  }, []);
+
+  const handlePlayInputChange = useCallback((id: string, text: string) => {
+    setInputs((prev) => ({ ...prev, [id]: text }));
+  }, []);
+
+  const handlePlayDropdownChange = useCallback(
+    (expandedNodes: Record<string, UINode>, id: string, idx: number) => {
       setDropdowns((prev) => ({ ...prev, [id]: idx }));
       pushLog(
         t('play.log.dropdown', {
@@ -440,10 +644,11 @@ export const PrototypePlayer: React.FC = () => {
         })
       );
     },
-    onToggleDropdownOpen: (id) => {
-      setOpenDropdownId(id);
-    },
-    onScrollChange: (id, dx, dy) => {
+    [t]
+  );
+
+  const handlePlayScrollChange = useCallback(
+    (id: string, dx: number, dy: number) => {
       setScrollOffsets((prev) => {
         const cur = prev[id] ?? { x: 0, y: 0 };
         return {
@@ -455,49 +660,40 @@ export const PrototypePlayer: React.FC = () => {
         };
       });
     },
-  });
+    []
+  );
 
   const renderLayer = (screenId: string) => {
     const sc = project.screens[screenId];
-    const currentAltId =
-      activeAltByScreen[screenId] &&
-      sc?.alternatives?.[activeAltByScreen[screenId]!]
-        ? activeAltByScreen[screenId]!
-        : null;
-    const view = getScreenVariantView(sc, currentAltId);
-    if (!sc || !view) return null;
-    const exp = expandNodeTreeWithPrefabs(
-      view.rootNodeId,
-      view.nodes,
-      project.prefabs
-    );
-    const lay = resolveTreeLayout(
-      view.rootNodeId,
-      exp.nodes,
-      {
-        x: metrics.canvasWidth,
-        y: metrics.canvasHeight,
-      },
-      {
-        sprites: project.assets.sprites,
-        fonts: project.assets.fonts,
-        tmpStyles: project.assets.tmpStyles,
-        referencePixelsPerUnit: metrics.referencePixelsPerUnit,
-        measureText: measureBrowserText,
-      }
-    );
+    if (!sc) return null;
     return (
-      <NodeRenderer
-        nodeId={view.rootNodeId}
-        nodes={exp.nodes}
-        layout={lay}
+      <PlayLayer
+        screen={sc}
+        alternativeId={activeAltByScreen[screenId] ?? null}
+        prefabs={project.prefabs}
         sprites={project.assets.sprites}
         fonts={project.assets.fonts}
         tmpStyles={project.assets.tmpStyles}
+        canvasWidth={metrics.canvasWidth}
+        canvasHeight={metrics.canvasHeight}
         referencePixelsPerUnit={metrics.referencePixelsPerUnit}
-        interactive
-        showSpecialFxPlaceholders={false}
-        playState={makePlayStateForScreen(sc.id, currentAltId, exp.nodes)}
+        toggles={toggles}
+        sliders={sliders}
+        inputs={inputs}
+        dropdowns={dropdowns}
+        openDropdownId={openDropdownId}
+        scrollOffsets={scrollOffsets}
+        hoveredNodeId={hoveredNodeId}
+        pressedNodeId={pressedNodeId}
+        setHoveredNodeId={setHoveredNodeId}
+        setPressedNodeId={setPressedNodeId}
+        onButtonClick={handlePlayButtonClick}
+        onToggleChange={handlePlayToggleChange}
+        onSliderChange={handlePlaySliderChange}
+        onInputChange={handlePlayInputChange}
+        onDropdownChange={handlePlayDropdownChange}
+        onToggleDropdownOpen={setOpenDropdownId}
+        onScrollChange={handlePlayScrollChange}
       />
     );
   };
@@ -516,6 +712,7 @@ export const PrototypePlayer: React.FC = () => {
         value={activeAltByScreen[screenId] ?? ''}
         onChange={(e) => {
           const val = e.target.value || null;
+          clearTransientPointerState();
           setActiveAltByScreen((prev) => ({ ...prev, [screenId]: val }));
           const altName = val
             ? (sc.alternatives?.[val]?.name ?? t('common.default'))
@@ -599,6 +796,7 @@ export const PrototypePlayer: React.FC = () => {
     if (alts.length === 0) return [];
     const curAlt = activeAltByScreen[screenId] ?? null;
     const setAlt = (val: string | null) => {
+      clearTransientPointerState();
       setActiveAltByScreen((prev) => ({ ...prev, [screenId]: val }));
       const altName = val
         ? (sc.alternatives?.[val]?.name ?? t('common.default'))
@@ -630,9 +828,11 @@ export const PrototypePlayer: React.FC = () => {
 
   const handleGoBackAction = () => {
     if (popupStack.length > 0) {
+      clearTransientPointerState();
       setPopupStack((s) => s.slice(0, -1));
       pushLog(t('play.log.backClosedPopup'));
     } else if (screenHistory.length > 0) {
+      clearTransientPointerState();
       const prevEntry = screenHistory[screenHistory.length - 1];
       setScreenHistory((h) => h.slice(0, -1));
       setCurrentScreenId(prevEntry.screenId);
@@ -703,6 +903,7 @@ export const PrototypePlayer: React.FC = () => {
         icon: <XCircle className="w-3.5 h-3.5" />,
         hidden: popupStack.length === 0,
         onSelect: () => {
+          clearTransientPointerState();
           const closedId = popupStack[popupStack.length - 1];
           setPopupStack((s) => s.slice(0, -1));
           if (closedId) {
@@ -798,6 +999,7 @@ export const PrototypePlayer: React.FC = () => {
               label: t('contextMenu.closePopup'),
               icon: <XCircle className="w-3.5 h-3.5" />,
               onSelect: () => {
+                clearTransientPointerState();
                 setPopupStack((s) => s.filter((id) => id !== screenId));
                 pushLog(
                   t('play.log.closePopup', {
@@ -884,6 +1086,7 @@ export const PrototypePlayer: React.FC = () => {
                   <div
                     onClick={() => {
                       if (popView.popupOptions?.closeOnBackdropClick) {
+                        clearTransientPointerState();
                         setPopupStack((s) => s.filter((id) => id !== popId));
                         pushLog(
                           t('play.log.backdropClosedPopup', {
@@ -1019,9 +1222,10 @@ export const PrototypePlayer: React.FC = () => {
                   </div>
                 </div>
                 <button
-                  onClick={() =>
-                    setPopupStack((s) => s.filter((id) => id !== pid))
-                  }
+                  onClick={() => {
+                    clearTransientPointerState();
+                    setPopupStack((s) => s.filter((id) => id !== pid));
+                  }}
                   className="text-[10px] text-zinc-400 hover:text-white cursor-pointer"
                 >
                   {t('common.close')}

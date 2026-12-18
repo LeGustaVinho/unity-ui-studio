@@ -3,6 +3,7 @@ import {
   isAdvancedComponent,
   isLayoutGroupComponent,
   UIComponentType,
+  UINode,
 } from '@unity-ui-studio/schema';
 import { computeCanvasMetrics } from '@unity-ui-studio/layout-engine';
 import {
@@ -127,14 +128,37 @@ const ADDABLE_COMPONENTS: {
   },
 ];
 
-export const RightInspector: React.FC = () => {
+const EMPTY_NODES_MAP: Record<string, UINode> = {};
+const COMPONENTS_NEEDING_ALL_NODES = new Set<UIComponentType>([
+  'Toggle',
+  'Slider',
+  'TMP_InputField',
+  'TMP_Dropdown',
+  'ScrollRect',
+  'ContentSizeFitter',
+]);
+
+export const RightInspector: React.FC = React.memo(() => {
   const { t } = useI18n();
-  const project = useStudioStore((s) => s.project);
+  // Narrow Zustand selectors (never subscribe to root `s.project`!)
+  const projectId = useStudioStore((s) => s.project.id);
+  const canvasConfig = useStudioStore((s) => s.project.canvasConfig);
+  const devicePresets = useStudioStore((s) => s.project.devicePresets);
+  const activeDevicePresetId = useStudioStore(
+    (s) => s.project.activeDevicePresetId
+  );
+  const prefabs = useStudioStore((s) => s.project.prefabs);
+  const sprites = useStudioStore((s) => s.project.assets.sprites);
+  const fonts = useStudioStore((s) => s.project.assets.fonts);
+  const tmpStyles = useStudioStore((s) => s.project.assets.tmpStyles);
   const advancedMode = useStudioStore((s) => s.advancedMode);
   const rightPanelWidth = useStudioStore((s) => s.rightPanelWidth);
   const activeScreenId = useStudioStore((s) => s.activeScreenId);
   const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
   const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
+  const activeScreen = useStudioStore((s) =>
+    s.activeScreenId ? s.project.screens[s.activeScreenId] ?? null : null
+  );
   const selectedNodeIds = useStudioStore((s) => s.selectedNodeIds);
 
   const updateNodeMeta = useStudioStore((s) => s.updateNodeMeta);
@@ -169,13 +193,12 @@ export const RightInspector: React.FC = () => {
   const [canvasPanelOpen, setCanvasPanelOpen] = useState(true);
   const [revertingUnityPrefab, setRevertingUnityPrefab] = useState(false);
 
-  const activeScreen = activeScreenId ? project.screens[activeScreenId] : null;
   const activeScreenView = getScreenVariantView(
     activeScreen,
     activeAlternativeId
   );
   const editingPrefab = editingPrefabId
-    ? project.prefabs[editingPrefabId]
+    ? prefabs[editingPrefabId]
     : null;
   const editableRootId = editingPrefab
     ? editingPrefab.rootNodeId
@@ -186,12 +209,12 @@ export const RightInspector: React.FC = () => {
   const activePopupOptions = activeScreenView?.popupOptions;
 
   const activePreset =
-    project.devicePresets.find((p) => p.id === project.activeDevicePresetId) ??
-    project.devicePresets[0];
+    devicePresets.find((p) => p.id === activeDevicePresetId) ??
+    devicePresets[0];
 
   const { expanded, layout, metrics } = useMemo(() => {
     const computedMetrics = computeCanvasMetrics(
-      project.canvasConfig,
+      canvasConfig,
       { x: activePreset.width, y: activePreset.height },
       activePreset.dpi
     );
@@ -201,7 +224,7 @@ export const RightInspector: React.FC = () => {
     const exp = getCachedExpandedTree(
       editableRootId,
       editableSourceNodes,
-      project.prefabs
+      prefabs
     );
     const lay = getCachedResolvedLayout(
       editableRootId,
@@ -209,19 +232,19 @@ export const RightInspector: React.FC = () => {
       computedMetrics.canvasWidth,
       computedMetrics.canvasHeight,
       computedMetrics.referencePixelsPerUnit,
-      project.assets.sprites,
-      project.assets.fonts,
-      project.assets.tmpStyles
+      sprites,
+      fonts,
+      tmpStyles
     );
     return { expanded: exp, layout: lay, metrics: computedMetrics };
   }, [
     editableRootId,
     editableSourceNodes,
-    project.prefabs,
-    project.canvasConfig,
-    project.assets.sprites,
-    project.assets.fonts,
-    project.assets.tmpStyles,
+    prefabs,
+    canvasConfig,
+    sprites,
+    fonts,
+    tmpStyles,
     activePreset,
   ]);
 
@@ -232,7 +255,7 @@ export const RightInspector: React.FC = () => {
   const ownerInstanceNode = ownership
     ? editableSourceNodes?.[ownership.instanceRootId]
     : undefined;
-  const ownerPrefab = ownership ? project.prefabs[ownership.prefabId] : undefined;
+  const ownerPrefab = ownership ? prefabs[ownership.prefabId] : undefined;
   const overridesCount =
     ownerInstanceNode?.prefabInstance?.overrides.length ?? 0;
 
@@ -264,18 +287,20 @@ export const RightInspector: React.FC = () => {
   );
   const hasAnyGraphicMask =
     attachedTypes.has('Mask') || attachedTypes.has('SoftMask');
-  const filteredAddables = ADDABLE_COMPONENTS.filter(
-    (item) =>
-      (!item.advancedOnly || advancedMode) &&
-      !attachedTypes.has(item.type) &&
-      !(hasAnyLayoutGroup && isLayoutGroupComponent(item.type)) &&
-      !(hasAnyGraphicMask && (item.type === 'Mask' || item.type === 'SoftMask')) &&
-      (item.type.toLowerCase().includes(compSearch.toLowerCase()) ||
-        t(item.descKey).toLowerCase().includes(compSearch.toLowerCase()))
-  );
+  const filteredAddables = addCompOpen
+    ? ADDABLE_COMPONENTS.filter(
+        (item) =>
+          (!item.advancedOnly || advancedMode) &&
+          !attachedTypes.has(item.type) &&
+          !(hasAnyLayoutGroup && isLayoutGroupComponent(item.type)) &&
+          !(hasAnyGraphicMask && (item.type === 'Mask' || item.type === 'SoftMask')) &&
+          (item.type.toLowerCase().includes(compSearch.toLowerCase()) ||
+            t(item.descKey).toLowerCase().includes(compSearch.toLowerCase()))
+      )
+    : [];
 
   const editorViewKey = getEditorVisibilityViewKey({
-    project,
+    project: { id: projectId },
     editingPrefabId,
     activeScreenId,
     activeAlternativeId,
@@ -314,6 +339,15 @@ export const RightInspector: React.FC = () => {
           const hasStyleSource = selectedNode.components.some(
             (c) => c.type === 'Image' || c.type === 'TMP_Text'
           );
+          const menuAddables = ownership
+            ? []
+            : ADDABLE_COMPONENTS.filter(
+                (item) =>
+                  (!item.advancedOnly || advancedMode) &&
+                  !attachedTypes.has(item.type) &&
+                  !(hasAnyLayoutGroup && isLayoutGroupComponent(item.type)) &&
+                  !(hasAnyGraphicMask && (item.type === 'Mask' || item.type === 'SoftMask'))
+              );
           openContextMenuFromEvent(
             e,
             [
@@ -358,14 +392,14 @@ export const RightInspector: React.FC = () => {
                     ];
                   })()
                 : []),
-              ...(!ownership && filteredAddables.length > 0
+              ...(menuAddables.length > 0
                 ? [
                     {
                       type: 'submenu' as const,
                       id: 'insp-add-comp',
                       label: t('contextMenu.addComponent'),
                       icon: <Plus className="w-3.5 h-3.5" />,
-                      items: filteredAddables.slice(0, 14).map((item) => ({
+                      items: menuAddables.slice(0, 14).map((item) => ({
                         type: 'item' as const,
                         id: `insp-add-${item.type}`,
                         label: item.type,
@@ -924,7 +958,7 @@ export const RightInspector: React.FC = () => {
               onClick={() => setCanvasPanelOpen((v) => !v)}
               onContextMenu={(e) => {
                 const st = useStudioStore.getState();
-                const refRes = project.canvasConfig.referenceResolution;
+                const refRes = canvasConfig.referenceResolution;
                 openContextMenuFromEvent(
                   e,
                   [
@@ -983,14 +1017,14 @@ export const RightInspector: React.FC = () => {
                 {t('topBar.canvasAndScaler')}
               </span>
               <span className="text-[10px] font-mono text-indigo-300/80">
-                {project.canvasConfig.referenceResolution.x}×
-                {project.canvasConfig.referenceResolution.y}
+                {canvasConfig.referenceResolution.x}×
+                {canvasConfig.referenceResolution.y}
               </span>
             </button>
             {canvasPanelOpen && (
               <div className="px-3 pb-3">
                 <CanvasSettingsFields
-                  config={project.canvasConfig}
+                  config={canvasConfig}
                   onChange={updateCanvasConfig}
                 />
               </div>
@@ -1129,8 +1163,14 @@ export const RightInspector: React.FC = () => {
             key={comp.type}
             nodeId={selectedId}
             component={comp}
-            allNodes={expanded.nodes}
-            computed={layout[selectedId]}
+            allNodes={
+              COMPONENTS_NEEDING_ALL_NODES.has(comp.type)
+                ? expanded.nodes
+                : EMPTY_NODES_MAP
+            }
+            computed={
+              comp.type === 'ContentSizeFitter' ? layout[selectedId] : undefined
+            }
             canRemove={!ownership}
           />
         ))}
@@ -1340,4 +1380,4 @@ export const RightInspector: React.FC = () => {
       </div>
     </aside>
   );
-};
+});

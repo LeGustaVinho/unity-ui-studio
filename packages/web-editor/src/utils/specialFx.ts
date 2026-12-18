@@ -50,21 +50,37 @@ function isCustomTmpFontMaterial(assetPath?: string): boolean {
   return assetPath.toLowerCase().endsWith('.mat');
 }
 
+const EMPTY_SPECIAL_FX: NodeSpecialFxInfo = Object.freeze({
+  hasSpecialFx: false,
+  materials: Object.freeze([]) as unknown as string[],
+  fxComponents: Object.freeze([]) as unknown as string[],
+  isShaderOnlyImage: false,
+  summaryLabel: '',
+});
+
+const specialFxCache = new WeakMap<UINode, NodeSpecialFxInfo>();
+
 /**
  * Project-agnostic detector for Unity Shader Materials and Graphic FX components
  * (IMaterialModifier / IMeshModifier / ParticleSystem / custom m_Material) preserved
  * on a UINode. Used purely to signal special Unity-only FX in the Studio UI without
  * attempting browser shader emulation.
+ * Memoized in a WeakMap keyed by immutable UINode reference so React.memo consumers
+ * (ImageRenderer, HierarchyRow) keep referential stability across renders.
  */
 export function detectNodeSpecialFx(node?: UINode | null): NodeSpecialFxInfo {
   if (!node) {
-    return {
-      hasSpecialFx: false,
-      materials: [],
-      fxComponents: [],
-      isShaderOnlyImage: false,
-      summaryLabel: '',
-    };
+    return EMPTY_SPECIAL_FX;
+  }
+
+  const cached = specialFxCache.get(node);
+  if (cached) return cached;
+
+  const extras = node.unityPreservedData?.supportedComponentExtras;
+  const customComps = node.unityPreservedData?.customComponents;
+  if (!extras && (!customComps || customComps.length === 0)) {
+    specialFxCache.set(node, EMPTY_SPECIAL_FX);
+    return EMPTY_SPECIAL_FX;
   }
 
   const materials: string[] = [];
@@ -72,7 +88,6 @@ export function detectNodeSpecialFx(node?: UINode | null): NodeSpecialFxInfo {
   const fxComponents: string[] = [];
   const fxSet = new Set<string>();
 
-  const extras = node.unityPreservedData?.supportedComponentExtras;
   let imageHasCustomMaterial = false;
 
   if (extras) {
@@ -107,7 +122,6 @@ export function detectNodeSpecialFx(node?: UINode | null): NodeSpecialFxInfo {
     }
   }
 
-  const customComps = node.unityPreservedData?.customComponents;
   if (customComps) {
     for (const cc of customComps) {
       const shortLower = (cc.shortName || '').toLowerCase();
@@ -137,6 +151,11 @@ export function detectNodeSpecialFx(node?: UINode | null): NodeSpecialFxInfo {
     }
   }
 
+  if (materials.length === 0 && fxComponents.length === 0) {
+    specialFxCache.set(node, EMPTY_SPECIAL_FX);
+    return EMPTY_SPECIAL_FX;
+  }
+
   const enabledImage = node.components.find(
     (c) => c.type === 'Image' && c.enabled
   );
@@ -147,14 +166,13 @@ export function detectNodeSpecialFx(node?: UINode | null): NodeSpecialFxInfo {
       imageHasCustomMaterial
   );
 
-  const hasSpecialFx = materials.length > 0 || fxComponents.length > 0;
-  const summaryLabel = materials[0] ?? fxComponents[0] ?? '';
-
-  return {
-    hasSpecialFx,
+  const info: NodeSpecialFxInfo = {
+    hasSpecialFx: true,
     materials,
     fxComponents,
     isShaderOnlyImage,
-    summaryLabel,
+    summaryLabel: materials[0] ?? fxComponents[0] ?? '',
   };
+  specialFxCache.set(node, info);
+  return info;
 }

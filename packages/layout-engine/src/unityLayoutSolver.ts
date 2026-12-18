@@ -81,6 +81,19 @@ interface WorkingNodeRect {
   drivenBy?: DrivenRectInfo;
   inputH: AxisLayoutInput;
   inputV: AxisLayoutInput;
+  // Single-pass extracted enabled layout/graphic components (avoids ~20 .find() calls/node)
+  img?: ImageComponent;
+  rawImg?: RawImageComponent;
+  txt?: TmpTextComponent;
+  hvGroup?: HorizontalLayoutGroupComponent | VerticalLayoutGroupComponent;
+  grid?: GridLayoutGroupComponent;
+  le?: LayoutElementComponent;
+  csf?: ContentSizeFitterComponent;
+  arf?: AspectRatioFitterComponent;
+  needsLayoutInput: boolean;
+  childrenSyncedW: number;
+  childrenSyncedH: number;
+  activeLayoutChildren?: UINode[];
 }
 
 function clamp01(v: number): number {
@@ -214,19 +227,27 @@ function defaultMeasureText(input: TextMeasureInput): Vec2 {
 
 function getActiveLayoutChildren(
   node: UINode,
-  nodes: Record<string, UINode>
+  nodes: Record<string, UINode>,
+  working?: Record<string, WorkingNodeRect>
 ): UINode[] {
+  const pw = working?.[node.id];
+  if (pw?.activeLayoutChildren) return pw.activeLayoutChildren;
   const out: UINode[] = [];
-  for (const cid of node.childrenIds) {
+  for (let i = 0; i < node.childrenIds.length; i++) {
+    const cid = node.childrenIds[i];
     const child = nodes[cid];
     if (!child || !child.active) continue;
-    const le = child.components.find(
-      (c): c is LayoutElementComponent =>
-        c.type === 'LayoutElement' && c.enabled
-    );
+    const cw = working?.[cid];
+    const le = cw
+      ? cw.le
+      : child.components.find(
+          (c): c is LayoutElementComponent =>
+            c.type === 'LayoutElement' && c.enabled
+        );
     if (le?.ignoreLayout) continue;
     out.push(child);
   }
+  if (pw) pw.activeLayoutChildren = out;
   return out;
 }
 
@@ -291,11 +312,10 @@ function computeNodeAxisInput(
   };
 
   const refPPU = options.referencePixelsPerUnit ?? 100;
+  const w = working[node.id];
 
   // Priority 0: Image intrinsic size
-  const img = node.components.find(
-    (c): c is ImageComponent => c.type === 'Image' && c.enabled
-  );
+  const img = w?.img;
   if (img) {
     const sp = img.spriteId ? options.sprites?.[img.spriteId] : undefined;
     if (sp) {
@@ -308,9 +328,7 @@ function computeNodeAxisInput(
   }
 
   // Priority 0: RawImage intrinsic size (matches UnityEngine.UI.RawImage ILayoutElement)
-  const rawImg = node.components.find(
-    (c): c is RawImageComponent => c.type === 'RawImage' && c.enabled
-  );
+  const rawImg = w?.rawImg;
   if (rawImg) {
     const tex = rawImg.textureId ? options.sprites?.[rawImg.textureId] : undefined;
     if (tex) {
@@ -322,13 +340,10 @@ function computeNodeAxisInput(
   }
 
   // Priority 0: TMP_Text intrinsic size
-  const txt = node.components.find(
-    (c): c is TmpTextComponent => c.type === 'TMP_Text' && c.enabled
-  );
+  const txt = w?.txt;
   if (txt) {
     const measure = options.measureText ?? defaultMeasureText;
     const font = txt.fontId ? options.fonts?.[txt.fontId] : undefined;
-    const w = working[node.id];
     const measured = measure({
       text: txt.text,
       fontSize: txt.autoSize ? txt.fontSizeMax : txt.fontSize,
@@ -362,11 +377,7 @@ function computeNodeAxisInput(
   }
 
   // Priority 0: HorizontalLayoutGroup / VerticalLayoutGroup
-  const hvGroup = node.components.find(
-    (c): c is HorizontalLayoutGroupComponent | VerticalLayoutGroupComponent =>
-      (c.type === 'HorizontalLayoutGroup' || c.type === 'VerticalLayoutGroup') &&
-      c.enabled
-  );
+  const hvGroup = w?.hvGroup;
   if (hvGroup) {
     const isVertical = hvGroup.type === 'VerticalLayoutGroup';
     const res = calcHorizontalOrVerticalAlongAxis(
@@ -381,20 +392,14 @@ function computeNodeAxisInput(
   }
 
   // Priority 0: GridLayoutGroup
-  const grid = node.components.find(
-    (c): c is GridLayoutGroupComponent =>
-      c.type === 'GridLayoutGroup' && c.enabled
-  );
+  const grid = w?.grid;
   if (grid) {
     const res = calcGridAlongAxis(node, grid, axis, nodes, working);
     submit(0, res.min, res.preferred, res.flexible);
   }
 
   // Configurable Priority (default 1): LayoutElement
-  const le = node.components.find(
-    (c): c is LayoutElementComponent =>
-      c.type === 'LayoutElement' && c.enabled && !c.ignoreLayout
-  );
+  const le = w?.le && !w.le.ignoreLayout ? w.le : undefined;
   if (le) {
     if (axis === 0) {
       submit(le.layoutPriority, le.minWidth, le.preferredWidth, le.flexibleWidth);
@@ -435,11 +440,7 @@ function getChildSizes(
 
   if (!controlSize) {
     // If child has its own active ContentSizeFitter on this axis, honor its self-fitted size!
-    const childNode = nodes[childId];
-    const childCsf = childNode?.components.find(
-      (c): c is ContentSizeFitterComponent =>
-        c.type === 'ContentSizeFitter' && c.enabled
-    );
+    const childCsf = cw.csf;
     const csfMode = childCsf
       ? axis === 0
         ? childCsf.horizontalFit
@@ -475,7 +476,7 @@ function calcHorizontalOrVerticalAlongAxis(
   nodes: Record<string, UINode>,
   working: Record<string, WorkingNodeRect>
 ): AxisLayoutInput {
-  const children = getActiveLayoutChildren(node, nodes);
+  const children = getActiveLayoutChildren(node, nodes, working);
   const combinedPadding =
     axis === 0
       ? group.padding.left + group.padding.right
@@ -541,7 +542,7 @@ function calcGridAlongAxis(
   nodes: Record<string, UINode>,
   working: Record<string, WorkingNodeRect>
 ): AxisLayoutInput {
-  const count = getActiveLayoutChildren(node, nodes).length;
+  const count = getActiveLayoutChildren(node, nodes, working).length;
 
   if (axis === 0) {
     let minColumns: number;
@@ -670,7 +671,7 @@ function applyHorizontalOrVerticalControl(
   const parentWork = working[node.id];
   if (!parentWork) return;
 
-  const children = getActiveLayoutChildren(node, nodes);
+  const children = getActiveLayoutChildren(node, nodes, working);
   if (children.length === 0) return;
 
   const size = axis === 0 ? parentWork.width : parentWork.height;
@@ -729,10 +730,7 @@ function applyHorizontalOrVerticalControl(
           group.type
         );
       } else {
-        const childCsf = child.components.find(
-          (c): c is ContentSizeFitterComponent =>
-            c.type === 'ContentSizeFitter' && c.enabled
-        );
+        const childCsf = cw.csf;
         if (childCsf) {
           applyContentSizeFitter(child, childCsf, axis, working);
         }
@@ -808,12 +806,8 @@ function applyHorizontalOrVerticalControl(
         group.type
       );
     } else {
-      const childCsf = child.components.find(
-        (c): c is ContentSizeFitterComponent =>
-          c.type === 'ContentSizeFitter' && c.enabled
-      );
-      if (childCsf) {
-        applyContentSizeFitter(child, childCsf, axis, working);
+      if (cw.csf) {
+        applyContentSizeFitter(child, cw.csf, axis, working);
       }
       const curDim = axis === 0 ? cw.width : cw.height;
       const offsetInCell = (childSize - curDim) * align;
@@ -841,7 +835,7 @@ function applyGridControl(
 ): void {
   const parentWork = working[node.id];
   if (!parentWork) return;
-  const children = getActiveLayoutChildren(node, nodes);
+  const children = getActiveLayoutChildren(node, nodes, working);
   if (children.length === 0) return;
 
   if (axis === 0) {
@@ -1107,9 +1101,15 @@ function recomputeDirectChildrenFromRectTransform(
   working: Record<string, WorkingNodeRect>
 ): void {
   const pw = working[parentNode.id];
-  if (!pw) return;
+  if (!pw || parentNode.childrenIds.length === 0) return;
+  if (pw.childrenSyncedW === pw.width && pw.childrenSyncedH === pw.height) {
+    return;
+  }
+  pw.childrenSyncedW = pw.width;
+  pw.childrenSyncedH = pw.height;
 
-  for (const cid of parentNode.childrenIds) {
+  for (let i = 0; i < parentNode.childrenIds.length; i++) {
+    const cid = parentNode.childrenIds[i];
     const child = nodes[cid];
     const cw = working[cid];
     if (!child || !cw) continue;
@@ -1154,22 +1154,61 @@ export function solveUnityLayoutTree(
 ): Record<string, ComputedRect> {
   const working: Record<string, WorkingNodeRect> = {};
 
-  // Pass 0: Initial top-down RectTransform geometry
+  // Pass 0: Initial top-down RectTransform geometry + single-pass component extraction
   function initWalk(
     nodeId: string,
     parentId: string | null,
     parentW: number,
     parentH: number,
     parentAlpha: number,
-    parentActive: boolean
+    parentActive: boolean,
+    parentHasHvGroup: boolean
   ) {
     const node = nodes[nodeId];
     if (!node) return;
     const activeInHierarchy = parentActive && node.active;
     let alpha = parentAlpha;
-    for (const comp of node.components) {
-      if (comp.type === 'CanvasGroup' && comp.enabled) {
-        alpha = comp.ignoreParentGroups ? comp.alpha : alpha * comp.alpha;
+    let img: ImageComponent | undefined;
+    let rawImg: RawImageComponent | undefined;
+    let txt: TmpTextComponent | undefined;
+    let hvGroup: HorizontalLayoutGroupComponent | VerticalLayoutGroupComponent | undefined;
+    let grid: GridLayoutGroupComponent | undefined;
+    let le: LayoutElementComponent | undefined;
+    let csf: ContentSizeFitterComponent | undefined;
+    let arf: AspectRatioFitterComponent | undefined;
+
+    for (let i = 0; i < node.components.length; i++) {
+      const comp = node.components[i];
+      if (!comp.enabled) continue;
+      switch (comp.type) {
+        case 'CanvasGroup':
+          alpha = comp.ignoreParentGroups ? comp.alpha : alpha * comp.alpha;
+          break;
+        case 'Image':
+          if (!img) img = comp;
+          break;
+        case 'RawImage':
+          if (!rawImg) rawImg = comp;
+          break;
+        case 'TMP_Text':
+          if (!txt) txt = comp;
+          break;
+        case 'HorizontalLayoutGroup':
+        case 'VerticalLayoutGroup':
+          if (!hvGroup) hvGroup = comp;
+          break;
+        case 'GridLayoutGroup':
+          if (!grid) grid = comp;
+          break;
+        case 'LayoutElement':
+          if (!le) le = comp;
+          break;
+        case 'ContentSizeFitter':
+          if (!csf) csf = comp;
+          break;
+        case 'AspectRatioFitter':
+          if (!arf) arf = comp;
+          break;
       }
     }
 
@@ -1182,6 +1221,13 @@ export function solveUnityLayoutTree(
       IDENTITY_MATRIX,
       alpha,
       activeInHierarchy
+    );
+
+    const hasActiveCsf = Boolean(
+      csf && (csf.horizontalFit !== 'Unconstrained' || csf.verticalFit !== 'Unconstrained')
+    );
+    const needsLayoutInput = Boolean(
+      hasActiveCsf || hvGroup || (parentHasHvGroup && !le?.ignoreLayout)
     );
 
     working[nodeId] = {
@@ -1208,21 +1254,43 @@ export function solveUnityLayoutTree(
       activeInHierarchy,
       inputH: { min: 0, preferred: 0, flexible: -1 },
       inputV: { min: 0, preferred: 0, flexible: -1 },
+      img,
+      rawImg,
+      txt,
+      hvGroup,
+      grid,
+      le,
+      csf,
+      arf,
+      needsLayoutInput,
+      childrenSyncedW: base.width,
+      childrenSyncedH: base.height,
     };
 
-    for (const cid of node.childrenIds) {
-      initWalk(cid, nodeId, base.width, base.height, alpha, activeInHierarchy);
+    const childParentHasHv = Boolean(hvGroup);
+    for (let i = 0; i < node.childrenIds.length; i++) {
+      initWalk(
+        node.childrenIds[i],
+        nodeId,
+        base.width,
+        base.height,
+        alpha,
+        activeInHierarchy,
+        childParentHasHv
+      );
     }
   }
-  initWalk(rootNodeId, null, canvasSize.x, canvasSize.y, 1, true);
+  initWalk(rootNodeId, null, canvasSize.x, canvasSize.y, 1, true, false);
 
-  // Pass 1: CalculateLayoutInputHorizontal (Bottom-Up — skip inactive subtrees like Unity LayoutRebuilder)
+  // Pass 1: CalculateLayoutInputHorizontal (Bottom-Up — skip inactive subtrees & non-layout leaves)
   function calcHBottomUp(nodeId: string) {
     const node = nodes[nodeId];
     const work = working[nodeId];
     if (!node || !work || !work.activeInHierarchy) return;
-    for (const cid of node.childrenIds) calcHBottomUp(cid);
-    work.inputH = computeNodeAxisInput(node, 0, nodes, working, options);
+    for (let i = 0; i < node.childrenIds.length; i++) calcHBottomUp(node.childrenIds[i]);
+    if (work.needsLayoutInput) {
+      work.inputH = computeNodeAxisInput(node, 0, nodes, working, options);
+    }
   }
   calcHBottomUp(rootNodeId);
 
@@ -1232,45 +1300,26 @@ export function solveUnityLayoutTree(
     const work = working[nodeId];
     if (!node || !work || !work.activeInHierarchy) return;
 
-    const csf = node.components.find(
-      (c): c is ContentSizeFitterComponent =>
-        c.type === 'ContentSizeFitter' && c.enabled
-    );
-    if (csf) applyContentSizeFitter(node, csf, 0, working);
-
-    const arf = node.components.find(
-      (c): c is AspectRatioFitterComponent =>
-        c.type === 'AspectRatioFitter' && c.enabled
-    );
-    if (arf) applyAspectRatioFitter(node, arf, 0, working);
+    if (work.csf) applyContentSizeFitter(node, work.csf, 0, working);
+    if (work.arf) applyAspectRatioFitter(node, work.arf, 0, working);
 
     // Propagate parent width changes to non-driven children before running children
     recomputeDirectChildrenFromRectTransform(node, nodes, working);
 
-    const hv = node.components.find(
-      (c): c is HorizontalLayoutGroupComponent | VerticalLayoutGroupComponent =>
-        (c.type === 'HorizontalLayoutGroup' ||
-          c.type === 'VerticalLayoutGroup') &&
-        c.enabled
-    );
-    if (hv) {
+    if (work.hvGroup) {
       applyHorizontalOrVerticalControl(
         node,
-        hv,
+        work.hvGroup,
         0,
-        hv.type === 'VerticalLayoutGroup',
+        work.hvGroup.type === 'VerticalLayoutGroup',
         nodes,
         working
       );
     }
 
-    const grid = node.components.find(
-      (c): c is GridLayoutGroupComponent =>
-        c.type === 'GridLayoutGroup' && c.enabled
-    );
-    if (grid) applyGridControl(node, grid, 0, nodes, working);
+    if (work.grid) applyGridControl(node, work.grid, 0, nodes, working);
 
-    for (const cid of node.childrenIds) setHTopDown(cid);
+    for (let i = 0; i < node.childrenIds.length; i++) setHTopDown(node.childrenIds[i]);
   }
   setHTopDown(rootNodeId);
 
@@ -1279,8 +1328,10 @@ export function solveUnityLayoutTree(
     const node = nodes[nodeId];
     const work = working[nodeId];
     if (!node || !work || !work.activeInHierarchy) return;
-    for (const cid of node.childrenIds) calcVBottomUp(cid);
-    work.inputV = computeNodeAxisInput(node, 1, nodes, working, options);
+    for (let i = 0; i < node.childrenIds.length; i++) calcVBottomUp(node.childrenIds[i]);
+    if (work.needsLayoutInput) {
+      work.inputV = computeNodeAxisInput(node, 1, nodes, working, options);
+    }
   }
   calcVBottomUp(rootNodeId);
 
@@ -1290,44 +1341,25 @@ export function solveUnityLayoutTree(
     const work = working[nodeId];
     if (!node || !work || !work.activeInHierarchy) return;
 
-    const csf = node.components.find(
-      (c): c is ContentSizeFitterComponent =>
-        c.type === 'ContentSizeFitter' && c.enabled
-    );
-    if (csf) applyContentSizeFitter(node, csf, 1, working);
-
-    const arf = node.components.find(
-      (c): c is AspectRatioFitterComponent =>
-        c.type === 'AspectRatioFitter' && c.enabled
-    );
-    if (arf) applyAspectRatioFitter(node, arf, 1, working);
+    if (work.csf) applyContentSizeFitter(node, work.csf, 1, working);
+    if (work.arf) applyAspectRatioFitter(node, work.arf, 1, working);
 
     recomputeDirectChildrenFromRectTransform(node, nodes, working);
 
-    const hv = node.components.find(
-      (c): c is HorizontalLayoutGroupComponent | VerticalLayoutGroupComponent =>
-        (c.type === 'HorizontalLayoutGroup' ||
-          c.type === 'VerticalLayoutGroup') &&
-        c.enabled
-    );
-    if (hv) {
+    if (work.hvGroup) {
       applyHorizontalOrVerticalControl(
         node,
-        hv,
+        work.hvGroup,
         1,
-        hv.type === 'VerticalLayoutGroup',
+        work.hvGroup.type === 'VerticalLayoutGroup',
         nodes,
         working
       );
     }
 
-    const grid = node.components.find(
-      (c): c is GridLayoutGroupComponent =>
-        c.type === 'GridLayoutGroup' && c.enabled
-    );
-    if (grid) applyGridControl(node, grid, 1, nodes, working);
+    if (work.grid) applyGridControl(node, work.grid, 1, nodes, working);
 
-    for (const cid of node.childrenIds) setVTopDown(cid);
+    for (let i = 0; i < node.childrenIds.length; i++) setVTopDown(node.childrenIds[i]);
   }
   setVTopDown(rootNodeId);
 

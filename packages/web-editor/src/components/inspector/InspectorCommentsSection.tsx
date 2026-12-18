@@ -34,7 +34,7 @@ interface InspectorCommentsSectionProps {
 
 export const InspectorCommentsSection: React.FC<
   InspectorCommentsSectionProps
-> = ({
+> = React.memo(({
   screen,
   alternativeId,
   selectedNodeId,
@@ -66,7 +66,9 @@ export const InspectorCommentsSection: React.FC<
       );
     }
     return viewComments.filter((c) => c.nodeId === selectedNodeId);
-  }, [screen, alternativeId, isRootNode, selectedNodeId]);
+    // Only re-filter when screen.comments reference or selection changes (not on node drags!)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen.comments, alternativeId, isRootNode, selectedNodeId]);
 
   const openCount = matchingComments.filter((c) => !c.resolved).length;
 
@@ -300,4 +302,4 @@ export const InspectorCommentsSection: React.FC<
       )}
     </div>
   );
-};
+});

@@ -35,6 +35,7 @@ import { detectNodeSpecialFx } from '../../utils/specialFx';
 
 export interface NodeRelationIndex {
   toggleByGraphicId: Map<string, { toggleNodeId: string; comp: ToggleComponent }>;
+  togglesByGroupId: Map<string, string[]>;
   sliderByFillId: Map<string, { sliderNodeId: string; comp: SliderComponent }>;
   sliderByHandleId: Map<string, { sliderNodeId: string; comp: SliderComponent }>;
   scrollByContentId: Map<string, { scrollNodeId: string; comp: ScrollRectComponent }>;
@@ -60,6 +61,7 @@ export function getNodeRelationIndex(
 
   const index: NodeRelationIndex = {
     toggleByGraphicId: new Map(),
+    togglesByGroupId: new Map(),
     sliderByFillId: new Map(),
     sliderByHandleId: new Map(),
     scrollByContentId: new Map(),
@@ -81,6 +83,11 @@ export function getNodeRelationIndex(
               toggleNodeId: node.id,
               comp: c,
             });
+          }
+          if (c.toggleGroupNodeId) {
+            const list = index.togglesByGroupId.get(c.toggleGroupNodeId);
+            if (list) list.push(node.id);
+            else index.togglesByGroupId.set(c.toggleGroupNodeId, [node.id]);
           }
           break;
         case 'Slider':
@@ -161,11 +168,26 @@ export interface PlayInteractionState {
   pointerEvents: 'auto' | 'none';
 }
 
+const raycastDescendantCache = new WeakMap<
+  Record<string, UINode>,
+  Map<string, boolean>
+>();
+
 function hasActiveRaycastableGraphicDescendant(
   node: UINode,
   nodes: Record<string, UINode>,
   parentBlocksRaycasts: boolean
 ): boolean {
+  let cache = raycastDescendantCache.get(nodes);
+  if (!cache) {
+    cache = new Map<string, boolean>();
+    raycastDescendantCache.set(nodes, cache);
+  }
+  const cacheKey = `${node.id}|${parentBlocksRaycasts ? 1 : 0}`;
+  const cached = cache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let found = false;
   for (let i = 0; i < node.childrenIds.length; i++) {
     const child = nodes[node.childrenIds[i]];
     if (!child || !child.active) continue;
@@ -188,12 +210,17 @@ function hasActiveRaycastableGraphicDescendant(
         ? childCanvasGroup.blocksRaycasts
         : parentBlocksRaycasts && childCanvasGroup.blocksRaycasts
       : parentBlocksRaycasts;
-    if (childBlocks && childHasRaycastGraphic) return true;
-    if (hasActiveRaycastableGraphicDescendant(child, nodes, childBlocks)) {
-      return true;
+    if (
+      (childBlocks && childHasRaycastGraphic) ||
+      hasActiveRaycastableGraphicDescendant(child, nodes, childBlocks)
+    ) {
+      found = true;
+      break;
     }
   }
-  return false;
+
+  cache.set(cacheKey, found);
+  return found;
 }
 
 /**
@@ -267,6 +294,13 @@ export function resolvePlayInteractionState(
   return { blocksRaycasts, interactable, pointerEvents: 'none' };
 }
 
+export interface CanvasClipBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
 interface NodeRendererProps {
   nodeId: string;
   nodes: Record<string, UINode>;
@@ -277,6 +311,12 @@ interface NodeRendererProps {
   referencePixelsPerUnit: number;
   interactive?: boolean;
   playState?: PlayRuntimeState;
+  /** Per-node subtree version map from getCachedSubtreeVersions for O(1) React.memo bailout */
+  subtreeVersions?: Record<string, number>;
+  /** When true (Design Mode), pointer/dblclick/contextMenu events are delegated on the canvas frame */
+  delegateEvents?: boolean;
+  /** Optional canvas-space clip rectangle from ancestor RectMask2D/Mask/Viewport for culling */
+  clipBounds?: CanvasClipBounds;
   /** Inherited CanvasGroup.blocksRaycasts state in Play Mode */
   parentBlocksRaycasts?: boolean;
   /** Inherited CanvasGroup.interactable state in Play Mode */
@@ -308,6 +348,9 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   referencePixelsPerUnit,
   interactive = false,
   playState,
+  subtreeVersions,
+  delegateEvents = false,
+  clipBounds,
   parentBlocksRaycasts = true,
   parentInteractable = true,
   editorHiddenNodeIds,
@@ -320,6 +363,40 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   const rect = layout[nodeId];
   if (!node || !rect || !node.active) return null;
   if (editorHiddenNodeIds?.has(nodeId)) return null;
+
+  const rel = getNodeRelationIndex(nodes);
+
+  // Safe clip culling: skip leaf nodes completely outside an ancestor RectMask2D/Mask/Viewport clip.
+  // Never culls containers with children, overflowing/negative-margin TMP_Text, or dynamic Slider Fill/Handle nodes.
+  if (
+    clipBounds &&
+    !interactive &&
+    node.childrenIds.length === 0 &&
+    !rel.sliderByFillId.has(nodeId) &&
+    !rel.sliderByHandleId.has(nodeId) &&
+    (rect.canvasBounds.maxX < clipBounds.minX ||
+      rect.canvasBounds.minX > clipBounds.maxX ||
+      rect.canvasBounds.maxY < clipBounds.minY ||
+      rect.canvasBounds.minY > clipBounds.maxY)
+  ) {
+    let canOverflowBounds = false;
+    for (let i = 0; i < node.components.length; i++) {
+      const c = node.components[i];
+      if (c.type === 'TMP_Text' && c.enabled) {
+        const m = c.margin;
+        if (
+          c.overflowMode === 'Overflow' ||
+          (m && (m.left < 0 || m.right < 0 || m.top < 0 || m.bottom < 0))
+        ) {
+          canOverflowBounds = true;
+          break;
+        }
+      }
+    }
+    if (!canOverflowBounds) {
+      return null;
+    }
+  }
 
   const rt = getEffectiveRectTransformForLayout(node);
 
@@ -410,9 +487,6 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
     inputComp && inputComp.interactable && effectiveGroupInteractable
   );
 
-  // O(1) reverse-lookup via WeakMap-cached NodeRelationIndex (eliminates O(N^2) loops!)
-  const rel = getNodeRelationIndex(nodes);
-
   // Check if an ancestor Toggle hides this checkmark graphic
   const toggleRef = rel.toggleByGraphicId.get(nodeId);
   if (toggleRef) {
@@ -475,14 +549,16 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
     }
   }
 
-  // Check if this node is a ScrollRect content node in interactive mode
+  // Check if this node is a ScrollRect content node in interactive mode (GPU translate3d offset)
+  let scrollOffsetX = 0;
+  let scrollOffsetY = 0;
   if (interactive && playState) {
     const scrollRef = rel.scrollByContentId.get(nodeId);
     if (scrollRef) {
       const off = playState.scrollOffsets[scrollRef.scrollNodeId];
       if (off) {
-        dynamicLeft += off.x;
-        dynamicTop += off.y;
+        scrollOffsetX = off.x;
+        scrollOffsetY = off.y;
       }
     }
   }
@@ -564,10 +640,42 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   const pivotCssX = `${rt.pivot.x * 100}%`;
   const pivotCssY = `${(1 - rt.pivot.y) * 100}%`;
 
-  const hasTransform =
+  const hasRotOrScale =
     Math.abs(rt.rotationZ) > 0.001 ||
     Math.abs(rt.scale.x - 1) > 0.001 ||
     Math.abs(rt.scale.y - 1) > 0.001;
+  const hasScrollTranslate =
+    Math.abs(scrollOffsetX) > 0.001 || Math.abs(scrollOffsetY) > 0.001;
+
+  let transformCss: string | undefined;
+  if (hasScrollTranslate && hasRotOrScale) {
+    transformCss = `translate3d(${scrollOffsetX}px, ${scrollOffsetY}px, 0) rotate(${-rt.rotationZ}deg) scale(${rt.scale.x}, ${rt.scale.y})`;
+  } else if (hasScrollTranslate) {
+    transformCss = `translate3d(${scrollOffsetX}px, ${scrollOffsetY}px, 0)`;
+  } else if (hasRotOrScale) {
+    transformCss = `rotate(${-rt.rotationZ}deg) scale(${rt.scale.x}, ${rt.scale.y})`;
+  }
+
+  // Narrow child clip bounds when this node itself clips via RectMask2D / Mask / SoftMask
+  let childClipBounds = clipBounds;
+  if (isClipped && !interactive) {
+    const nb = rect.canvasBounds;
+    if (childClipBounds) {
+      childClipBounds = {
+        minX: Math.max(childClipBounds.minX, nb.minX),
+        minY: Math.max(childClipBounds.minY, nb.minY),
+        maxX: Math.min(childClipBounds.maxX, nb.maxX),
+        maxY: Math.min(childClipBounds.maxY, nb.maxY),
+      };
+    } else {
+      childClipBounds = {
+        minX: nb.minX,
+        minY: nb.minY,
+        maxX: nb.maxX,
+        maxY: nb.maxY,
+      };
+    }
+  }
 
   const style: React.CSSProperties = {
     position: 'absolute',
@@ -575,10 +683,8 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
     top: `${dynamicTop}px`,
     width: `${Math.max(0, dynamicWidth)}px`,
     height: `${Math.max(0, dynamicHeight)}px`,
-    transformOrigin: `${pivotCssX} ${pivotCssY}`,
-    transform: hasTransform
-      ? `rotate(${-rt.rotationZ}deg) scale(${rt.scale.x}, ${rt.scale.y})`
-      : undefined,
+    transformOrigin: hasRotOrScale ? `${pivotCssX} ${pivotCssY}` : undefined,
+    transform: transformCss,
     opacity:
       canvasGroup && canvasGroup.type === 'CanvasGroup'
         ? canvasGroup.alpha
@@ -623,17 +729,18 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
     playState.onSliderChange(nodeId, nextVal);
   };
 
-  const handleWheel = (e: React.WheelEvent) => {
-    if (!interactive || !playState || !scrollComp || scrollComp.type !== 'ScrollRect')
-      return;
-    // Ignore trackpad pinch-to-zoom / modifier zoom gestures over ScrollRect
-    if (e.ctrlKey || e.metaKey) return;
-    e.stopPropagation();
-    const sens = scrollComp.scrollSensitivity || 1;
-    const dx = scrollComp.horizontal ? -e.deltaX * sens : 0;
-    const dy = scrollComp.vertical ? -e.deltaY * sens : 0;
-    playState.onScrollChange(nodeId, dx, dy);
-  };
+  const handleWheel =
+    interactive && playState && scrollComp && scrollComp.type === 'ScrollRect'
+      ? (e: React.WheelEvent) => {
+          // Ignore trackpad pinch-to-zoom / modifier zoom gestures over ScrollRect
+          if (e.ctrlKey || e.metaKey) return;
+          e.stopPropagation();
+          const sens = scrollComp.scrollSensitivity || 1;
+          const dx = scrollComp.horizontal ? -e.deltaX * sens : 0;
+          const dy = scrollComp.vertical ? -e.deltaY * sens : 0;
+          playState.onScrollChange(nodeId, dx, dy);
+        }
+      : undefined;
 
   const spriteObj = effectiveSpriteId ? sprites[effectiveSpriteId] : undefined;
   const rawTextureObj =
@@ -645,74 +752,113 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
       ? fonts[txtComp.fontId]
       : undefined;
 
+  // Avoid allocating 7-8 closures per node:
+  // - In Design Mode with delegateEvents=true: attach ZERO event handlers (canvasFrameRef delegates via closest('[data-node-id]')).
+  // - In Play Mode: attach handlers ONLY when this node actually hosts interactive widgets.
+  const hasPlayPointerDown =
+    interactive && Boolean(playState && (btnInteractable || sliderInteractable));
+  const hasPlayPointerUp =
+    interactive &&
+    Boolean(
+      playState &&
+        (btnInteractable ||
+          (toggleInteractable && toggleComp) ||
+          dropdownInteractable ||
+          playState.pressedNodeId === nodeId)
+    );
+  const hasPlayHover =
+    interactive &&
+    Boolean(
+      playState && (btnInteractable || playState.hoveredNodeId === nodeId)
+    );
+
+  const onPointerDownProp = hasPlayPointerDown
+    ? (e: React.PointerEvent<HTMLDivElement>) => {
+        if (!playState) return;
+        if (btnInteractable) {
+          e.stopPropagation();
+          playState.setPressedNodeId(nodeId);
+        } else if (sliderInteractable) {
+          e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          handleSliderPointer(e);
+        }
+      }
+    : !interactive && !delegateEvents && onNodePointerDown
+      ? (e: React.PointerEvent<HTMLDivElement>) => onNodePointerDown(e, nodeId)
+      : undefined;
+
+  const onPointerMoveProp =
+    interactive && playState && sliderInteractable
+      ? (e: React.PointerEvent<HTMLDivElement>) => {
+          if (e.buttons === 1) handleSliderPointer(e);
+        }
+      : undefined;
+
+  const onPointerUpProp = hasPlayPointerUp
+    ? (e: React.PointerEvent<HTMLDivElement>) => {
+        if (!playState) return;
+        if (playState.pressedNodeId === nodeId) {
+          playState.setPressedNodeId(null);
+        }
+        if (btnInteractable) {
+          e.stopPropagation();
+          playState.onButtonClick(nodeId);
+        } else if (toggleInteractable && toggleComp) {
+          e.stopPropagation();
+          const cur = playState.toggles[nodeId] ?? toggleComp.isOn;
+          playState.onToggleChange(nodeId, !cur);
+        } else if (dropdownInteractable) {
+          e.stopPropagation();
+          playState.onToggleDropdownOpen(
+            playState.openDropdownId === nodeId ? null : nodeId
+          );
+        }
+      }
+    : undefined;
+
+  const onPointerEnterProp =
+    interactive && playState && btnInteractable
+      ? () => playState.setHoveredNodeId(nodeId)
+      : undefined;
+
+  const onPointerLeaveProp = hasPlayHover
+    ? () => {
+        if (playState && playState.hoveredNodeId === nodeId) {
+          playState.setHoveredNodeId(null);
+          playState.setPressedNodeId(null);
+        }
+      }
+    : undefined;
+
+  const onContextMenuProp =
+    !interactive && !delegateEvents && onNodeContextMenu
+      ? (e: React.MouseEvent<HTMLDivElement>) => onNodeContextMenu(e, nodeId)
+      : undefined;
+
+  const onDoubleClickProp =
+    !interactive && !delegateEvents && onNodeDoubleClick
+      ? (e: React.MouseEvent<HTMLDivElement>) => onNodeDoubleClick(e, nodeId)
+      : undefined;
+
+  const txtNeedsRichAssets = Boolean(
+    txtComp &&
+      txtComp.richText !== false &&
+      (overrideText !== undefined ? overrideText : txtComp.text).includes('<')
+  );
+
   return (
     <div
       data-node-id={nodeId}
       style={style}
-      onPointerDown={(e) => {
-        if (interactive && playState) {
-          if (btnInteractable) {
-            e.stopPropagation();
-            playState.setPressedNodeId(nodeId);
-          } else if (sliderInteractable) {
-            e.stopPropagation();
-            e.currentTarget.setPointerCapture(e.pointerId);
-            handleSliderPointer(e);
-          }
-          return;
-        }
-        onNodePointerDown?.(e, nodeId);
-      }}
-      onPointerMove={(e) => {
-        if (
-          interactive &&
-          playState &&
-          sliderInteractable &&
-          e.buttons === 1
-        ) {
-          handleSliderPointer(e);
-        }
-      }}
-      onPointerUp={(e) => {
-        if (interactive && playState) {
-          if (playState.pressedNodeId === nodeId) {
-            playState.setPressedNodeId(null);
-          }
-          if (btnInteractable) {
-            e.stopPropagation();
-            playState.onButtonClick(nodeId);
-          } else if (toggleInteractable && toggleComp) {
-            e.stopPropagation();
-            const cur = playState.toggles[nodeId] ?? toggleComp.isOn;
-            playState.onToggleChange(nodeId, !cur);
-          } else if (dropdownInteractable) {
-            e.stopPropagation();
-            playState.onToggleDropdownOpen(
-              playState.openDropdownId === nodeId ? null : nodeId
-            );
-          }
-        }
-      }}
-      onPointerEnter={() => {
-        if (interactive && playState && btnInteractable) {
-          playState.setHoveredNodeId(nodeId);
-        }
-      }}
-      onPointerLeave={() => {
-        if (interactive && playState && playState.hoveredNodeId === nodeId) {
-          playState.setHoveredNodeId(null);
-          playState.setPressedNodeId(null);
-        }
-      }}
+      onPointerDown={onPointerDownProp}
+      onPointerMove={onPointerMoveProp}
+      onPointerUp={onPointerUpProp}
+      onPointerEnter={onPointerEnterProp}
+      onPointerLeave={onPointerLeaveProp}
       onWheel={handleWheel}
-      onContextMenu={
-        !interactive && onNodeContextMenu
-          ? (e) => onNodeContextMenu(e, nodeId)
-          : undefined
-      }
-      onDoubleClick={(e) => {
-        if (!interactive) onNodeDoubleClick?.(e, nodeId);
-      }}
+      onContextMenu={onContextMenuProp}
+      onDoubleClick={onDoubleClickProp}
     >
       {/* Image Component */}
       {imgComp &&
@@ -746,9 +892,9 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
         <TmpTextRenderer
           component={txtComp}
           font={fontObj}
-          allFonts={fonts}
-          sprites={sprites}
-          tmpStyles={tmpStyles}
+          allFonts={txtNeedsRichAssets ? fonts : undefined}
+          sprites={txtNeedsRichAssets ? sprites : undefined}
+          tmpStyles={txtNeedsRichAssets ? tmpStyles : undefined}
           width={dynamicWidth}
           height={dynamicHeight}
           overrideText={overrideText}
@@ -769,6 +915,9 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
             referencePixelsPerUnit={referencePixelsPerUnit}
             interactive={interactive}
             playState={playState}
+            subtreeVersions={subtreeVersions}
+            delegateEvents={delegateEvents}
+            clipBounds={childClipBounds}
             parentBlocksRaycasts={effectiveBlocksRaycasts}
             parentInteractable={effectiveGroupInteractable}
             editorHiddenNodeIds={editorHiddenNodeIds}
@@ -916,4 +1065,68 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   );
 };
 
-export const NodeRenderer = React.memo(NodeRendererInner);
+function areClipBoundsEqual(
+  a: CanvasClipBounds | undefined,
+  b: CanvasClipBounds | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.minX === b.minX &&
+    a.minY === b.minY &&
+    a.maxX === b.maxX &&
+    a.maxY === b.maxY
+  );
+}
+
+function areNodeRendererPropsEqual(
+  prev: NodeRendererProps,
+  next: NodeRendererProps
+): boolean {
+  if (
+    prev.nodeId !== next.nodeId ||
+    prev.referencePixelsPerUnit !== next.referencePixelsPerUnit ||
+    prev.interactive !== next.interactive ||
+    prev.playState !== next.playState ||
+    prev.delegateEvents !== next.delegateEvents ||
+    prev.parentBlocksRaycasts !== next.parentBlocksRaycasts ||
+    prev.parentInteractable !== next.parentInteractable ||
+    prev.editorHiddenNodeIds !== next.editorHiddenNodeIds ||
+    prev.showSpecialFxPlaceholders !== next.showSpecialFxPlaceholders ||
+    !areClipBoundsEqual(prev.clipBounds, next.clipBounds)
+  ) {
+    return false;
+  }
+
+  // When event delegation is active, ignore callback identity changes (handlers aren't bound per node)
+  if (
+    !next.delegateEvents &&
+    (prev.onNodePointerDown !== next.onNodePointerDown ||
+      prev.onNodeDoubleClick !== next.onNodeDoubleClick ||
+      prev.onNodeContextMenu !== next.onNodeContextMenu)
+  ) {
+    return false;
+  }
+
+  // O(1) subtree version check: skips entire untouched subtrees even when root `nodes`/`layout` refs changed!
+  if (prev.subtreeVersions && next.subtreeVersions) {
+    const pv = prev.subtreeVersions[prev.nodeId];
+    const nv = next.subtreeVersions[next.nodeId];
+    if (pv !== undefined && pv === nv) {
+      return true;
+    }
+  }
+
+  return (
+    prev.nodes === next.nodes &&
+    prev.layout === next.layout &&
+    prev.sprites === next.sprites &&
+    prev.fonts === next.fonts &&
+    prev.tmpStyles === next.tmpStyles
+  );
+}
+
+export const NodeRenderer = React.memo(
+  NodeRendererInner,
+  areNodeRendererPropsEqual
+);

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useSyncExternalStore } from 'react';
 import {
   FontAsset,
   SpriteAsset,
@@ -7,7 +7,10 @@ import {
 } from '@unity-ui-studio/schema';
 import { rgbaToCss } from '../../utils/color';
 import { measureBrowserText } from '../../utils/textMeasure';
-import { useFontLoadVersion } from '../../utils/fontLoader';
+import {
+  getFontLoadVersion,
+  subscribeFontLoadVersion,
+} from '../../utils/fontLoader';
 import {
   parseTmpRichText,
   stripTmpRichText,
@@ -26,20 +29,32 @@ interface TmpTextRendererProps {
   overrideText?: string;
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+const ZERO_SNAPSHOT = () => 0;
+
+const fontLookupCache = new WeakMap<Record<string, FontAsset>, Map<string, string>>();
+const spriteLookupCache = new WeakMap<
+  Record<string, SpriteAsset>,
+  { byName: Map<string, SpriteAsset>; byBase: Map<string, SpriteAsset> }
+>();
+
 function findMatchingFontFamily(
   requestedName: string,
   allFonts?: Record<string, FontAsset>
 ): string {
   if (allFonts) {
-    const needle = requestedName.trim().toLowerCase();
-    for (const f of Object.values(allFonts)) {
-      if (
-        f.name.toLowerCase() === needle ||
-        f.familyName.toLowerCase() === needle
-      ) {
-        return `"${f.familyName}", Inter, sans-serif`;
+    let map = fontLookupCache.get(allFonts);
+    if (!map) {
+      map = new Map<string, string>();
+      for (const f of Object.values(allFonts)) {
+        const familyCss = `"${f.familyName}", Inter, sans-serif`;
+        map.set(f.name.toLowerCase(), familyCss);
+        map.set(f.familyName.toLowerCase(), familyCss);
       }
+      fontLookupCache.set(allFonts, map);
     }
+    const found = map.get(requestedName.trim().toLowerCase());
+    if (found) return found;
   }
   return `"${requestedName}", Inter, sans-serif`;
 }
@@ -49,20 +64,25 @@ function findMatchingSprite(
   sprites?: Record<string, SpriteAsset>
 ): SpriteAsset | undefined {
   if (!name || !sprites) return undefined;
+  let idx = spriteLookupCache.get(sprites);
+  if (!idx) {
+    const byName = new Map<string, SpriteAsset>();
+    const byBase = new Map<string, SpriteAsset>();
+    for (const sp of Object.values(sprites)) {
+      const lowerName = sp.name.toLowerCase();
+      if (!byName.has(lowerName)) byName.set(lowerName, sp);
+      const base = (sp.unityAssetPath ?? sp.name)
+        .split('/')
+        .pop()
+        ?.replace(/\.[^.]+$/, '')
+        .toLowerCase();
+      if (base && !byBase.has(base)) byBase.set(base, sp);
+    }
+    idx = { byName, byBase };
+    spriteLookupCache.set(sprites, idx);
+  }
   const needle = name.trim().toLowerCase();
-  for (const sp of Object.values(sprites)) {
-    if (sp.name.toLowerCase() === needle) return sp;
-  }
-  // Fallback: match asset filename without extension
-  for (const sp of Object.values(sprites)) {
-    const base = (sp.unityAssetPath ?? sp.name)
-      .split('/')
-      .pop()
-      ?.replace(/\.[^.]+$/, '')
-      .toLowerCase();
-    if (base === needle) return sp;
-  }
-  return undefined;
+  return idx.byName.get(needle) ?? idx.byBase.get(needle);
 }
 
 /**
@@ -80,17 +100,23 @@ export const TmpTextRenderer: React.FC<TmpTextRendererProps> = React.memo(
     height,
     overrideText,
   }) => {
-    const fontLoadVersion = useFontLoadVersion();
+    // Only subscribe to fontLoadVersion when autoSize is active (non-autoSize text repaints natively on FontFace load)
+    const fontLoadVersion = useSyncExternalStore(
+      component.autoSize ? subscribeFontLoadVersion : NOOP_SUBSCRIBE,
+      component.autoSize ? getFontLoadVersion : ZERO_SNAPSHOT,
+      ZERO_SNAPSHOT
+    );
     const rawText = overrideText !== undefined ? overrideText : component.text;
     const richTextEnabled = component.richText !== false;
     const hasMarkup = richTextEnabled && rawText.includes('<');
 
     const effectiveStyles = useMemo(() => {
+      if (!hasMarkup) return undefined;
       if (component.styleSheetStyles && tmpStyles) {
         return { ...tmpStyles, ...component.styleSheetStyles };
       }
       return component.styleSheetStyles ?? tmpStyles;
-    }, [tmpStyles, component.styleSheetStyles]);
+    }, [hasMarkup, tmpStyles, component.styleSheetStyles]);
 
     const marginLeft = component.margin?.left ?? 0;
     const marginTop = component.margin?.top ?? 0;
@@ -99,8 +125,10 @@ export const TmpTextRenderer: React.FC<TmpTextRendererProps> = React.memo(
     const availW = Math.max(1, width - marginLeft - marginRight);
     const availH = Math.max(1, height - marginTop - marginBottom);
 
-    // Measure plain text (tags & styles expanded/stripped) when estimating TMP AutoSize
+    // Skip stripping rich text ONLY when rich markup is present AND autoSize is disabled
+    // (plain text without markup still needs plainForSizing to render!).
     const plainForSizing = useMemo(() => {
+      if (!component.autoSize && hasMarkup) return '';
       const base = hasMarkup
         ? stripTmpRichText(rawText, effectiveStyles)
         : rawText;
@@ -108,6 +136,7 @@ export const TmpTextRenderer: React.FC<TmpTextRendererProps> = React.memo(
       if (component.fontStyle.lowerCase) return base.toLowerCase();
       return base;
     }, [
+      component.autoSize,
       rawText,
       hasMarkup,
       effectiveStyles,
@@ -115,15 +144,15 @@ export const TmpTextRenderer: React.FC<TmpTextRendererProps> = React.memo(
       component.fontStyle.lowerCase,
     ]);
 
-    // Fit TMP AutoSize using browser font metrics + binary search (respecting wordWrapping & margins)
+    // Fit TMP AutoSize using browser font metrics + initial proportional estimate + quantized binary search
     const effectiveSize = useMemo(() => {
       if (!component.autoSize || plainForSizing.length === 0) {
         return component.fontSize;
       }
       const minSz = Math.max(1, component.fontSizeMin || 1);
       const maxSz = Math.max(minSz, component.fontSizeMax || component.fontSize);
-      const fits = (sz: number): boolean => {
-        const m = measureBrowserText({
+      const measureAt = (sz: number) =>
+        measureBrowserText({
           text: plainForSizing,
           fontSize: sz,
           fontFamily: font?.familyName,
@@ -135,15 +164,29 @@ export const TmpTextRenderer: React.FC<TmpTextRendererProps> = React.memo(
           lineSpacing: component.lineSpacing,
           richText: false,
         });
-        return m.x <= availW + 1 && m.y <= availH + 1;
-      };
-      if (fits(maxSz)) return maxSz;
-      if (!fits(minSz)) return minSz;
+      const mMax = measureAt(maxSz);
+      if (mMax.x <= availW + 1 && mMax.y <= availH + 1) return maxSz;
+      const mMin = measureAt(minSz);
+      if (!(mMin.x <= availW + 1 && mMin.y <= availH + 1)) return minSz;
+
       let lo = minSz;
       let hi = maxSz;
-      for (let iter = 0; iter < 8; iter++) {
-        const mid = (lo + hi) * 0.5;
-        if (fits(mid)) lo = mid;
+      // Fast proportional initial probe narrows [lo, hi] immediately before binary search
+      if (!component.wordWrapping && mMax.x > 0 && mMax.y > 0) {
+        const estRatio = Math.min(availW / mMax.x, availH / mMax.y);
+        const est = Math.max(minSz, Math.min(maxSz, Math.round(maxSz * estRatio * 2) / 2));
+        if (est > lo && est < hi) {
+          const mEst = measureAt(est);
+          if (mEst.x <= availW + 1 && mEst.y <= availH + 1) lo = est;
+          else hi = est;
+        }
+      }
+      const maxIter = component.wordWrapping ? 8 : 6;
+      for (let iter = 0; iter < maxIter && hi - lo > 0.5; iter++) {
+        const mid = Math.round(((lo + hi) * 0.5) * 2) / 2;
+        if (mid <= lo || mid >= hi) break;
+        const m = measureAt(mid);
+        if (m.x <= availW + 1 && m.y <= availH + 1) lo = mid;
         else hi = mid;
       }
       return Math.round(lo * 10) / 10;

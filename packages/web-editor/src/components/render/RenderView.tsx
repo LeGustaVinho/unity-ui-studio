@@ -19,6 +19,10 @@ import { rgbaToCss } from '../../utils/color';
 import { NodeRenderer } from '../canvas/NodeRenderer';
 import { CommentCanvasOverlay } from '../canvas/CommentCanvasOverlay';
 import { getCommentsForScreenView } from '../../utils/comments';
+import {
+  hasPendingVisualAssetTasks,
+  whenVisualAssetCacheIdle,
+} from '../../utils/visualAssetCache';
 
 export interface RenderNodeLayoutEntry {
   index: number;
@@ -95,6 +99,14 @@ async function waitForAllVisualAssets(rootEl: HTMLElement | null): Promise<void>
     }
   }
 
+  // Wait for Canvas2D tint/crop rasterizations AND flush React commits before querying DOM imgs
+  for (let pass = 0; pass < 3; pass++) {
+    await whenVisualAssetCacheIdle();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (!hasPendingVisualAssetTasks()) break;
+  }
+
   if (!rootEl) return;
 
   const promises: Promise<void>[] = [];
@@ -112,14 +124,12 @@ async function waitForAllVisualAssets(rootEl: HTMLElement | null): Promise<void>
     );
   }
 
-  // Also preload hrefs referenced in SVG <image> elements so raster frames never miss textures
+  // Preload hrefs referenced in SVG <image> elements and CSS border-image/background-image/mask-image URLs
   const svgImages = Array.from(rootEl.querySelectorAll('image'));
+  const cssAssetEls = Array.from(rootEl.querySelectorAll('[data-visual-asset-url]'));
   const seenUrls = new Set<string>();
-  for (const el of svgImages) {
-    const href =
-      el.getAttribute('href') ||
-      el.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
-    if (!href || seenUrls.has(href)) continue;
+  const enqueueUrl = (href: string | null) => {
+    if (!href || seenUrls.has(href)) return;
     seenUrls.add(href);
     promises.push(
       new Promise<void>((resolve) => {
@@ -130,6 +140,15 @@ async function waitForAllVisualAssets(rootEl: HTMLElement | null): Promise<void>
         setTimeout(() => resolve(), 4000);
       })
     );
+  };
+  for (const el of svgImages) {
+    enqueueUrl(
+      el.getAttribute('href') ||
+        el.getAttributeNS('http://www.w3.org/1999/xlink', 'href')
+    );
+  }
+  for (const el of cssAssetEls) {
+    enqueueUrl(el.getAttribute('data-visual-asset-url'));
   }
 
   if (promises.length > 0) {

@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   computeCanvasMetrics,
   ComputedRect,
@@ -19,6 +19,7 @@ import { rgbaToCss } from '../../utils/color';
 import {
   getCachedExpandedTree,
   getCachedResolvedLayout,
+  getCachedSubtreeVersions,
 } from '../../utils/layoutCache';
 import { useFontLoadVersion } from '../../utils/fontLoader';
 import { resolvePointerTargetNodeId } from '../../utils/canvasSelection';
@@ -117,11 +118,34 @@ const RESIZE_HANDLES: {
 
 export const ViewportStage: React.FC = () => {
   const { t } = useI18n();
-  const project = useStudioStore((s) => s.project);
+  // Narrow Zustand selectors (never subscribe to root `s.project` or unrelated screens!)
+  const projectId = useStudioStore((s) => s.project.id);
+  const canvasConfig = useStudioStore((s) => s.project.canvasConfig);
+  const devicePresets = useStudioStore((s) => s.project.devicePresets);
+  const activeDevicePresetId = useStudioStore(
+    (s) => s.project.activeDevicePresetId
+  );
+  const prefabs = useStudioStore((s) => s.project.prefabs);
+  const sprites = useStudioStore((s) => s.project.assets.sprites);
+  const fonts = useStudioStore((s) => s.project.assets.fonts);
+  const tmpStyles = useStudioStore((s) => s.project.assets.tmpStyles);
   const advancedMode = useStudioStore((s) => s.advancedMode);
   const activeScreenId = useStudioStore((s) => s.activeScreenId);
   const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
   const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
+  const activeScreen = useStudioStore((s) =>
+    s.activeScreenId ? s.project.screens[s.activeScreenId] ?? null : null
+  );
+  const activeBackdropScreenId = useStudioStore((s) => {
+    if (s.editingPrefabId || !s.activeScreenId) return null;
+    const sc = s.project.screens[s.activeScreenId];
+    if (!sc || sc.kind !== 'popup') return null;
+    const alt = s.activeAlternativeId ? sc.alternatives?.[s.activeAlternativeId] : null;
+    return (alt?.popupOptions ?? sc.popupOptions)?.previewBackdropScreenId ?? null;
+  });
+  const backdropScreen = useStudioStore((s) =>
+    activeBackdropScreenId ? s.project.screens[activeBackdropScreenId] ?? null : null
+  );
   const selectedNodeIds = useStudioStore((s) => s.selectedNodeIds);
   const activeTool = useStudioStore((s) => s.activeTool);
   const zoom = useStudioStore((s) => s.zoom);
@@ -184,9 +208,27 @@ export const ViewportStage: React.FC = () => {
   const updatePopupOptions = useStudioStore((s) => s.updatePopupOptions);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const stageTransformRef = useRef<HTMLDivElement>(null);
   const canvasFrameRef = useRef<HTMLDivElement>(null);
+  const activeTreeRef = useRef<HTMLDivElement>(null);
+  const selectionBoxRef = useRef<HTMLDivElement>(null);
   const zoomHudRef = useRef<HTMLDivElement>(null);
+  const activeGestureCleanupRef = useRef<(() => void) | null>(null);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const stageRectRef = useRef<{ left: number; top: number; width: number; height: number }>({
+    left: 0,
+    top: 0,
+    width: 1200,
+    height: 800,
+  });
+  const frameLayoutMetaRef = useRef<{
+    wrapperW: number;
+    wrapperH: number;
+    frameOffsetLeft: number;
+    frameOffsetTop: number;
+  }>({ wrapperW: 0, wrapperH: 0, frameOffsetLeft: 0, frameOffsetTop: 0 });
+  const willChangeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const commentHoverRafRef = useRef<number | null>(null);
   const fontLoadVersion = useFontLoadVersion();
   const isMac = useMemo(() => isMacPlatform(), []);
 
@@ -202,12 +244,21 @@ export const ViewportStage: React.FC = () => {
   const [draftPin, setDraftPin] = useState<DraftCommentPin | null>(null);
   const [commentHoverNodeId, setCommentHoverNodeId] = useState<string | null>(null);
   const [stageBoundsTick, setStageBoundsTick] = useState(0);
-  const [popoverAnchorStagePos, setPopoverAnchorStagePos] = useState<{
-    x: number;
-    y: number;
-    stageWidth: number;
-    stageHeight: number;
-  } | null>(null);
+
+  const pulseGestureWillChange = useCallback(() => {
+    const el = stageTransformRef.current;
+    if (!el) return;
+    if (el.style.willChange !== 'transform') {
+      el.style.willChange = 'transform';
+    }
+    if (willChangeTimerRef.current) clearTimeout(willChangeTimerRef.current);
+    willChangeTimerRef.current = setTimeout(() => {
+      if (stageTransformRef.current) {
+        stageTransformRef.current.style.willChange = 'auto';
+      }
+      willChangeTimerRef.current = null;
+    }, 180);
+  }, []);
 
   // Clear draft pin when context changes
   React.useEffect(() => {
@@ -217,6 +268,10 @@ export const ViewportStage: React.FC = () => {
 
   React.useEffect(() => {
     if (activeTool !== 'comment') {
+      if (commentHoverRafRef.current !== null) {
+        cancelAnimationFrame(commentHoverRafRef.current);
+        commentHoverRafRef.current = null;
+      }
       setDraftPin(null);
       setCommentHoverNodeId(null);
     }
@@ -242,14 +297,57 @@ export const ViewportStage: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [draftPin]);
 
-  // Recompute popover clamping when stage resizes
+  const syncStageBounds = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    stageRectRef.current = {
+      left: r.left,
+      top: r.top,
+      width: r.width,
+      height: r.height,
+    };
+    const wrapper = stageTransformRef.current;
+    const frame = canvasFrameRef.current;
+    if (wrapper && frame) {
+      let offLeft = 0;
+      let offTop = 0;
+      let cur: HTMLElement | null = frame;
+      while (cur && cur !== wrapper) {
+        offLeft += cur.offsetLeft;
+        offTop += cur.offsetTop;
+        cur = cur.offsetParent as HTMLElement | null;
+      }
+      frameLayoutMetaRef.current = {
+        wrapperW: wrapper.offsetWidth,
+        wrapperH: wrapper.offsetHeight,
+        frameOffsetLeft: offLeft,
+        frameOffsetTop: offTop,
+      };
+    }
+    setStageBoundsTick((n) => n + 1);
+  }, []);
+
+  // Cache stage bounds & unscaled frame offsets in ResizeObserver (eliminates per-frame getBoundingClientRect reflows!)
   React.useEffect(() => {
     const el = stageRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const obs = new ResizeObserver(() => setStageBoundsTick((n) => n + 1));
+    if (!el) return;
+    syncStageBounds();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(syncStageBounds);
     obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
+    if (stageTransformRef.current) obs.observe(stageTransformRef.current);
+    if (canvasFrameRef.current) obs.observe(canvasFrameRef.current);
+    window.addEventListener('resize', syncStageBounds);
+    return () => {
+      obs.disconnect();
+      window.removeEventListener('resize', syncStageBounds);
+      activeGestureCleanupRef.current?.();
+      activeGestureCleanupRef.current = null;
+      if (willChangeTimerRef.current) clearTimeout(willChangeTimerRef.current);
+      if (commentHoverRafRef.current !== null) cancelAnimationFrame(commentHoverRafRef.current);
+    };
+  }, [syncStageBounds]);
 
   // Close zoom popover when clicking outside or pressing Escape (before App.tsx exits active tool)
   React.useEffect(() => {
@@ -346,8 +444,12 @@ export const ViewportStage: React.FC = () => {
         y: store.pan.y - dy,
       };
 
+      pulseGestureWillChange();
       if (zFactor !== 1) {
-        const rect = el.getBoundingClientRect();
+        const rect =
+          stageRectRef.current.width > 0
+            ? stageRectRef.current
+            : el.getBoundingClientRect();
         const anchorX = anchor?.x ?? rect.left + rect.width / 2;
         const anchorY = anchor?.y ?? rect.top + rect.height / 2;
         const next = computeAnchoredZoom({
@@ -411,9 +513,13 @@ export const ViewportStage: React.FC = () => {
       scheduleFlush();
     };
 
-    // Safari / WebKit trackpad pinch-to-zoom support
+    // Safari / WebKit trackpad pinch-to-zoom support (rAF-coalesced + cached stageRect)
     let safariGestureBaseZoom: number | null = null;
     let safariGestureBasePan: { x: number; y: number } | null = null;
+    let safariGestureRafId: number | null = null;
+    let safariPendingScale = 1;
+    let safariPendingClientX = 0;
+    let safariPendingClientY = 0;
 
     const onGestureStart = (rawEvent: Event) => {
       const e = rawEvent as SafariGestureEvent;
@@ -428,26 +534,27 @@ export const ViewportStage: React.FC = () => {
       safariGestureBasePan = { ...store.pan };
     };
 
-    const onGestureChange = (rawEvent: Event) => {
-      const e = rawEvent as SafariGestureEvent;
-      e.preventDefault();
+    const flushSafariGesture = () => {
+      safariGestureRafId = null;
       if (safariGestureBaseZoom === null || safariGestureBasePan === null) return;
-      if (!Number.isFinite(e.scale) || e.scale <= 0) return;
-
-      const rect = el.getBoundingClientRect();
+      pulseGestureWillChange();
+      const rect =
+        stageRectRef.current.width > 0
+          ? stageRectRef.current
+          : el.getBoundingClientRect();
       const anchorX =
-        typeof e.clientX === 'number' && e.clientX !== 0
-          ? e.clientX
+        safariPendingClientX !== 0
+          ? safariPendingClientX
           : lastPointerRef.current?.x ?? rect.left + rect.width / 2;
       const anchorY =
-        typeof e.clientY === 'number' && e.clientY !== 0
-          ? e.clientY
+        safariPendingClientY !== 0
+          ? safariPendingClientY
           : lastPointerRef.current?.y ?? rect.top + rect.height / 2;
 
       const next = computeAnchoredZoom({
         currentZoom: safariGestureBaseZoom,
         currentPan: safariGestureBasePan,
-        nextZoom: safariGestureBaseZoom * e.scale,
+        nextZoom: safariGestureBaseZoom * safariPendingScale,
         anchorClientX: anchorX,
         anchorClientY: anchorY,
         stageRect: rect,
@@ -455,8 +562,26 @@ export const ViewportStage: React.FC = () => {
       useStudioStore.getState().setViewport(next.zoom, next.pan);
     };
 
+    const onGestureChange = (rawEvent: Event) => {
+      const e = rawEvent as SafariGestureEvent;
+      e.preventDefault();
+      if (safariGestureBaseZoom === null || safariGestureBasePan === null) return;
+      if (!Number.isFinite(e.scale) || e.scale <= 0) return;
+      safariPendingScale = e.scale;
+      safariPendingClientX = typeof e.clientX === 'number' ? e.clientX : 0;
+      safariPendingClientY = typeof e.clientY === 'number' ? e.clientY : 0;
+      if (safariGestureRafId === null) {
+        safariGestureRafId = window.requestAnimationFrame(flushSafariGesture);
+      }
+    };
+
     const onGestureEnd = (rawEvent: Event) => {
       rawEvent.preventDefault();
+      if (safariGestureRafId !== null) {
+        window.cancelAnimationFrame(safariGestureRafId);
+        safariGestureRafId = null;
+        flushSafariGesture();
+      }
       safariGestureBaseZoom = null;
       safariGestureBasePan = null;
     };
@@ -470,34 +595,36 @@ export const ViewportStage: React.FC = () => {
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
       }
+      if (safariGestureRafId !== null) {
+        window.cancelAnimationFrame(safariGestureRafId);
+      }
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('gesturestart', onGestureStart);
       el.removeEventListener('gesturechange', onGestureChange);
       el.removeEventListener('gestureend', onGestureEnd);
     };
-  }, [isMac]);
+  }, [isMac, pulseGestureWillChange]);
 
   const activePreset =
-    project.devicePresets.find((p) => p.id === project.activeDevicePresetId) ??
-    project.devicePresets[0];
+    devicePresets.find((p) => p.id === activeDevicePresetId) ??
+    devicePresets[0];
 
   const metrics = useMemo(
     () =>
       computeCanvasMetrics(
-        project.canvasConfig,
+        canvasConfig,
         { x: activePreset.width, y: activePreset.height },
         activePreset.dpi
       ),
-    [project.canvasConfig, activePreset]
+    [canvasConfig, activePreset]
   );
 
-  const activeScreen = activeScreenId ? project.screens[activeScreenId] : null;
   const activeScreenView = getScreenVariantView(
     activeScreen,
     activeAlternativeId
   );
   const editingPrefab = editingPrefabId
-    ? project.prefabs[editingPrefabId]
+    ? prefabs[editingPrefabId]
     : null;
 
   const editableRootId = editingPrefab
@@ -513,13 +640,13 @@ export const ViewportStage: React.FC = () => {
     return getCachedExpandedTree(
       editableRootId,
       editableSourceNodes,
-      project.prefabs
+      prefabs
     );
-  }, [editableRootId, editableSourceNodes, project.prefabs]);
+  }, [editableRootId, editableSourceNodes, prefabs]);
 
   const editorHiddenNodeIds = useMemo(() => {
     const key = getEditorVisibilityViewKey({
-      project,
+      project: { id: projectId },
       editingPrefabId,
       activeScreenId,
       activeAlternativeId,
@@ -527,7 +654,7 @@ export const ViewportStage: React.FC = () => {
     const map = editorHiddenNodesByView[key];
     return map ? new Set(Object.keys(map)) : undefined;
   }, [
-    project,
+    projectId,
     editingPrefabId,
     activeScreenId,
     activeAlternativeId,
@@ -542,9 +669,9 @@ export const ViewportStage: React.FC = () => {
       metrics.canvasWidth,
       metrics.canvasHeight,
       metrics.referencePixelsPerUnit,
-      project.assets.sprites,
-      project.assets.fonts,
-      project.assets.tmpStyles
+      sprites,
+      fonts,
+      tmpStyles
     );
   }, [
     editableRootId,
@@ -552,45 +679,65 @@ export const ViewportStage: React.FC = () => {
     metrics.canvasWidth,
     metrics.canvasHeight,
     metrics.referencePixelsPerUnit,
-    project.assets.sprites,
-    project.assets.fonts,
-    project.assets.tmpStyles,
+    sprites,
+    fonts,
+    tmpStyles,
     fontLoadVersion,
   ]);
 
-  // Optional backdrop screen behind a Popup when editing Popups
+  const subtreeVersions = useMemo(() => {
+    if (!editableRootId || !expanded) return undefined;
+    return getCachedSubtreeVersions(
+      editableRootId,
+      expanded.nodes,
+      layout,
+      sprites,
+      fonts,
+      tmpStyles
+    );
+  }, [editableRootId, expanded, layout, sprites, fonts, tmpStyles]);
+
+  // Optional backdrop screen behind a Popup when editing Popups (decoupled from activeScreen/project.screens edits!)
   const popupBackdrop = useMemo(() => {
-    if (editingPrefab || !activeScreen || activeScreen.kind !== 'popup') {
-      return null;
-    }
-    const bgScreenId = activePopupOptions?.previewBackdropScreenId;
-    if (!bgScreenId) return null;
-    const bgScreen = project.screens[bgScreenId];
-    if (!bgScreen) return null;
+    if (!backdropScreen) return null;
     const bgExpanded = getCachedExpandedTree(
-      bgScreen.rootNodeId,
-      bgScreen.nodes,
-      project.prefabs
+      backdropScreen.rootNodeId,
+      backdropScreen.nodes,
+      prefabs
     );
     const bgLayout = getCachedResolvedLayout(
-      bgScreen.rootNodeId,
+      backdropScreen.rootNodeId,
       bgExpanded.nodes,
       metrics.canvasWidth,
       metrics.canvasHeight,
       metrics.referencePixelsPerUnit,
-      project.assets.sprites,
-      project.assets.fonts,
-      project.assets.tmpStyles
+      sprites,
+      fonts,
+      tmpStyles
     );
-    return { screen: bgScreen, expanded: bgExpanded, layout: bgLayout };
+    const bgSubtreeVersions = getCachedSubtreeVersions(
+      backdropScreen.rootNodeId,
+      bgExpanded.nodes,
+      bgLayout,
+      sprites,
+      fonts,
+      tmpStyles
+    );
+    return {
+      screen: backdropScreen,
+      expanded: bgExpanded,
+      layout: bgLayout,
+      subtreeVersions: bgSubtreeVersions,
+    };
   }, [
-    editingPrefab,
-    activeScreen,
-    activePopupOptions?.previewBackdropScreenId,
-    project.screens,
-    project.prefabs,
+    backdropScreen,
+    prefabs,
     metrics.canvasWidth,
     metrics.canvasHeight,
+    metrics.referencePixelsPerUnit,
+    sprites,
+    fonts,
+    tmpStyles,
     fontLoadVersion,
   ]);
 
@@ -651,22 +798,45 @@ export const ViewportStage: React.FC = () => {
 
   const startPan = (e: React.PointerEvent) => {
     e.preventDefault();
+    activeGestureCleanupRef.current?.();
     setIsPanning(true);
+    pulseGestureWillChange();
     const startX = e.clientX;
     const startY = e.clientY;
     const initPan = { ...useStudioStore.getState().pan };
-    const onMove = (ev: PointerEvent) => {
-      setPan({
-        x: initPan.x + (ev.clientX - startX),
-        y: initPan.y + (ev.clientY - startY),
-      });
+    let pendingX = initPan.x;
+    let pendingY = initPan.y;
+    let rafId: number | null = null;
+
+    const flush = () => {
+      rafId = null;
+      pulseGestureWillChange();
+      setPan({ x: pendingX, y: pendingY });
     };
-    const onUp = () => {
+    const onMove = (ev: PointerEvent) => {
+      pendingX = initPan.x + (ev.clientX - startX);
+      pendingY = initPan.y + (ev.clientY - startY);
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flush);
+      }
+    };
+    const cleanup = (shouldFlush: boolean) => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+        if (shouldFlush) flush();
+      }
       setIsPanning(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (activeGestureCleanupRef.current === abortCleanup) {
+        activeGestureCleanupRef.current = null;
+      }
     };
+    const onUp = () => cleanup(true);
+    const abortCleanup = () => cleanup(false);
+    activeGestureCleanupRef.current = abortCleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -717,28 +887,32 @@ export const ViewportStage: React.FC = () => {
       if (commentHoverNodeId !== null) setCommentHoverNodeId(null);
       return;
     }
-    const cssPt = clientToCanvasCss(e.clientX, e.clientY);
-    if (
-      cssPt.x < 0 ||
-      cssPt.y < 0 ||
-      cssPt.x > metrics.canvasWidth ||
-      cssPt.y > metrics.canvasHeight
-    ) {
-      if (commentHoverNodeId !== null) setCommentHoverNodeId(null);
-      return;
-    }
-    const hitId = hitTestNodeForComment({
-      canvasCssX: cssPt.x,
-      canvasCssY: cssPt.y,
-      rootNodeId: editableRootId,
-      nodes: expanded.nodes,
-      layout,
-      canvasHeight: metrics.canvasHeight,
-      skipRoot: true,
+    if (commentHoverRafRef.current !== null) return;
+    commentHoverRafRef.current = window.requestAnimationFrame(() => {
+      commentHoverRafRef.current = null;
+      const latest = lastPointerRef.current;
+      if (!latest) return;
+      const cssPt = clientToCanvasCss(latest.x, latest.y);
+      if (
+        cssPt.x < 0 ||
+        cssPt.y < 0 ||
+        cssPt.x > metrics.canvasWidth ||
+        cssPt.y > metrics.canvasHeight
+      ) {
+        setCommentHoverNodeId((prev) => (prev === null ? prev : null));
+        return;
+      }
+      const hitId = hitTestNodeForComment({
+        canvasCssX: cssPt.x,
+        canvasCssY: cssPt.y,
+        rootNodeId: editableRootId,
+        nodes: expanded.nodes,
+        layout,
+        canvasHeight: metrics.canvasHeight,
+        skipRoot: true,
+      });
+      setCommentHoverNodeId((prev) => (prev === hitId ? prev : hitId));
     });
-    if (hitId !== commentHoverNodeId) {
-      setCommentHoverNodeId(hitId);
-    }
   };
 
   const handleNodePointerDown = (e: React.PointerEvent, clickedId: string) => {
@@ -827,21 +1001,58 @@ export const ViewportStage: React.FC = () => {
     let moved = false;
     const beforeDragProject = useStudioStore.getState().project;
     const SNAP_THRESHOLD = 8 / zoom;
+    const parentMat = node.parentId ? layout[node.parentId]?.localToCanvas : null;
+    const hasNonIdentityParent =
+      Boolean(parentMat) &&
+      (Math.abs(parentMat!.a - 1) > 1e-3 ||
+        Math.abs(parentMat!.b) > 1e-3 ||
+        Math.abs(parentMat!.c) > 1e-3 ||
+        Math.abs(parentMat!.d - 1) > 1e-3);
+    const hasMaskingShape = Boolean(
+      node.unityPreservedData?.customComponents?.some((cc) =>
+        /maskingshape/i.test(cc.shortName || cc.typeName)
+      )
+    );
+    const useTransientDomPreview =
+      !startRect.drivenBy && !hasNonIdentityParent && !hasMaskingShape;
+    const draggedEl = useTransientDomPreview
+      ? ((activeTreeRef.current ?? canvasFrameRef.current)?.querySelector(
+          `[data-node-id="${CSS.escape(targetId)}"]`
+        ) as HTMLElement | null)
+      : null;
+    const origNodeTransform = draggedEl ? draggedEl.style.transform : '';
+    const origSelBoxTransform = selectionBoxRef.current
+      ? selectionBoxRef.current.style.transform
+      : '';
 
-    const onMove = (ev: PointerEvent) => {
-      const dxCanvas = (ev.clientX - startClientX) / zoom;
-      const dyCanvasYDown = (ev.clientY - startClientY) / zoom;
+    let latestClientX = startClientX;
+    let latestClientY = startClientY;
+    let latestAltKey = e.altKey;
+    let lastCommittedX = initAnchoredPos.x;
+    let lastCommittedY = initAnchoredPos.y;
+    let finalDx = 0;
+    let finalDyDown = 0;
+    let lastGuideSig = '';
+    let dragRafId: number | null = null;
+
+    const flushDrag = () => {
+      dragRafId = null;
+      const dxCanvas = (latestClientX - startClientX) / zoom;
+      const dyCanvasYDown = (latestClientY - startClientY) / zoom;
       if (!moved && Math.hypot(dxCanvas, dyCanvasYDown) < 2) return;
       if (!moved) {
         moved = true;
-        useStudioStore.getState().pushHistorySnapshot(beforeDragProject);
+        if (draggedEl) draggedEl.style.willChange = 'transform';
+        if (!useTransientDomPreview) {
+          useStudioStore.getState().pushHistorySnapshot(beforeDragProject);
+        }
       }
 
       let adjX = dxCanvas;
       let adjYDown = dyCanvasYDown;
       const guides: SnapGuide[] = [];
 
-      if (!ev.altKey) {
+      if (!latestAltKey) {
         const curLeft = startRect.canvasBounds.minX + dxCanvas;
         const curW = startRect.canvasBounds.width;
         const curMidX = curLeft + curW / 2;
@@ -849,16 +1060,19 @@ export const ViewportStage: React.FC = () => {
 
         let bestDx: number | null = null;
         let bestGuideX: number | null = null;
-        for (const sx of snapXs) {
-          for (const edge of [curLeft, curMidX, curRight]) {
-            const diff = sx - edge;
-            if (
-              Math.abs(diff) <= SNAP_THRESHOLD &&
-              (bestDx === null || Math.abs(diff) < Math.abs(bestDx))
-            ) {
-              bestDx = diff;
-              bestGuideX = sx;
-            }
+        for (let i = 0; i < snapXs.length; i++) {
+          const sx = snapXs[i];
+          const d0 = sx - curLeft;
+          if (Math.abs(d0) <= SNAP_THRESHOLD && (bestDx === null || Math.abs(d0) < Math.abs(bestDx))) {
+            bestDx = d0; bestGuideX = sx;
+          }
+          const d1 = sx - curMidX;
+          if (Math.abs(d1) <= SNAP_THRESHOLD && (bestDx === null || Math.abs(d1) < Math.abs(bestDx))) {
+            bestDx = d1; bestGuideX = sx;
+          }
+          const d2 = sx - curRight;
+          if (Math.abs(d2) <= SNAP_THRESHOLD && (bestDx === null || Math.abs(d2) < Math.abs(bestDx))) {
+            bestDx = d2; bestGuideX = sx;
           }
         }
         if (bestDx !== null && bestGuideX !== null) {
@@ -874,16 +1088,19 @@ export const ViewportStage: React.FC = () => {
 
         let bestDy: number | null = null;
         let bestGuideY: number | null = null;
-        for (const sy of snapYs) {
-          for (const edge of [curTop, curMidY, curBot]) {
-            const diff = sy - edge;
-            if (
-              Math.abs(diff) <= SNAP_THRESHOLD &&
-              (bestDy === null || Math.abs(diff) < Math.abs(bestDy))
-            ) {
-              bestDy = diff;
-              bestGuideY = sy;
-            }
+        for (let i = 0; i < snapYs.length; i++) {
+          const sy = snapYs[i];
+          const d0 = sy - curTop;
+          if (Math.abs(d0) <= SNAP_THRESHOLD && (bestDy === null || Math.abs(d0) < Math.abs(bestDy))) {
+            bestDy = d0; bestGuideY = sy;
+          }
+          const d1 = sy - curMidY;
+          if (Math.abs(d1) <= SNAP_THRESHOLD && (bestDy === null || Math.abs(d1) < Math.abs(bestDy))) {
+            bestDy = d1; bestGuideY = sy;
+          }
+          const d2 = sy - curBot;
+          if (Math.abs(d2) <= SNAP_THRESHOLD && (bestDy === null || Math.abs(d2) < Math.abs(bestDy))) {
+            bestDy = d2; bestGuideY = sy;
           }
         }
         if (bestDy !== null && bestGuideY !== null) {
@@ -892,26 +1109,94 @@ export const ViewportStage: React.FC = () => {
         }
       }
 
-      setSnapGuides(guides);
+      const guideSig =
+        guides.length === 0
+          ? ''
+          : guides.map((g) => `${g.orientation}:${Math.round(g.pos)}`).join('|');
+      if (guideSig !== lastGuideSig) {
+        lastGuideSig = guideSig;
+        setSnapGuides(guides);
+      }
+
+      const nextX = Math.round(initAnchoredPos.x + adjX);
+      const nextY = Math.round(initAnchoredPos.y - adjYDown);
+      finalDx = nextX - initAnchoredPos.x;
+      finalDyDown = -(nextY - initAnchoredPos.y);
+
+      if (useTransientDomPreview && draggedEl) {
+        const translate = `translate3d(${finalDx}px, ${finalDyDown}px, 0)`;
+        draggedEl.style.transform = origNodeTransform
+          ? `${translate} ${origNodeTransform}`
+          : translate;
+        if (selectionBoxRef.current) {
+          selectionBoxRef.current.style.transform = origSelBoxTransform
+            ? `${translate} ${origSelBoxTransform}`
+            : translate;
+        }
+        return;
+      }
+
+      if (nextX === lastCommittedX && nextY === lastCommittedY) return;
+      lastCommittedX = nextX;
+      lastCommittedY = nextY;
       updateNodeRectTransform(
         targetId,
         (rt) => ({
           ...rt,
-          anchoredPosition: {
-            x: Math.round(initAnchoredPos.x + adjX),
-            y: Math.round(initAnchoredPos.y - adjYDown), // Y-up!
-          },
+          anchoredPosition: { x: nextX, y: nextY },
         }),
         { skipHistory: true }
       );
     };
 
-    const onUp = () => {
-      setSnapGuides([]);
+    const onMove = (ev: PointerEvent) => {
+      latestClientX = ev.clientX;
+      latestClientY = ev.clientY;
+      latestAltKey = ev.altKey;
+      if (dragRafId === null) {
+        dragRafId = window.requestAnimationFrame(flushDrag);
+      }
+    };
+
+    const cleanupDrag = (commit: boolean) => {
+      if (dragRafId !== null) {
+        window.cancelAnimationFrame(dragRafId);
+        dragRafId = null;
+        if (commit) flushDrag();
+      }
+      if (draggedEl) {
+        draggedEl.style.transform = origNodeTransform;
+        draggedEl.style.willChange = 'auto';
+      }
+      if (selectionBoxRef.current) {
+        selectionBoxRef.current.style.transform = origSelBoxTransform;
+      }
+      if (commit && moved && useTransientDomPreview && (finalDx !== 0 || finalDyDown !== 0)) {
+        const nextX = Math.round(initAnchoredPos.x + finalDx);
+        const nextY = Math.round(initAnchoredPos.y - finalDyDown);
+        useStudioStore.getState().pushHistorySnapshot(beforeDragProject);
+        updateNodeRectTransform(
+          targetId,
+          (rt) => ({
+            ...rt,
+            anchoredPosition: { x: nextX, y: nextY },
+          }),
+          { skipHistory: true }
+        );
+      }
+      if (lastGuideSig !== '') setSnapGuides([]);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (activeGestureCleanupRef.current === abortDrag) {
+        activeGestureCleanupRef.current = null;
+      }
     };
+
+    const onUp = () => cleanupDrag(true);
+    const abortDrag = () => cleanupDrag(false);
+    activeGestureCleanupRef.current?.();
+    activeGestureCleanupRef.current = abortDrag;
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -1198,15 +1483,19 @@ export const ViewportStage: React.FC = () => {
     e.preventDefault();
     let lastX = e.clientX;
     let lastY = e.clientY;
+    let pendingX = e.clientX;
+    let pendingY = e.clientY;
+    let rafId: number | null = null;
     let resized = false;
     const beforeResizeProject = useStudioStore.getState().project;
 
-    const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - lastX) / zoom;
-      const dyYUp = -(ev.clientY - lastY) / zoom;
+    const flush = () => {
+      rafId = null;
+      const dx = (pendingX - lastX) / zoom;
+      const dyYUp = -(pendingY - lastY) / zoom;
       if (Math.abs(dx) < 0.5 && Math.abs(dyYUp) < 0.5) return;
-      lastX = ev.clientX;
-      lastY = ev.clientY;
+      lastX = pendingX;
+      lastY = pendingY;
       if (!resized) {
         resized = true;
         useStudioStore.getState().pushHistorySnapshot(beforeResizeProject);
@@ -1214,11 +1503,31 @@ export const ViewportStage: React.FC = () => {
       resizeNodeFromHandle(nodeId, handle, dx, dyYUp, true);
     };
 
-    const onUp = () => {
+    const onMove = (ev: PointerEvent) => {
+      pendingX = ev.clientX;
+      pendingY = ev.clientY;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flush);
+      }
+    };
+
+    const cleanupResize = (shouldFlush: boolean) => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+        if (shouldFlush) flush();
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (activeGestureCleanupRef.current === abortResize) {
+        activeGestureCleanupRef.current = null;
+      }
     };
+    const onUp = () => cleanupResize(true);
+    const abortResize = () => cleanupResize(false);
+    activeGestureCleanupRef.current?.();
+    activeGestureCleanupRef.current = abortResize;
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -1240,16 +1549,24 @@ export const ViewportStage: React.FC = () => {
     const pivotClientY =
       box.top + (metrics.canvasHeight - rect.canvasPivot.y) * zoom;
     let rotated = false;
+    let lastDeg: number | null = null;
+    let pendingClientX = e.clientX;
+    let pendingClientY = e.clientY;
+    let pendingShift = e.shiftKey;
+    let rafId: number | null = null;
     const beforeRotateProject = useStudioStore.getState().project;
 
-    const onMove = (ev: PointerEvent) => {
+    const flush = () => {
+      rafId = null;
       const angleRad = Math.atan2(
-        pivotClientY - ev.clientY,
-        ev.clientX - pivotClientX
+        pivotClientY - pendingClientY,
+        pendingClientX - pivotClientX
       );
       let deg = Math.round(((angleRad * 180) / Math.PI - 90 + 360) % 360);
       if (deg > 180) deg -= 360;
-      if (ev.shiftKey) deg = Math.round(deg / 15) * 15;
+      if (pendingShift) deg = Math.round(deg / 15) * 15;
+      if (deg === lastDeg) return;
+      lastDeg = deg;
       if (!rotated) {
         rotated = true;
         useStudioStore.getState().pushHistorySnapshot(beforeRotateProject);
@@ -1261,11 +1578,32 @@ export const ViewportStage: React.FC = () => {
       );
     };
 
-    const onUp = () => {
+    const onMove = (ev: PointerEvent) => {
+      pendingClientX = ev.clientX;
+      pendingClientY = ev.clientY;
+      pendingShift = ev.shiftKey;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flush);
+      }
+    };
+
+    const cleanupRotate = (shouldFlush: boolean) => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+        if (shouldFlush) flush();
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (activeGestureCleanupRef.current === abortRotate) {
+        activeGestureCleanupRef.current = null;
+      }
     };
+    const onUp = () => cleanupRotate(true);
+    const abortRotate = () => cleanupRotate(false);
+    activeGestureCleanupRef.current?.();
+    activeGestureCleanupRef.current = abortRotate;
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -1480,53 +1818,83 @@ export const ViewportStage: React.FC = () => {
 
   const defaultOpenCommentsCount = countOpenComments(activeScreen, null);
 
-  const handleMoveCommentPin = (
-    commentId: string,
-    canvasCssX: number,
-    canvasCssY: number,
-    targetNodeId: string | null,
-    targetNodeName?: string
-  ) => {
-    if (!activeScreen) return;
-    const placement = computePinPlacement({
-      canvasCssX,
-      canvasCssY,
-      nodeId: targetNodeId,
-      layout,
-      canvasWidth: metrics.canvasWidth,
-      canvasHeight: metrics.canvasHeight,
-    });
-    updateScreenComment(activeScreen.id, commentId, {
-      nodeId: targetNodeId,
-      nodeNameSnapshot: targetNodeId ? targetNodeName : undefined,
-      position: placement.position,
-      fallbackCanvasPosition: placement.fallbackCanvasPosition,
-    });
-  };
+  // Re-sync frameLayoutMetaRef whenever canvas size, zoom header pill height, or active screen changes
+  React.useLayoutEffect(() => {
+    syncStageBounds();
+  }, [
+    syncStageBounds,
+    metrics.canvasWidth,
+    metrics.canvasHeight,
+    zoom,
+    editingPrefabId,
+    activeScreenId,
+  ]);
 
-  const handleDetachCommentToScreen = (comment: ScreenComment) => {
-    if (!activeScreen) return;
-    const pt = resolveCommentCanvasPoint(
-      comment,
+  const handleMoveCommentPin = useCallback(
+    (
+      commentId: string,
+      canvasCssX: number,
+      canvasCssY: number,
+      targetNodeId: string | null,
+      targetNodeName?: string
+    ) => {
+      if (!activeScreen) return;
+      const placement = computePinPlacement({
+        canvasCssX,
+        canvasCssY,
+        nodeId: targetNodeId,
+        layout,
+        canvasWidth: metrics.canvasWidth,
+        canvasHeight: metrics.canvasHeight,
+      });
+      updateScreenComment(activeScreen.id, commentId, {
+        nodeId: targetNodeId,
+        nodeNameSnapshot: targetNodeId ? targetNodeName : undefined,
+        position: placement.position,
+        fallbackCanvasPosition: placement.fallbackCanvasPosition,
+      });
+    },
+    [
+      activeScreen,
       layout,
       metrics.canvasWidth,
-      metrics.canvasHeight
-    );
-    const placement = computePinPlacement({
-      canvasCssX: pt.x,
-      canvasCssY: pt.y,
-      nodeId: null,
+      metrics.canvasHeight,
+      updateScreenComment,
+    ]
+  );
+
+  const handleDetachCommentToScreen = useCallback(
+    (comment: ScreenComment) => {
+      if (!activeScreen) return;
+      const pt = resolveCommentCanvasPoint(
+        comment,
+        layout,
+        metrics.canvasWidth,
+        metrics.canvasHeight
+      );
+      const placement = computePinPlacement({
+        canvasCssX: pt.x,
+        canvasCssY: pt.y,
+        nodeId: null,
+        layout,
+        canvasWidth: metrics.canvasWidth,
+        canvasHeight: metrics.canvasHeight,
+      });
+      updateScreenComment(activeScreen.id, comment.id, {
+        nodeId: null,
+        nodeNameSnapshot: undefined,
+        position: placement.position,
+        fallbackCanvasPosition: placement.fallbackCanvasPosition,
+      });
+    },
+    [
+      activeScreen,
       layout,
-      canvasWidth: metrics.canvasWidth,
-      canvasHeight: metrics.canvasHeight,
-    });
-    updateScreenComment(activeScreen.id, comment.id, {
-      nodeId: null,
-      nodeNameSnapshot: undefined,
-      position: placement.position,
-      fallbackCanvasPosition: placement.fallbackCanvasPosition,
-    });
-  };
+      metrics.canvasWidth,
+      metrics.canvasHeight,
+      updateScreenComment,
+    ]
+  );
 
   const handleSubmitDraftComment = (params: {
     body: string;
@@ -1556,19 +1924,21 @@ export const ViewportStage: React.FC = () => {
     setDraftPin(null);
   };
 
-  // Measure popover anchor synchronously AFTER DOM transform commit so pan/zoom/banner changes have 0-frame lag
-  useLayoutEffect(() => {
+  // Pure mathematical popover anchor in stage space (zero getBoundingClientRect() reflow & zero double-render!)
+  const popoverAnchorStagePos = useMemo(() => {
     void stageBoundsTick;
     if (editingPrefab || !activeScreen || !showComments || (!draftPin && !activeComment)) {
-      setPopoverAnchorStagePos((prev) => (prev === null ? null : null));
-      return;
+      return null;
     }
-    const stageEl = stageRef.current;
-    const frameEl = canvasFrameRef.current;
-    if (!stageEl || !frameEl) return;
+    const stageRect = stageRectRef.current;
+    const meta = frameLayoutMetaRef.current;
+    const wrapperW = meta.wrapperW > 0 ? meta.wrapperW : metrics.canvasWidth;
+    const wrapperH = meta.wrapperH > 0 ? meta.wrapperH : metrics.canvasHeight + 32;
+    const frameLeftInStage =
+      stageRect.width * 0.5 + pan.x + (meta.frameOffsetLeft - wrapperW * 0.5) * zoom;
+    const frameTopInStage =
+      stageRect.height * 0.5 + pan.y + (meta.frameOffsetTop - wrapperH * 0.5) * zoom;
 
-    const stageBox = stageEl.getBoundingClientRect();
-    const frameBox = frameEl.getBoundingClientRect();
     const cssPt = draftPin
       ? { x: draftPin.canvasCssX, y: draftPin.canvasCssY }
       : resolveCommentCanvasPoint(
@@ -1577,21 +1947,12 @@ export const ViewportStage: React.FC = () => {
           metrics.canvasWidth,
           metrics.canvasHeight
         );
-    const next = {
-      x: Math.round((frameBox.left - stageBox.left + cssPt.x * zoom) * 10) / 10,
-      y: Math.round((frameBox.top - stageBox.top + cssPt.y * zoom) * 10) / 10,
-      stageWidth: Math.round(stageBox.width),
-      stageHeight: Math.round(stageBox.height),
+    return {
+      x: Math.round((frameLeftInStage + cssPt.x * zoom) * 10) / 10,
+      y: Math.round((frameTopInStage + cssPt.y * zoom) * 10) / 10,
+      stageWidth: Math.round(stageRect.width),
+      stageHeight: Math.round(stageRect.height),
     };
-    setPopoverAnchorStagePos((prev) =>
-      prev &&
-      prev.x === next.x &&
-      prev.y === next.y &&
-      prev.stageWidth === next.stageWidth &&
-      prev.stageHeight === next.stageHeight
-        ? prev
-        : next
-    );
   }, [
     stageBoundsTick,
     editingPrefab,
@@ -1606,6 +1967,75 @@ export const ViewportStage: React.FC = () => {
     pan.x,
     pan.y,
   ]);
+
+  const handleSelectCommentPin = useCallback(
+    (cid: string) => {
+      setDraftPin(null);
+      const curActive = useStudioStore.getState().activeCommentId;
+      setActiveCommentId(cid === curActive ? null : cid);
+    },
+    [setActiveCommentId]
+  );
+
+  const handleCommentPinContextMenu = useCallback(
+    (e: React.MouseEvent, comment: (typeof visibleViewComments)[number]) => {
+      if (!activeScreen || !expanded) return;
+      openContextMenuFromEvent(
+        e,
+        buildCommentContextMenuEntries({
+          screenId: activeScreen.id,
+          comment,
+          hasAttachedNodeOnCanvas: Boolean(
+            comment.nodeId && expanded.nodes[comment.nodeId]
+          ),
+          onOpenThread: () => {
+            setDraftPin(null);
+            setActiveCommentId(comment.id);
+          },
+          onSelectAttachedNode: (nid) => selectNodes([nid]),
+          onDetachFromElement: comment.nodeId
+            ? () => handleDetachCommentToScreen(comment)
+            : undefined,
+        }),
+        { testId: `ctx-comment-pin-${comment.id}` }
+      );
+    },
+    [
+      activeScreen,
+      expanded,
+      setActiveCommentId,
+      selectNodes,
+      handleDetachCommentToScreen,
+    ]
+  );
+
+  // Single event delegation on canvasFrameRef (eliminates ~24,000 per-node closures/render!)
+  const handleDelegatedFramePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const targetEl = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-node-id]');
+      const nid = targetEl?.dataset.nodeId;
+      if (nid) stableNodePointerDown(e, nid);
+    },
+    [stableNodePointerDown]
+  );
+
+  const handleDelegatedFrameDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const targetEl = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-node-id]');
+      const nid = targetEl?.dataset.nodeId;
+      if (nid) stableNodeDoubleClick(e, nid);
+    },
+    [stableNodeDoubleClick]
+  );
+
+  const handleDelegatedFrameContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const targetEl = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-node-id]');
+      const nid = targetEl?.dataset.nodeId;
+      if (nid) stableNodeContextMenu(e, nid);
+    },
+    [stableNodeContextMenu]
+  );
 
   return (
     <div className="relative flex-1 min-w-0 flex flex-col overflow-hidden bg-[#121316]">
@@ -2306,9 +2736,10 @@ export const ViewportStage: React.FC = () => {
         }}
       >
         <div
+          ref={stageTransformRef}
           className="absolute left-1/2 top-1/2"
           style={{
-            transform: `translate(-50%, -50%) translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transform: `translate3d(-50%, -50%, 0) translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
             transformOrigin: 'center center',
           }}
         >
@@ -2394,12 +2825,12 @@ export const ViewportStage: React.FC = () => {
                     id: 'artboard-device',
                     label: t('contextMenu.switchDevicePreset'),
                     icon: <Smartphone className="w-3.5 h-3.5" />,
-                    items: project.devicePresets.map((d) => ({
+                    items: devicePresets.map((d) => ({
                       type: 'item',
                       id: `artboard-dev-${d.id}`,
                       label: d.name,
                       badge: `${d.width}×${d.height}`,
-                      checked: d.id === project.activeDevicePresetId,
+                      checked: d.id === activeDevicePresetId,
                       onSelect: () => st.setActiveDevicePreset(d.id),
                     })),
                   },
@@ -2510,7 +2941,10 @@ export const ViewportStage: React.FC = () => {
           >
             <div
               ref={canvasFrameRef}
-              className={`relative checkerboard-bg shadow-[0_24px_80px_rgba(0,0,0,0.65)] ${
+              onPointerDown={handleDelegatedFramePointerDown}
+              onDoubleClick={handleDelegatedFrameDoubleClick}
+              onContextMenu={handleDelegatedFrameContextMenu}
+              className={`relative checkerboard-bg shadow-[0_12px_32px_rgba(0,0,0,0.55)] ${
                 dragOverCanvas
                   ? 'ring-4 ring-blue-500/80'
                   : activeTool === 'comment' && !editingPrefab
@@ -2521,6 +2955,7 @@ export const ViewportStage: React.FC = () => {
                 width: `${metrics.canvasWidth}px`,
                 height: `${metrics.canvasHeight}px`,
                 overflow: 'hidden',
+                contain: 'layout style',
               }}
             >
             {/* 1. Optional Backdrop Screen behind Popup */}
@@ -2530,9 +2965,11 @@ export const ViewportStage: React.FC = () => {
                   nodeId={popupBackdrop.screen.rootNodeId}
                   nodes={popupBackdrop.expanded.nodes}
                   layout={popupBackdrop.layout}
-                  sprites={project.assets.sprites}
-                  fonts={project.assets.fonts}
-                  tmpStyles={project.assets.tmpStyles}
+                  subtreeVersions={popupBackdrop.subtreeVersions}
+                  delegateEvents
+                  sprites={sprites}
+                  fonts={fonts}
+                  tmpStyles={tmpStyles}
                   referencePixelsPerUnit={metrics.referencePixelsPerUnit}
                 />
               </div>
@@ -2554,19 +2991,20 @@ export const ViewportStage: React.FC = () => {
 
             {/* 3. Active Screen / Popup / Prefab Tree */}
             {editableRootId && expanded && (
-              <NodeRenderer
-                nodeId={editableRootId}
-                nodes={expanded.nodes}
-                layout={layout}
-                sprites={project.assets.sprites}
-                fonts={project.assets.fonts}
-                tmpStyles={project.assets.tmpStyles}
-                editorHiddenNodeIds={editorHiddenNodeIds}
-                referencePixelsPerUnit={metrics.referencePixelsPerUnit}
-                onNodePointerDown={stableNodePointerDown}
-                onNodeDoubleClick={stableNodeDoubleClick}
-                onNodeContextMenu={stableNodeContextMenu}
-              />
+              <div ref={activeTreeRef} className="contents">
+                <NodeRenderer
+                  nodeId={editableRootId}
+                  nodes={expanded.nodes}
+                  layout={layout}
+                  subtreeVersions={subtreeVersions}
+                  delegateEvents
+                  sprites={sprites}
+                  fonts={fonts}
+                  tmpStyles={tmpStyles}
+                  editorHiddenNodeIds={editorHiddenNodeIds}
+                  referencePixelsPerUnit={metrics.referencePixelsPerUnit}
+                />
+              </div>
             )}
 
             {/* 4. Smart Alignment Snap Guides */}
@@ -2683,6 +3121,7 @@ export const ViewportStage: React.FC = () => {
 
                     {/* Selection Bounding Box */}
                     <div
+                      ref={selectionBoxRef}
                       className="absolute"
                       style={{
                         left: `${boxLeft}px`,
@@ -2820,32 +3259,9 @@ export const ViewportStage: React.FC = () => {
                 hoverTargetNodeId={commentHoverNodeId}
                 draftPin={draftPin}
                 canvasFrameRef={canvasFrameRef}
-                onSelectComment={(cid) => {
-                  setDraftPin(null);
-                  setActiveCommentId(cid === activeCommentId ? null : cid);
-                }}
+                onSelectComment={handleSelectCommentPin}
                 onHoverComment={setHoveredCommentId}
-                onCommentContextMenu={(e, comment) => {
-                  openContextMenuFromEvent(
-                    e,
-                    buildCommentContextMenuEntries({
-                      screenId: activeScreen.id,
-                      comment,
-                      hasAttachedNodeOnCanvas: Boolean(
-                        comment.nodeId && expanded.nodes[comment.nodeId]
-                      ),
-                      onOpenThread: () => {
-                        setDraftPin(null);
-                        setActiveCommentId(comment.id);
-                      },
-                      onSelectAttachedNode: (nid) => selectNodes([nid]),
-                      onDetachFromElement: comment.nodeId
-                        ? () => handleDetachCommentToScreen(comment)
-                        : undefined,
-                    }),
-                    { testId: `ctx-comment-pin-${comment.id}` }
-                  );
-                }}
+                onCommentContextMenu={handleCommentPinContextMenu}
                 onMoveComment={handleMoveCommentPin}
               />
             )}
@@ -2854,7 +3270,7 @@ export const ViewportStage: React.FC = () => {
 
         {/* Screen-space Comment Mode hint banner */}
         {activeTool === 'comment' && !editingPrefab && activeScreen && (
-          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-sky-950/90 border border-sky-400/50 text-[11px] font-medium text-sky-100 shadow-xl backdrop-blur">
+          <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-sky-950/95 border border-sky-400/50 text-[11px] font-medium text-sky-100 shadow-xl">
             <MessageSquare className="w-3.5 h-3.5 text-sky-300" />
             <span>{t('comments.canvasModeHint')}</span>
           </div>
@@ -2926,7 +3342,7 @@ export const ViewportStage: React.FC = () => {
             <div
               data-testid="viewport-zoom-menu"
               data-studio-wheel-ignore="true"
-              className="w-60 rounded-xl bg-[#1e2028]/95 backdrop-blur border border-zinc-700/90 shadow-2xl p-2 text-xs text-zinc-200 space-y-1.5"
+              className="w-60 rounded-xl bg-[#1e2028]/98 border border-zinc-700/90 shadow-2xl p-2 text-xs text-zinc-200 space-y-1.5"
             >
               <div className="space-y-0.5">
                 <button
@@ -3100,7 +3516,7 @@ export const ViewportStage: React.FC = () => {
                 { testId: 'ctx-zoom-hud' }
               );
             }}
-            className="flex items-center gap-1 bg-zinc-900/90 backdrop-blur border border-zinc-700/80 rounded-lg px-2 py-1 text-xs text-zinc-300 shadow-lg"
+            className="flex items-center gap-1 bg-zinc-900/96 border border-zinc-700/80 rounded-lg px-2 py-1 text-xs text-zinc-300 shadow-lg"
           >
             <button
               type="button"

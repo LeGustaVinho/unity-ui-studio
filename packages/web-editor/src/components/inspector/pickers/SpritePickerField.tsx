@@ -69,7 +69,7 @@ export interface SpritePickerFieldProps {
 
 const BATCH_SIZE = 60;
 
-export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
+export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
   label,
   spriteId,
   spriteAtlasId = null,
@@ -112,23 +112,29 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
   const [visibleLimit, setVisibleLimit] = useState(BATCH_SIZE);
   const [hoveredSpriteId, setHoveredSpriteId] = useState<string | null>(null);
   const [focusedIdx, setFocusedIdx] = useState(-1);
-  const [recentIds, setRecentIds] = useState<string[]>(() =>
-    getRecentPickedIds(projectId, 'sprite')
-  );
+  const [recentIds, setRecentIds] = useState<string[]>([]);
 
-  const allSprites = useMemo(() => Object.values(spritesById), [spritesById]);
+  const allSprites = useMemo(
+    () => (open ? Object.values(spritesById) : []),
+    [open, spritesById]
+  );
   const atlases = useMemo(
     () =>
-      Object.values(spriteAtlasesMap ?? {}).sort((a, b) =>
-        a.name.localeCompare(b.name)
-      ),
-    [spriteAtlasesMap]
+      open || showAtlasControls
+        ? Object.values(spriteAtlasesMap ?? {}).sort((a, b) =>
+            a.name.localeCompare(b.name)
+          )
+        : [],
+    [open, showAtlasControls, spriteAtlasesMap]
   );
 
-  const favoriteKeys = useMemo(() => new Set(favorites ?? []), [favorites]);
+  const favoriteKeys = useMemo(
+    () => (open ? new Set(favorites ?? []) : new Set<string>()),
+    [open, favorites]
+  );
   const spriteToAtlases = useMemo(
-    () => buildSpriteToAtlasesMap(atlases),
-    [atlases]
+    () => (open || showAtlasControls ? buildSpriteToAtlasesMap(atlases) : new Map()),
+    [open, showAtlasControls, atlases]
   );
 
   const selectedSprite = spriteId ? spritesById[spriteId] ?? null : null;
@@ -154,37 +160,43 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
   }, [open, projectId]);
 
   useEffect(() => {
+    if (!open) return;
     setVisibleLimit(BATCH_SIZE);
     setFocusedIdx(-1);
-  }, [query, atlasFilter, onlyFavorites, onlyNineSlice, sourceFilter, sortMode]);
+  }, [open, query, atlasFilter, onlyFavorites, onlyNineSlice, sourceFilter, sortMode]);
 
   const favoriteSpriteCount = useMemo(
     () =>
-      allSprites.filter((sp) =>
-        favoriteKeys.has(makeAssetFavoriteKey('sprite', sp.id))
-      ).length,
-    [allSprites, favoriteKeys]
+      open
+        ? allSprites.filter((sp) =>
+            favoriteKeys.has(makeAssetFavoriteKey('sprite', sp.id))
+          ).length
+        : 0,
+    [open, allSprites, favoriteKeys]
   );
 
   const nineSliceCount = useMemo(
-    () => allSprites.filter((sp) => hasNineSliceBorder(sp)).length,
-    [allSprites]
+    () => (open ? allSprites.filter((sp) => hasNineSliceBorder(sp)).length : 0),
+    [open, allSprites]
   );
 
   const filteredSprites = useMemo(
     () =>
-      filterAndSortSprites(allSprites, {
-        query,
-        atlasFilter,
-        onlyFavorites,
-        onlyNineSlice,
-        sourceFilter,
-        sortMode,
-        favoriteKeys,
-        recentIds,
-        atlases,
-      }),
+      open
+        ? filterAndSortSprites(allSprites, {
+            query,
+            atlasFilter,
+            onlyFavorites,
+            onlyNineSlice,
+            sourceFilter,
+            sortMode,
+            favoriteKeys,
+            recentIds,
+            atlases,
+          })
+        : [],
     [
+      open,
       allSprites,
       query,
       atlasFilter,
@@ -200,31 +212,33 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
 
   const duplicateNameCounts = useMemo(() => {
     const counts = new Map<string, number>();
+    if (!open) return counts;
     for (const sp of filteredSprites) {
       counts.set(sp.name, (counts.get(sp.name) ?? 0) + 1);
     }
     return counts;
-  }, [filteredSprites]);
+  }, [open, filteredSprites]);
 
   const recentSprites = useMemo(() => {
+    if (!open) return [];
     const out: SpriteAsset[] = [];
     for (const id of recentIds) {
       const sp = spritesById[id];
       if (sp) out.push(sp);
     }
     return out;
-  }, [recentIds, spritesById]);
+  }, [open, recentIds, spritesById]);
 
   const folderTree = useMemo(() => {
-    if (!groupByFolder) return [];
+    if (!open || !groupByFolder) return [];
     return buildAssetFolderTree(filteredSprites, (sp) =>
       extractFolderSegments(sp.unityAssetPath, sp.path, t('common.local'))
     );
-  }, [groupByFolder, filteredSprites, t]);
+  }, [open, groupByFolder, filteredSprites, t]);
 
   const allFolderIds = useMemo(
-    () => (groupByFolder ? collectAllFolderIds(folderTree) : []),
-    [groupByFolder, folderTree]
+    () => (open && groupByFolder ? collectAllFolderIds(folderTree) : []),
+    [open, groupByFolder, folderTree]
   );
 
   const commitPick = (sid: string | null, closeAfter = false) => {
@@ -373,7 +387,9 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
   const openSpriteTriggerMenu = (e: React.MouseEvent) => {
     const st = useStudioStore.getState();
     const isFav = selectedSprite
-      ? favoriteKeys.has(makeAssetFavoriteKey('sprite', selectedSprite.id))
+      ? (st.project.assets.favorites ?? []).includes(
+          makeAssetFavoriteKey('sprite', selectedSprite.id)
+        )
       : false;
     openContextMenuFromEvent(
       e,
@@ -939,7 +955,8 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
         }}
       />
 
-      {/* Rich Floating Sprite Picker Popover */}
+      {/* Rich Floating Sprite Picker Popover (conditionally mounted so closed pickers allocate zero dead JSX) */}
+      {open && (
       <FloatingPickerPopover
         open={open}
         anchorRef={anchorRef}
@@ -1347,6 +1364,7 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = ({
           </div>
         </div>
       </FloatingPickerPopover>
+      )}
     </div>
   );
-};
+});

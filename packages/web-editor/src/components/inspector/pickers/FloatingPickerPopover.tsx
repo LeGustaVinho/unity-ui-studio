@@ -25,6 +25,70 @@ interface PopoverCoords {
  * Right Inspector (keeping the Canvas visible for live preview) or below a
  * top-bar trigger, clamped safely inside the viewport.
  */
+function calculatePopoverCoords(
+  anchor: HTMLElement | null,
+  width: number,
+  maxHeight: number,
+  preferredSide: 'left' | 'bottom'
+): PopoverCoords | null {
+  if (typeof window === 'undefined') return null;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const margin = 10;
+  const clampedWidth = Math.min(width, vw - margin * 2);
+  const clampedMaxHeight = Math.min(maxHeight, vh - margin * 2);
+
+  if (!anchor) {
+    return {
+      left: Math.max(margin, Math.round((vw - clampedWidth) / 2)),
+      top: Math.max(margin, Math.round((vh - clampedMaxHeight) / 2)),
+      width: clampedWidth,
+      maxHeight: clampedMaxHeight,
+    };
+  }
+
+  const rect = anchor.getBoundingClientRect();
+  let left: number;
+  let top: number;
+
+  if (preferredSide === 'left') {
+    const aside = anchor.closest('aside');
+    const boundaryLeft = aside ? aside.getBoundingClientRect().left : rect.left;
+    if (boundaryLeft - clampedWidth - margin >= margin) {
+      left = boundaryLeft - clampedWidth - margin;
+      top = Math.min(
+        Math.max(margin, rect.top - 40),
+        Math.max(margin, vh - clampedMaxHeight - margin)
+      );
+    } else {
+      left = Math.max(margin, Math.round((vw - clampedWidth) / 2));
+      top = Math.max(margin, Math.round((vh - clampedMaxHeight) / 2));
+    }
+  } else {
+    left = Math.min(
+      Math.max(margin, rect.left),
+      Math.max(margin, vw - clampedWidth - margin)
+    );
+    const spaceBelow = vh - rect.bottom - margin;
+    if (spaceBelow >= 220) {
+      top = rect.bottom + 6;
+    } else {
+      top = Math.max(margin, rect.top - clampedMaxHeight - 6);
+    }
+  }
+
+  left = Math.max(margin, Math.min(left, vw - clampedWidth - margin));
+  top = Math.max(margin, Math.min(top, vh - Math.min(clampedMaxHeight, 260) - margin));
+  const availableHeight = Math.max(220, Math.min(clampedMaxHeight, vh - top - margin));
+
+  return {
+    top: Math.round(top),
+    left: Math.round(left),
+    width: Math.round(clampedWidth),
+    maxHeight: Math.round(availableHeight),
+  };
+}
+
 export const FloatingPickerPopover: React.FC<FloatingPickerPopoverProps> = ({
   open,
   anchorRef,
@@ -36,71 +100,13 @@ export const FloatingPickerPopover: React.FC<FloatingPickerPopoverProps> = ({
   children,
 }) => {
   const popoverRef = useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = useState<PopoverCoords | null>(null);
+  // Synchronously compute initial coords so the portal mounts on render 1 (allowing child useVirtualizer to attach immediately)
+  const [coords, setCoords] = useState<PopoverCoords | null>(() =>
+    open ? calculatePopoverCoords(anchorRef.current, width, maxHeight, preferredSide) : null
+  );
 
   const computePosition = React.useCallback(() => {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const margin = 10;
-    const clampedWidth = Math.min(width, vw - margin * 2);
-    const clampedMaxHeight = Math.min(maxHeight, vh - margin * 2);
-
-    const anchor = anchorRef.current;
-    if (!anchor) {
-      setCoords({
-        left: Math.max(margin, Math.round((vw - clampedWidth) / 2)),
-        top: Math.max(margin, Math.round((vh - clampedMaxHeight) / 2)),
-        width: clampedWidth,
-        maxHeight: clampedMaxHeight,
-      });
-      return;
-    }
-
-    const rect = anchor.getBoundingClientRect();
-    let left: number;
-    let top: number;
-
-    if (preferredSide === 'left') {
-      // Try anchoring to the left of the inspector panel (leaving the canvas unobstructed)
-      const aside = anchor.closest('aside');
-      const boundaryLeft = aside ? aside.getBoundingClientRect().left : rect.left;
-      if (boundaryLeft - clampedWidth - margin >= margin) {
-        left = boundaryLeft - clampedWidth - margin;
-        top = Math.min(
-          Math.max(margin, rect.top - 40),
-          Math.max(margin, vh - clampedMaxHeight - margin)
-        );
-      } else {
-        // Fallback: centered horizontally near top
-        left = Math.max(margin, Math.round((vw - clampedWidth) / 2));
-        top = Math.max(margin, Math.round((vh - clampedMaxHeight) / 2));
-      }
-    } else {
-      // Open below the trigger, clamped horizontally
-      left = Math.min(
-        Math.max(margin, rect.left),
-        Math.max(margin, vw - clampedWidth - margin)
-      );
-      const spaceBelow = vh - rect.bottom - margin;
-      if (spaceBelow >= 220) {
-        top = rect.bottom + 6;
-      } else {
-        top = Math.max(margin, rect.top - clampedMaxHeight - 6);
-      }
-    }
-
-    // Final safety clamp inside viewport
-    left = Math.max(margin, Math.min(left, vw - clampedWidth - margin));
-    top = Math.max(margin, Math.min(top, vh - Math.min(clampedMaxHeight, 260) - margin));
-
-    const availableHeight = Math.max(220, Math.min(clampedMaxHeight, vh - top - margin));
-
-    setCoords({
-      top: Math.round(top),
-      left: Math.round(left),
-      width: Math.round(clampedWidth),
-      maxHeight: Math.round(availableHeight),
-    });
+    setCoords(calculatePopoverCoords(anchorRef.current, width, maxHeight, preferredSide));
   }, [anchorRef, maxHeight, preferredSide, width]);
 
   useLayoutEffect(() => {

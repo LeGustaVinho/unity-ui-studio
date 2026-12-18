@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ScreenKind } from '@unity-ui-studio/schema';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { ScreenDocument, ScreenKind } from '@unity-ui-studio/schema';
 import {
   Activity,
   GitBranch,
@@ -34,7 +35,7 @@ export interface ScreenPickerFieldProps {
   testId?: string;
 }
 
-export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
+export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = React.memo(({
   value,
   alternativeValue = null,
   allowAlternatives = false,
@@ -49,23 +50,45 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
   testId,
 }) => {
   const { t } = useI18n();
-  const screens = useStudioStore((s) => s.project.screens);
-  const features = useStudioStore((s) => s.project.features);
-  const featureOrder = useStudioStore((s) => s.project.featureOrder);
+  // Narrow primitive selectors on the closed trigger so node drags/edits never re-render closed ScreenPickerFields!
+  const selectedScreenName = useStudioStore((s) =>
+    value ? s.project.screens[value]?.name ?? null : null
+  );
+  const selectedScreenKind = useStudioStore((s) =>
+    value ? s.project.screens[value]?.kind ?? null : null
+  );
+  const selectedScreenFeatureId = useStudioStore((s) =>
+    value ? s.project.screens[value]?.featureId ?? null : null
+  );
+  const selectedAltName = useStudioStore((s) =>
+    allowAlternatives && value && alternativeValue
+      ? s.project.screens[value]?.alternatives?.[alternativeValue]?.name ?? null
+      : null
+  );
+  const selectedAltKind = useStudioStore((s) =>
+    allowAlternatives && value && alternativeValue
+      ? s.project.screens[value]?.alternatives?.[alternativeValue]?.kind ?? null
+      : null
+  );
+  const selectedFeatureName = useStudioStore((s) =>
+    selectedScreenFeatureId ? s.project.features[selectedScreenFeatureId]?.name ?? null : null
+  );
+  const selectedFeatureColor = useStudioStore((s) =>
+    selectedScreenFeatureId ? s.project.features[selectedScreenFeatureId]?.color ?? null : null
+  );
+
+  const selectedScreen = selectedScreenName !== null && value
+    ? { id: value, name: selectedScreenName, kind: selectedScreenKind!, featureId: selectedScreenFeatureId! }
+    : null;
+  const selectedAlternative = selectedAltName !== null && alternativeValue
+    ? { id: alternativeValue, name: selectedAltName, kind: selectedAltKind! }
+    : null;
+  const selectedFeature = selectedFeatureName !== null
+    ? { name: selectedFeatureName, color: selectedFeatureColor ?? '#3b82f6' }
+    : null;
 
   const anchorRef = useRef<HTMLDivElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-
-  const selectedScreen = value ? screens[value] ?? null : null;
-  const selectedAlternative =
-    allowAlternatives && selectedScreen && alternativeValue
-      ? selectedScreen.alternatives?.[alternativeValue] ?? null
-      : null;
-  const selectedFeature = selectedScreen
-    ? features[selectedScreen.featureId] ?? null
-    : null;
 
   const commitSelection = (screenId: string | null, altId: string | null) => {
     if (onSelectTarget) {
@@ -74,41 +97,6 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
       onChange(screenId);
     }
   };
-
-  const groups = useMemo(() => {
-    if (!open) return [];
-    return buildScreenPickerGroups({
-      screens,
-      features,
-      featureOrder,
-      kindFilter,
-      excludeScreenId,
-      query,
-      matchAlternatives: allowAlternatives,
-    });
-  }, [
-    open,
-    screens,
-    features,
-    featureOrder,
-    kindFilter,
-    excludeScreenId,
-    query,
-    allowAlternatives,
-  ]);
-
-  const totalCount = useMemo(
-    () => groups.reduce((acc, g) => acc + g.screens.length, 0),
-    [groups]
-  );
-
-  useEffect(() => {
-    if (!open) return;
-    setQuery('');
-    requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
-    });
-  }, [open]);
 
   const resolvedPlaceholder =
     placeholder ?? t('components.button.selectDestination');
@@ -247,10 +235,136 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
         </div>
       </div>
 
+      {open && (
+        <ScreenPickerPopoverBody
+          anchorRef={anchorRef}
+          value={value}
+          alternativeValue={alternativeValue}
+          allowAlternatives={allowAlternatives}
+          kindFilter={kindFilter}
+          excludeScreenId={excludeScreenId}
+          preferredSide={preferredSide}
+          resolvedNoneLabel={resolvedNoneLabel}
+          onClose={() => setOpen(false)}
+          onCommit={(sid, aid) => {
+            commitSelection(sid, aid);
+            setOpen(false);
+          }}
+        />
+      )}
+    </div>
+  );
+});
+
+type ScreenPickerFlatRow =
+  | { kind: 'group'; key: string; featureName: string; featureColor: string }
+  | { kind: 'screen'; key: string; screen: ScreenDocument; hasAlts: boolean }
+  | { kind: 'alt'; key: string; screen: ScreenDocument; alt: ReturnType<typeof getOrderedScreenAlternatives>[number] };
+
+interface ScreenPickerPopoverBodyProps {
+  anchorRef: React.RefObject<HTMLDivElement | null>;
+  value: string | null;
+  alternativeValue: string | null;
+  allowAlternatives: boolean;
+  kindFilter: ScreenKind | 'all';
+  excludeScreenId: string | null;
+  preferredSide: 'left' | 'bottom';
+  resolvedNoneLabel: string;
+  onClose: () => void;
+  onCommit: (screenId: string | null, altId: string | null) => void;
+}
+
+const ScreenPickerPopoverBody: React.FC<ScreenPickerPopoverBodyProps> = ({
+  anchorRef,
+  value,
+  alternativeValue,
+  allowAlternatives,
+  kindFilter,
+  excludeScreenId,
+  preferredSide,
+  resolvedNoneLabel,
+  onClose,
+  onCommit,
+}) => {
+  const { t } = useI18n();
+  const screens = useStudioStore((s) => s.project.screens);
+  const features = useStudioStore((s) => s.project.features);
+  const featureOrder = useStudioStore((s) => s.project.featureOrder);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [listScrollEl, setListScrollEl] = useState<HTMLDivElement | null>(null);
+  const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+  }, []);
+
+  const groups = useMemo(
+    () =>
+      buildScreenPickerGroups({
+        screens,
+        features,
+        featureOrder,
+        kindFilter,
+        excludeScreenId,
+        query,
+        matchAlternatives: allowAlternatives,
+      }),
+    [screens, features, featureOrder, kindFilter, excludeScreenId, query, allowAlternatives]
+  );
+
+  const { totalCount, flatRows } = useMemo(() => {
+    let count = 0;
+    const rows: ScreenPickerFlatRow[] = [];
+    for (const grp of groups) {
+      rows.push({
+        kind: 'group',
+        key: `grp:${grp.featureId}`,
+        featureName: grp.featureName,
+        featureColor: grp.featureColor,
+      });
+      for (const sc of grp.screens) {
+        count++;
+        const alts = allowAlternatives ? getOrderedScreenAlternatives(sc) : [];
+        rows.push({
+          kind: 'screen',
+          key: `sc:${sc.id}`,
+          screen: sc,
+          hasAlts: alts.length > 0,
+        });
+        for (const alt of alts) {
+          rows.push({
+            kind: 'alt',
+            key: `alt:${sc.id}:${alt.id}`,
+            screen: sc,
+            alt,
+          });
+        }
+      }
+    }
+    return { totalCount: count, flatRows: rows };
+  }, [groups, allowAlternatives]);
+
+  const rowVirtualizer = useVirtualizer({
+    count: flatRows.length,
+    getScrollElement: () => listScrollEl,
+    estimateSize: (idx) => {
+      const row = flatRows[idx];
+      if (!row) return 32;
+      if (row.kind === 'group') return 22;
+      if (row.kind === 'alt') return 28;
+      return 34;
+    },
+    overscan: 10,
+  });
+
+  return (
       <FloatingPickerPopover
-        open={open}
+        open
         anchorRef={anchorRef}
-        onClose={() => setOpen(false)}
+        onClose={onClose}
         width={340}
         maxHeight={420}
         preferredSide={preferredSide}
@@ -293,13 +407,10 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
+        <div ref={setListScrollEl} className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
           <button
             type="button"
-            onClick={() => {
-              commitSelection(null, null);
-              setOpen(false);
-            }}
+            onClick={() => onCommit(null, null)}
             className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-left text-[11px] cursor-pointer transition ${
               value === null
                 ? 'bg-blue-500/15 border-blue-400/80 text-blue-100'
@@ -314,154 +425,139 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = ({
             )}
           </button>
 
-          {groups.length === 0 ? (
+          {flatRows.length === 0 ? (
             <div className="py-6 text-center text-xs text-zinc-500">
               {t('picker.noResults')}
             </div>
           ) : (
-            groups.map((grp) => (
-              <div key={grp.featureId} className="space-y-1">
-                <div className="flex items-center gap-1.5 px-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: grp.featureColor }}
-                  />
-                  <span className="truncate">{grp.featureName}</span>
-                </div>
-                <div className="space-y-0.5">
-                  {grp.screens.map((sc) => {
-                    const isDefaultSelected =
-                      sc.id === value && (!allowAlternatives || !alternativeValue);
-                    const alts = allowAlternatives
-                      ? getOrderedScreenAlternatives(sc)
-                      : [];
-                    return (
-                      <div key={sc.id} className="space-y-0.5">
+            <div
+              className="relative w-full"
+              style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+            >
+              {rowVirtualizer.getVirtualItems().map((vi) => {
+                const row = flatRows[vi.index];
+                if (!row) return null;
+                return (
+                  <div
+                    key={row.key}
+                    data-index={vi.index}
+                    ref={rowVirtualizer.measureElement}
+                    className="absolute left-0 right-0 pb-1"
+                    style={{ transform: `translateY(${vi.start}px)` }}
+                  >
+                    {row.kind === 'group' ? (
+                      <div className="flex items-center gap-1.5 px-1 pt-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: row.featureColor }}
+                        />
+                        <span className="truncate">{row.featureName}</span>
+                      </div>
+                    ) : row.kind === 'screen' ? (
+                      <button
+                        type="button"
+                        onClick={() => onCommit(row.screen.id, null)}
+                        onContextMenu={(e) => {
+                          const st = useStudioStore.getState();
+                          openContextMenuFromEvent(
+                            e,
+                            [
+                              { type: 'label', text: row.screen.name },
+                              {
+                                type: 'item',
+                                id: 'scrp-item-select',
+                                label: t('contextMenu.selectDestination'),
+                                icon: <Monitor className="w-3.5 h-3.5" />,
+                                onSelect: () => onCommit(row.screen.id, null),
+                              },
+                              {
+                                type: 'item',
+                                id: 'scrp-item-edit',
+                                label: t('contextMenu.openInDesign'),
+                                icon: <Pencil className="w-3.5 h-3.5" />,
+                                onSelect: () => {
+                                  onClose();
+                                  st.selectScreen(row.screen.id, null);
+                                  st.setMode('design');
+                                },
+                              },
+                            ],
+                            { testId: `ctx-screen-picker-item-${row.screen.id}` }
+                          );
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left text-xs cursor-pointer transition ${
+                          row.screen.id === value && (!allowAlternatives || !alternativeValue)
+                            ? 'bg-blue-500/20 border-blue-400/80 text-blue-100'
+                            : 'bg-zinc-900/60 border-zinc-800/80 text-zinc-200 hover:bg-zinc-800/80 hover:border-zinc-600'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {row.screen.kind === 'popup' ? (
+                            <SquareStack className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          ) : (
+                            <Monitor className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                          )}
+                          <span className="truncate">{row.screen.name}</span>
+                          {row.hasAlts && (
+                            <span className="text-[9px] text-zinc-500 shrink-0">
+                              ({t('common.default')})
+                            </span>
+                          )}
+                        </span>
+                        <span
+                          className={`text-[9px] px-1.5 py-0.2 rounded uppercase font-semibold shrink-0 ${
+                            row.screen.kind === 'popup'
+                              ? 'bg-amber-500/15 text-amber-300'
+                              : 'bg-blue-500/15 text-blue-300'
+                          }`}
+                        >
+                          {row.screen.kind === 'popup'
+                            ? t('common.popup')
+                            : t('common.screen')}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="ml-4 pl-2 border-l border-zinc-800/90">
                         <button
                           type="button"
-                          onClick={() => {
-                            commitSelection(sc.id, null);
-                            setOpen(false);
-                          }}
-                          onContextMenu={(e) => {
-                            const st = useStudioStore.getState();
-                            openContextMenuFromEvent(
-                              e,
-                              [
-                                { type: 'label', text: sc.name },
-                                {
-                                  type: 'item',
-                                  id: 'scrp-item-select',
-                                  label: t('contextMenu.selectDestination'),
-                                  icon: <Monitor className="w-3.5 h-3.5" />,
-                                  onSelect: () => {
-                                    commitSelection(sc.id, null);
-                                    setOpen(false);
-                                  },
-                                },
-                                {
-                                  type: 'item',
-                                  id: 'scrp-item-edit',
-                                  label: t('contextMenu.openInDesign'),
-                                  icon: <Pencil className="w-3.5 h-3.5" />,
-                                  onSelect: () => {
-                                    setOpen(false);
-                                    st.selectScreen(sc.id, null);
-                                    st.setMode('design');
-                                  },
-                                },
-                              ],
-                              { testId: `ctx-screen-picker-item-${sc.id}` }
-                            );
-                          }}
-                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left text-xs cursor-pointer transition ${
-                            isDefaultSelected
-                              ? 'bg-blue-500/20 border-blue-400/80 text-blue-100'
-                              : 'bg-zinc-900/60 border-zinc-800/80 text-zinc-200 hover:bg-zinc-800/80 hover:border-zinc-600'
+                          data-testid={`screen-picker-alt-${row.screen.id}-${row.alt.id}`}
+                          onClick={() => onCommit(row.screen.id, row.alt.id)}
+                          className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md border text-left text-[11px] cursor-pointer transition ${
+                            row.screen.id === value && alternativeValue === row.alt.id
+                              ? row.alt.kind === 'state'
+                                ? 'bg-cyan-500/20 border-cyan-400/80 text-cyan-100'
+                                : 'bg-purple-500/20 border-purple-400/80 text-purple-100'
+                              : 'bg-zinc-900/40 border-zinc-800/60 text-zinc-300 hover:bg-zinc-800/80 hover:border-zinc-600'
                           }`}
                         >
                           <span className="flex items-center gap-1.5 min-w-0">
-                            {sc.kind === 'popup' ? (
-                              <SquareStack className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            {row.alt.kind === 'state' ? (
+                              <Activity className="w-3 h-3 text-cyan-400 shrink-0" />
                             ) : (
-                              <Monitor className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                              <Palette className="w-3 h-3 text-purple-400 shrink-0" />
                             )}
-                            <span className="truncate">{sc.name}</span>
-                            {alts.length > 0 && (
-                              <span className="text-[9px] text-zinc-500 shrink-0">
-                                ({t('common.default')})
-                              </span>
-                            )}
+                            <span className="truncate">{row.alt.name}</span>
                           </span>
                           <span
                             className={`text-[9px] px-1.5 py-0.2 rounded uppercase font-semibold shrink-0 ${
-                              sc.kind === 'popup'
-                                ? 'bg-amber-500/15 text-amber-300'
-                                : 'bg-blue-500/15 text-blue-300'
+                              row.alt.kind === 'state'
+                                ? 'bg-cyan-500/15 text-cyan-300'
+                                : 'bg-purple-500/15 text-purple-300'
                             }`}
                           >
-                            {sc.kind === 'popup'
-                              ? t('common.popup')
-                              : t('common.screen')}
+                            {row.alt.kind === 'state'
+                              ? t('common.state')
+                              : t('common.visual')}
                           </span>
                         </button>
-
-                        {alts.length > 0 && (
-                          <div className="ml-4 pl-2 border-l border-zinc-800/90 space-y-0.5">
-                            {alts.map((alt) => {
-                              const isAltSelected =
-                                sc.id === value && alternativeValue === alt.id;
-                              const isState = alt.kind === 'state';
-                              return (
-                                <button
-                                  key={alt.id}
-                                  type="button"
-                                  data-testid={`screen-picker-alt-${sc.id}-${alt.id}`}
-                                  onClick={() => {
-                                    commitSelection(sc.id, alt.id);
-                                    setOpen(false);
-                                  }}
-                                  className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md border text-left text-[11px] cursor-pointer transition ${
-                                    isAltSelected
-                                      ? isState
-                                        ? 'bg-cyan-500/20 border-cyan-400/80 text-cyan-100'
-                                        : 'bg-purple-500/20 border-purple-400/80 text-purple-100'
-                                      : 'bg-zinc-900/40 border-zinc-800/60 text-zinc-300 hover:bg-zinc-800/80 hover:border-zinc-600'
-                                  }`}
-                                >
-                                  <span className="flex items-center gap-1.5 min-w-0">
-                                    {isState ? (
-                                      <Activity className="w-3 h-3 text-cyan-400 shrink-0" />
-                                    ) : (
-                                      <Palette className="w-3 h-3 text-purple-400 shrink-0" />
-                                    )}
-                                    <span className="truncate">{alt.name}</span>
-                                  </span>
-                                  <span
-                                    className={`text-[9px] px-1.5 py-0.2 rounded uppercase font-semibold shrink-0 ${
-                                      isState
-                                        ? 'bg-cyan-500/15 text-cyan-300'
-                                        : 'bg-purple-500/15 text-purple-300'
-                                    }`}
-                                  >
-                                    {isState
-                                      ? t('common.state')
-                                      : t('common.visual')}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       </FloatingPickerPopover>
-    </div>
   );
 };

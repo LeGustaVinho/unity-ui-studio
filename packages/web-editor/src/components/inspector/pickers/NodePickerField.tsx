@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { UIComponentType, UINode } from '@unity-ui-studio/schema';
 import {
   Box,
@@ -62,7 +63,7 @@ function renderNodeIcon(types: UIComponentType[], className = 'w-3.5 h-3.5') {
   return <Box className={`${className} text-zinc-400 shrink-0`} />;
 }
 
-export const NodePickerField: React.FC<NodePickerFieldProps> = ({
+export const NodePickerField: React.FC<NodePickerFieldProps> = React.memo(({
   label,
   value,
   currentNodeId,
@@ -75,12 +76,14 @@ export const NodePickerField: React.FC<NodePickerFieldProps> = ({
   const { t } = useI18n();
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [scrollContainerEl, setScrollContainerEl] = useState<HTMLDivElement | null>(null);
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [onlyRecommended, setOnlyRecommended] = useState(false);
   const [focusedIdx, setFocusedIdx] = useState(-1);
 
+  const preferredKey = preferredComponents?.join('|') ?? '';
   const selectedNode = value ? allNodes[value] ?? null : null;
   const selectedPath = useMemo(
     () => (value && allNodes[value] ? getNodeHierarchyPath(allNodes, value) : null),
@@ -95,19 +98,28 @@ export const NodePickerField: React.FC<NodePickerFieldProps> = ({
       requiredComponent,
       preferredComponents,
     });
-  }, [open, allNodes, currentNodeId, requiredComponent, preferredComponents]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, allNodes, currentNodeId, requiredComponent, preferredKey]);
 
   const hasPreferred = useMemo(
     () =>
       Boolean(preferredComponents && preferredComponents.length > 0) &&
       entries.some((e) => e.matchesPreferred),
-    [entries, preferredComponents]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [entries, preferredKey]
   );
 
   const filtered = useMemo(
-    () => filterNodePickerEntries(entries, query, onlyRecommended),
-    [entries, query, onlyRecommended]
+    () => (open ? filterNodePickerEntries(entries, query, onlyRecommended) : []),
+    [open, entries, query, onlyRecommended]
   );
+
+  const rowVirtualizer = useVirtualizer({
+    count: open ? filtered.length : 0,
+    getScrollElement: () => scrollContainerEl,
+    estimateSize: () => 44,
+    overscan: 10,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -155,6 +167,7 @@ export const NodePickerField: React.FC<NodePickerFieldProps> = ({
           ? Math.min(filtered.length - 1, focusedIdx + 1)
           : Math.max(0, focusedIdx - 1);
       setFocusedIdx(next);
+      rowVirtualizer.scrollToIndex(next, { align: 'auto' });
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const target =
@@ -392,6 +405,7 @@ export const NodePickerField: React.FC<NodePickerFieldProps> = ({
         </div>
       </div>
 
+      {open && (
       <FloatingPickerPopover
         open={open}
         anchorRef={anchorRef}
@@ -464,7 +478,10 @@ export const NodePickerField: React.FC<NodePickerFieldProps> = ({
           )}
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
+        <div
+          ref={setScrollContainerEl}
+          className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1"
+        >
           <button
             type="button"
             onClick={() => {
@@ -490,10 +507,30 @@ export const NodePickerField: React.FC<NodePickerFieldProps> = ({
               {t('picker.noResults')}
             </div>
           ) : (
-            filtered.slice(0, 150).map((entry, idx) => renderEntryRow(entry, idx))
+            <div
+              className="relative w-full"
+              style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+            >
+              {rowVirtualizer.getVirtualItems().map((vi) => {
+                const entry = filtered[vi.index];
+                if (!entry) return null;
+                return (
+                  <div
+                    key={entry.node.id}
+                    data-index={vi.index}
+                    ref={rowVirtualizer.measureElement}
+                    className="absolute left-0 right-0 pb-1"
+                    style={{ transform: `translateY(${vi.start}px)` }}
+                  >
+                    {renderEntryRow(entry, vi.index)}
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       </FloatingPickerPopover>
+      )}
     </div>
   );
-};
+});

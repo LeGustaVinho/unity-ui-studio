@@ -232,15 +232,21 @@ async function fetchJsonWithProgress<T>(
   const decoder = new TextDecoder();
   let text = '';
   let received = 0;
+  let lastReportTs = 0;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     if (value) {
       received += value.byteLength;
       text += decoder.decode(value, { stream: true });
-      onDownloadProgress(received, totalBytes);
+      const now = performance.now();
+      if (now - lastReportTs >= 60) {
+        lastReportTs = now;
+        onDownloadProgress(received, totalBytes);
+      }
     }
   }
+  onDownloadProgress(received, totalBytes);
   text += decoder.decode();
   return JSON.parse(text) as T;
 }
@@ -412,6 +418,46 @@ export const bridgeApi = {
       }
     );
     return res.project;
+  },
+
+  /** Fast full-project save that requests a tiny `{ ok, id, updatedAt }` ack instead of echoing multi-MB JSON back */
+  async saveProjectAck(
+    project: UIStudioProject
+  ): Promise<{ ok: boolean; id: string; updatedAt: string }> {
+    return await fetchJson<{ ok: boolean; id: string; updatedAt: string }>(
+      `/api/projects/${encodeURIComponent(project.id)}?ack=1`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ project }),
+      }
+    );
+  },
+
+  /** Lightweight manifest-only incremental save (features, transitions, canvasConfig, devicePresets, unityLink) */
+  async saveProjectMeta(
+    projectId: string,
+    meta: Partial<
+      Pick<
+        UIStudioProject,
+        | 'name'
+        | 'updatedAt'
+        | 'canvasConfig'
+        | 'devicePresets'
+        | 'activeDevicePresetId'
+        | 'unityLink'
+        | 'features'
+        | 'featureOrder'
+        | 'transitions'
+      >
+    >
+  ): Promise<{ ok: boolean; updatedAt: string }> {
+    return await fetchJson<{ ok: boolean; updatedAt: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/meta`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ meta }),
+      }
+    );
   },
 
   async migrateProject(

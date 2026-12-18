@@ -130,20 +130,44 @@ async function walkProjectEntries(
   }
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= items.length) break;
+        results[idx] = await worker(items[idx], idx);
+      }
+    })
+  );
+  return results;
+}
+
 async function computeScriptSignature(
   projectRoot: string,
   csFiles: string[]
 ): Promise<string> {
   const sorted = csFiles.slice().sort();
-  const hash = crypto.createHash('sha1');
-  for (const f of sorted) {
+  const entries = await mapWithConcurrency(sorted, 32, async (f) => {
     try {
       const st = await fs.stat(f);
       const rel = path.relative(projectRoot, f).replace(/\\/g, '/');
-      hash.update(`${rel}:${Math.round(st.mtimeMs)}:${st.size}\n`);
+      return `${rel}:${Math.round(st.mtimeMs)}:${st.size}\n`;
     } catch {
-      // ignore disappeared file
+      return null;
     }
+  });
+  const hash = crypto.createHash('sha1');
+  for (const line of entries) {
+    if (line !== null) hash.update(line);
   }
   return hash.digest('hex');
 }
@@ -186,44 +210,69 @@ export async function computeIncrementalDiskDiff(
     Array.from(new Set(csFiles))
   );
 
-  // Collect disk fingerprints for every monitored asset that has a Unity .meta file
+  // Collect disk fingerprints in parallel with bounded concurrency (32).
+  // Always read the 512-byte .meta header so asset swaps/renames with matching mtime+size are never missed,
+  // and finish scanning remaining files even when a missing .meta is found so sync-state stays complete.
   const currentFilesByGuid = new Map<string, DiskFileFingerprint>();
   const currentPathsSet = new Set<string>();
+  const missingMetaFiles: string[] = [];
 
-  for (const absFile of monitoredFiles) {
-    const metaPath = `${absFile}.meta`;
-    try {
-      const [fileStat, metaStat, guid] = await Promise.all([
-        fs.stat(absFile),
-        fs.stat(metaPath),
-        readMetaGuidFast(metaPath),
-      ]);
-      if (!guid) continue;
-      const relUnityPath = path
-        .relative(resolvedRoot, absFile)
-        .replace(/\\/g, '/');
-      currentPathsSet.add(relUnityPath);
-      currentFilesByGuid.set(guid, {
-        guid,
-        relUnityPath,
-        fileMtimeMs: Math.round(fileStat.mtimeMs),
-        fileSize: fileStat.size,
-        metaMtimeMs: Math.round(metaStat.mtimeMs),
-        metaSize: metaStat.size,
-      });
-    } catch {
-      // File without .meta yet (brand new asset Unity hasn't imported) -> force Unity run!
-      return {
-        classification: 'unity-required',
-        reason: `New asset without .meta detected: ${path.basename(absFile)}`,
-        addedGuids: [],
-        modifiedGuids: [],
-        removedGuids: [],
-        dirtyDependentGuids: [],
-        scriptSignature,
-        currentFilesByGuid,
-      };
+  const collectedFingerprints = await mapWithConcurrency(
+    monitoredFiles,
+    32,
+    async (absFile): Promise<DiskFileFingerprint | null> => {
+      let fileStat: Awaited<ReturnType<typeof fs.stat>>;
+      try {
+        fileStat = await fs.stat(absFile);
+      } catch {
+        // Asset disappeared between walk and stat (deleted) — not a missing .meta
+        return null;
+      }
+
+      const metaPath = `${absFile}.meta`;
+      try {
+        const [metaStat, guid] = await Promise.all([
+          fs.stat(metaPath),
+          readMetaGuidFast(metaPath),
+        ]);
+        if (!guid) return null;
+        const relUnityPath = path
+          .relative(resolvedRoot, absFile)
+          .replace(/\\/g, '/');
+        return {
+          guid,
+          relUnityPath,
+          fileMtimeMs: Math.round(fileStat.mtimeMs),
+          fileSize: fileStat.size,
+          metaMtimeMs: Math.round(metaStat.mtimeMs),
+          metaSize: metaStat.size,
+        };
+      } catch {
+        missingMetaFiles.push(absFile);
+        return null;
+      }
     }
+  );
+
+  for (const fp of collectedFingerprints) {
+    if (!fp) continue;
+    currentPathsSet.add(fp.relUnityPath);
+    currentFilesByGuid.set(fp.guid, fp);
+  }
+
+  if (missingMetaFiles.length > 0) {
+    missingMetaFiles.sort();
+    // File without .meta yet (brand new asset Unity hasn't imported) -> force Unity run!
+    return {
+      classification: 'unity-required',
+      reason: `New asset without .meta detected: ${path.basename(missingMetaFiles[0])}`,
+      addedGuids: [],
+      modifiedGuids: [],
+      removedGuids: [],
+      dirtyDependentGuids: [],
+      scriptSignature,
+      currentFilesByGuid,
+    };
   }
 
   if (forceFull || !prevState) {
@@ -330,8 +379,9 @@ export async function computeIncrementalDiskDiff(
   ]);
   const dirtyDependentGuids = new Set<string>();
   const queue = Array.from(dirtySet);
-  while (queue.length > 0) {
-    const curr = queue.shift()!;
+  let queueHead = 0;
+  while (queueHead < queue.length) {
+    const curr = queue[queueHead++];
     const dependents = reverseDeps.get(curr);
     if (!dependents) continue;
     for (const depOwner of dependents) {
@@ -366,8 +416,9 @@ export async function computeIncrementalDiskDiff(
   }
 
   // Safe removals-only fast path: ONLY assets with no remaining dependents were deleted
+  const removedGuidsSet = new Set(removedGuids);
   const remainingDirtyDependents = Array.from(dirtyDependentGuids).filter(
-    (g) => !removedGuids.includes(g)
+    (g) => !removedGuidsSet.has(g)
   );
   if (
     addedGuids.length === 0 &&

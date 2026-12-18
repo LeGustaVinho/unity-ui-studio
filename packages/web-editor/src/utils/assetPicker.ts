@@ -313,17 +313,20 @@ export function buildNodePickerEntries(
   const ancestorIds = new Set<string>();
   const siblingIds = new Set<string>();
 
-  // Collect all descendants of currentNodeId
+  // Collect all descendants of currentNodeId using O(N) index-pointer BFS (no O(N^2) Array.shift!)
   if (selfNode) {
     const queue = [...selfNode.childrenIds];
+    let head = 0;
     let guard = 0;
-    while (queue.length > 0 && guard++ < 5000) {
-      const cid = queue.shift()!;
+    while (head < queue.length && guard++ < 50000) {
+      const cid = queue[head++];
       if (descendantIds.has(cid)) continue;
       descendantIds.add(cid);
       const child = allNodes[cid];
       if (child?.childrenIds?.length) {
-        queue.push(...child.childrenIds);
+        for (let i = 0; i < child.childrenIds.length; i++) {
+          queue.push(child.childrenIds[i]);
+        }
       }
     }
 
@@ -344,6 +347,35 @@ export function buildNodePickerEntries(
     }
   }
 
+  // O(N) memoized hierarchy path builder (avoids N separate root walks)
+  const pathCache = new Map<string, { parentPath: string; fullPath: string; depth: number }>();
+  const visiting = new Set<string>();
+  const resolvePathFast = (
+    nodeId: string
+  ): { parentPath: string; fullPath: string; depth: number } => {
+    const hit = pathCache.get(nodeId);
+    if (hit) return hit;
+    const node = allNodes[nodeId];
+    if (!node || visiting.has(nodeId)) {
+      return { parentPath: '', fullPath: '', depth: 0 };
+    }
+    visiting.add(nodeId);
+    let res: { parentPath: string; fullPath: string; depth: number };
+    if (node.parentId && allNodes[node.parentId] && !visiting.has(node.parentId)) {
+      const p = resolvePathFast(node.parentId);
+      res = {
+        parentPath: p.fullPath,
+        fullPath: p.fullPath ? `${p.fullPath} / ${node.name}` : node.name,
+        depth: p.depth + 1,
+      };
+    } else {
+      res = { parentPath: '', fullPath: node.name, depth: 0 };
+    }
+    visiting.delete(nodeId);
+    pathCache.set(nodeId, res);
+    return res;
+  };
+
   const preferredSet = new Set(preferredComponents);
   const entries: NodePickerEntry[] = [];
 
@@ -359,10 +391,7 @@ export function buildNodePickerEntries(
     else if (siblingIds.has(node.id)) relation = 'sibling';
     else if (ancestorIds.has(node.id)) relation = 'ancestor';
 
-    const { parentPath, fullPath, depth } = getNodeHierarchyPath(
-      allNodes,
-      node.id
-    );
+    const { parentPath, fullPath, depth } = resolvePathFast(node.id);
     const matchesPreferred =
       preferredSet.size > 0 && componentTypes.some((t) => preferredSet.has(t));
 
@@ -493,9 +522,10 @@ export function buildScreenPickerGroups(
     });
   };
 
+  const featureOrderSet = new Set(featureOrder);
   const orderedFeatureIds = [
     ...featureOrder.filter((fid) => Boolean(features[fid])),
-    ...Object.keys(features).filter((fid) => !featureOrder.includes(fid)),
+    ...Object.keys(features).filter((fid) => !featureOrderSet.has(fid)),
   ];
 
   const groups: ScreenPickerGroup[] = [];

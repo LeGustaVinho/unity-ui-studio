@@ -471,7 +471,7 @@ const ColorRow: React.FC<{
   );
 };
 
-export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
+export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo(({
   nodeId,
   component,
   allNodes,
@@ -479,7 +479,6 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
   canRemove,
 }) => {
   const { t } = useI18n();
-  const project = useStudioStore((s) => s.project);
   const activeScreenId = useStudioStore((s) => s.activeScreenId);
   const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
   const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
@@ -496,35 +495,57 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
   const upd = (fieldPath: string, value: unknown) =>
     updateNodeComponent(nodeId, component.type, fieldPath, value);
 
-  // Find transition bound to this Button on the current screen & variant
+  // Narrow transition selectors: O(1) no-op for non-Button components; never subscribes to root `s.project`!
   const normalizedActiveAltId = activeAlternativeId || null;
-  const existingTransition =
-    !editingPrefabId && activeScreenId && component.type === 'Button'
-      ? Object.values(project.transitions).find(
-          (t) =>
-            t.sourceScreenId === activeScreenId &&
-            (t.sourceAlternativeId || null) === normalizedActiveAltId &&
-            t.sourceButtonNodeId === nodeId
-        )
-      : undefined;
+  const isButton = component.type === 'Button';
+  const existingTransition = useStudioStore((s) => {
+    if (!isButton || s.editingPrefabId || !s.activeScreenId) return undefined;
+    const altNorm = s.activeAlternativeId || null;
+    for (const tr of Object.values(s.project.transitions)) {
+      if (
+        tr.sourceScreenId === s.activeScreenId &&
+        (tr.sourceAlternativeId || null) === altNorm &&
+        tr.sourceButtonNodeId === nodeId
+      ) {
+        return tr;
+      }
+    }
+    return undefined;
+  });
 
-  const inheritedDefaultTransition =
-    !editingPrefabId &&
-    activeScreenId &&
-    normalizedActiveAltId !== null &&
-    !existingTransition &&
-    component.type === 'Button'
-      ? Object.values(project.transitions).find(
-          (t) =>
-            t.sourceScreenId === activeScreenId &&
-            (t.sourceAlternativeId || null) === null &&
-            t.sourceButtonNodeId === nodeId
-        )
-      : undefined;
+  const inheritedDefaultTransition = useStudioStore((s) => {
+    if (
+      !isButton ||
+      s.editingPrefabId ||
+      !s.activeScreenId ||
+      !s.activeAlternativeId ||
+      existingTransition
+    ) {
+      return undefined;
+    }
+    for (const tr of Object.values(s.project.transitions)) {
+      if (
+        tr.sourceScreenId === s.activeScreenId &&
+        (tr.sourceAlternativeId || null) === null &&
+        tr.sourceButtonNodeId === nodeId
+      ) {
+        return tr;
+      }
+    }
+    return undefined;
+  });
 
-  const targetScreenDoc = existingTransition?.targetScreenId
-    ? project.screens[existingTransition.targetScreenId] ?? null
-    : null;
+  const targetScreenDoc = useStudioStore((s) =>
+    existingTransition?.targetScreenId
+      ? s.project.screens[existingTransition.targetScreenId] ?? null
+      : null
+  );
+  const inheritedTargetScreenName = useStudioStore((s) =>
+    inheritedDefaultTransition?.targetScreenId
+      ? s.project.screens[inheritedDefaultTransition.targetScreenId]?.name ??
+        inheritedDefaultTransition.targetScreenId
+      : null
+  );
   const targetScreenAlternatives = getOrderedScreenAlternatives(targetScreenDoc);
 
   return (
@@ -801,7 +822,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                 upd('spriteAtlasId', atlasId);
               }
               if (sid) {
-                const sp = project.assets.sprites[sid];
+                const sp = useStudioStore.getState().project.assets.sprites[sid];
                 if (
                   sp &&
                   (sp.border.left > 0 ||
@@ -1239,7 +1260,8 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                     if (existingTransition) deleteTransition(existingTransition.id);
                     return;
                   }
-                  const screens = Object.values(project.screens);
+                  const screensMap = useStudioStore.getState().project.screens;
+                  const screens = Object.values(screensMap);
                   const expectedKind =
                     act === 'openPopup'
                       ? 'popup'
@@ -1247,7 +1269,7 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                         ? 'screen'
                         : null;
                   const existingTarget = existingTransition?.targetScreenId
-                    ? project.screens[existingTransition.targetScreenId]
+                    ? screensMap[existingTransition.targetScreenId]
                     : null;
                   const keepExistingTarget =
                     Boolean(existingTarget) &&
@@ -1301,8 +1323,8 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
                   {t('components.button.inheritsDefaultTransition', {
                     action: inheritedDefaultTransition.action,
                     target: inheritedDefaultTransition.targetScreenId
-                      ? project.screens[inheritedDefaultTransition.targetScreenId]
-                          ?.name ?? inheritedDefaultTransition.targetScreenId
+                      ? inheritedTargetScreenName ??
+                        inheritedDefaultTransition.targetScreenId
                       : t('common.none'),
                   })}
                 </div>
@@ -2931,4 +2953,4 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = ({
       )}
     </div>
   );
-};
+});

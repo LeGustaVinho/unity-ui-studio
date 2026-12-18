@@ -36,7 +36,7 @@ const NumField: React.FC<{
   step?: number;
   disabled?: boolean;
   onChange: (v: number) => void;
-}> = ({ label, value, step = 1, disabled, onChange }) => (
+}> = React.memo(({ label, value, step = 1, disabled, onChange }) => (
   <label className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded px-1.5 py-1 gap-1.5 focus-within:border-blue-500">
     <span className="text-[10px] text-zinc-400 font-medium shrink-0 select-none">
       {label}
@@ -53,9 +53,9 @@ const NumField: React.FC<{
       className="w-full bg-transparent text-right text-xs text-zinc-100 font-mono focus:outline-none disabled:opacity-40"
     />
   </label>
-);
+));
 
-export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
+export const RectTransformInspector: React.FC<RectTransformInspectorProps> = React.memo(({
   nodeId,
   rt,
   computed,
@@ -78,7 +78,11 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
   const reanchorNode = useStudioStore((s) => s.reanchorNode);
   const repivotNode = useStudioStore((s) => s.repivotNode);
 
-  const matchingPreset = findMatchingAnchorPreset(rt);
+  const matchingPreset = React.useMemo(
+    () => findMatchingAnchorPreset(rt),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [rt.anchorMin.x, rt.anchorMin.y, rt.anchorMax.x, rt.anchorMax.y]
+  );
   const stretchedX = computed?.isStretchedX ?? Math.abs(rt.anchorMax.x - rt.anchorMin.x) > 1e-4;
   const stretchedY = computed?.isStretchedY ?? Math.abs(rt.anchorMax.y - rt.anchorMin.y) > 1e-4;
   const offsets = computed?.stretchOffsets ?? {
@@ -688,4 +692,4 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -18,6 +18,7 @@ import {
   type SpriteAtlasAsset,
   stringifyGitFriendlyJson,
   type UIStudioProject,
+  uiStudioProjectSchema,
   type UnityPreservedNodeData,
   validateProject,
 } from '@unity-ui-studio/schema';
@@ -239,8 +240,69 @@ async function pruneEmptyDirs(dir: string, keepRoot = true): Promise<void> {
   }
 }
 
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= items.length) break;
+        results[idx] = await worker(items[idx], idx);
+      }
+    })
+  );
+  return results;
+}
+
+interface CachedPreservedPoolEntry {
+  indexPath: string;
+  indexMtimeMs: number;
+  indexSize: number;
+  chunks: Array<{ fullPath: string; mtimeMs: number; size: number }>;
+  pool: PreservedDataPool;
+}
+
+const projectMetaValidationSchema = uiStudioProjectSchema.pick({
+  name: true,
+  updatedAt: true,
+  canvasConfig: true,
+  devicePresets: true,
+  activeDevicePresetId: true,
+  unityLink: true,
+  features: true,
+  featureOrder: true,
+  transitions: true,
+});
+
+export type ProjectMetaPatch = Partial<
+  Omit<
+    Pick<
+      UIStudioProject,
+      | 'name'
+      | 'updatedAt'
+      | 'canvasConfig'
+      | 'devicePresets'
+      | 'activeDevicePresetId'
+      | 'unityLink'
+      | 'features'
+      | 'featureOrder'
+      | 'transitions'
+    >,
+    'unityLink'
+  > & { unityLink?: UIStudioProject['unityLink'] | null }
+>;
+
 export class LocalProjectStore {
   private readonly fileHashCache = new Map<string, string>();
+  private readonly preservedPoolCache = new Map<string, CachedPreservedPoolEntry>();
+  private readonly projectWriteLocks = new Map<string, Promise<unknown>>();
   private readonly projectDirById = new Map<string, string>();
   private readonly externalDirById = new Map<string, string>();
   private readonly migrationInFlight = new Map<
@@ -461,6 +523,11 @@ export class LocalProjectStore {
     for (const key of Array.from(this.fileHashCache.keys())) {
       if (isPathWithinRoot(key, resolved)) {
         this.fileHashCache.delete(key);
+      }
+    }
+    for (const [projId, entry] of Array.from(this.preservedPoolCache.entries())) {
+      if (isPathWithinRoot(entry.indexPath, resolved)) {
+        this.preservedPoolCache.delete(projId);
       }
     }
   }
@@ -692,42 +759,158 @@ export class LocalProjectStore {
   // Sharded-v2 Read Helpers
   // -------------------------------------------------------------------------
 
+  /**
+   * Serializes mutating operations per project so concurrent incremental writes
+   * (`saveScreen`, `saveTemplate`, `saveProjectMeta`, `saveProject`, `deleteProject`)
+   * never overwrite each other's `preserved/` blobs or `project.uistudio.json`.
+   */
+  private withProjectWriteLock<T>(
+    projectId: string,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    const key = path.resolve(this.getProjectDir(projectId));
+    const prev = this.projectWriteLocks.get(key) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const cleanup = next.then(
+      () => {
+        if (this.projectWriteLocks.get(key) === cleanup) {
+          this.projectWriteLocks.delete(key);
+        }
+      },
+      () => {
+        if (this.projectWriteLocks.get(key) === cleanup) {
+          this.projectWriteLocks.delete(key);
+        }
+      }
+    );
+    this.projectWriteLocks.set(key, cleanup);
+    return next;
+  }
+
   private async readPreservedPool(
     projectId: string,
     preservedIndexFile?: string
   ): Promise<PreservedDataPool> {
-    const pool = new PreservedDataPool();
-    if (!preservedIndexFile) return pool;
+    if (!preservedIndexFile) return new PreservedDataPool();
     const indexFull = this.resolveProjectAssetPath(projectId, preservedIndexFile);
-    if (!indexFull) return pool;
+    if (!indexFull) return new PreservedDataPool();
+
+    const resolvedIndex = path.resolve(indexFull);
     try {
-      const rawIdx = await fs.readFile(indexFull, 'utf8');
+      const indexStat = await fs.stat(resolvedIndex);
+      const cached = this.preservedPoolCache.get(projectId);
+      if (
+        cached &&
+        cached.indexPath === resolvedIndex &&
+        cached.indexMtimeMs === indexStat.mtimeMs &&
+        cached.indexSize === indexStat.size
+      ) {
+        let chunksValid = true;
+        if (cached.chunks.length > 0) {
+          const stats = await Promise.all(
+            cached.chunks.map((c) => fs.stat(c.fullPath).catch(() => null))
+          );
+          for (let i = 0; i < cached.chunks.length; i++) {
+            const st = stats[i];
+            if (
+              !st ||
+              st.mtimeMs !== cached.chunks[i].mtimeMs ||
+              st.size !== cached.chunks[i].size
+            ) {
+              chunksValid = false;
+              break;
+            }
+          }
+        }
+        if (chunksValid) {
+          return new PreservedDataPool(cached.pool.blobs);
+        }
+      }
+
+      const pool = new PreservedDataPool();
+      const rawIdx = await fs.readFile(resolvedIndex, 'utf8');
       const idx = JSON.parse(rawIdx) as PreservedPoolIndex;
       const indexDirRel = toPosix(path.dirname(preservedIndexFile));
       const chunks = Array.isArray(idx.chunks) ? idx.chunks : [];
-      await Promise.all(
-        chunks.map(async (chunkFile) => {
-          const chunkRel =
-            indexDirRel && indexDirRel !== '.'
-              ? `${indexDirRel}/${path.basename(chunkFile)}`
-              : path.basename(chunkFile);
-          const chunkFull = this.resolveProjectAssetPath(projectId, chunkRel);
-          if (!chunkFull) return;
-          try {
-            const rawChunk = await fs.readFile(chunkFull, 'utf8');
-            const parsedChunk = JSON.parse(rawChunk) as Record<string, unknown>;
-            for (const [k, v] of Object.entries(parsedChunk)) {
-              pool.blobs.set(k, v);
-            }
-          } catch {
-            // Skip unreadable chunk
+      const chunkMetas: Array<{ fullPath: string; mtimeMs: number; size: number }> = [];
+      let failedAnyChunk = false;
+
+      await mapWithConcurrency(chunks, 16, async (chunkFile) => {
+        const chunkRel =
+          indexDirRel && indexDirRel !== '.'
+            ? `${indexDirRel}/${path.basename(chunkFile)}`
+            : path.basename(chunkFile);
+        const chunkFull = this.resolveProjectAssetPath(projectId, chunkRel);
+        if (!chunkFull) {
+          failedAnyChunk = true;
+          return;
+        }
+        const resolvedChunk = path.resolve(chunkFull);
+        try {
+          const [st, rawChunk] = await Promise.all([
+            fs.stat(resolvedChunk),
+            fs.readFile(resolvedChunk, 'utf8'),
+          ]);
+          const parsedChunk = JSON.parse(rawChunk) as Record<string, unknown>;
+          for (const [k, v] of Object.entries(parsedChunk)) {
+            pool.blobs.set(k, v);
           }
+          chunkMetas.push({
+            fullPath: resolvedChunk,
+            mtimeMs: st.mtimeMs,
+            size: st.size,
+          });
+        } catch {
+          failedAnyChunk = true;
+        }
+      });
+
+      if (!failedAnyChunk) {
+        this.preservedPoolCache.set(projectId, {
+          indexPath: resolvedIndex,
+          indexMtimeMs: indexStat.mtimeMs,
+          indexSize: indexStat.size,
+          chunks: chunkMetas,
+          pool: new PreservedDataPool(pool.blobs),
+        });
+      } else {
+        this.preservedPoolCache.delete(projectId);
+      }
+      return pool;
+    } catch {
+      this.preservedPoolCache.delete(projectId);
+      return new PreservedDataPool();
+    }
+  }
+
+  private async updatePreservedPoolCacheAfterWrite(
+    projectId: string,
+    dir: string,
+    poolFiles: Map<string, string>,
+    pool: PreservedDataPool
+  ): Promise<void> {
+    const indexAbs = path.resolve(dir, 'preserved/index.json');
+    try {
+      const indexStat = await fs.stat(indexAbs);
+      const chunkPaths = Array.from(poolFiles.keys())
+        .filter((r) => r !== 'preserved/index.json')
+        .map((r) => path.resolve(dir, r));
+      const chunkStats = await Promise.all(
+        chunkPaths.map(async (fullPath) => {
+          const st = await fs.stat(fullPath);
+          return { fullPath, mtimeMs: st.mtimeMs, size: st.size };
         })
       );
+      this.preservedPoolCache.set(projectId, {
+        indexPath: indexAbs,
+        indexMtimeMs: indexStat.mtimeMs,
+        indexSize: indexStat.size,
+        chunks: chunkStats,
+        pool: new PreservedDataPool(pool.blobs),
+      });
     } catch {
-      // Missing preserved index
+      this.preservedPoolCache.delete(projectId);
     }
-    return pool;
   }
 
   private async readNodeContainerNodes(
@@ -982,9 +1165,11 @@ export class LocalProjectStore {
 
     const [pool, assets] = await Promise.all([poolPromise, assetsPromise]);
 
-    // 2. Load screens (+ sharded alternatives) and templates in parallel
-    const screensPromise = Promise.all(
-      screenEntries.map(async ([screenId, relPath]) => {
+    // 2. Load screens (+ sharded alternatives) and templates with bounded concurrency (24)
+    const screensPromise = mapWithConcurrency(
+      screenEntries,
+      24,
+      async ([screenId, relPath]) => {
         const full = this.resolveProjectAssetPath(projectId, relPath);
         if (!full) {
           emitPartProgress('screens', relPath);
@@ -1037,11 +1222,13 @@ export class LocalProjectStore {
           emitPartProgress('screens', relPath);
           return null;
         }
-      })
+      }
     );
 
-    const templatesPromise = Promise.all(
-      templateEntries.map(async ([prefabId, relPath]) => {
+    const templatesPromise = mapWithConcurrency(
+      templateEntries,
+      24,
+      async ([prefabId, relPath]) => {
         const full = this.resolveProjectAssetPath(projectId, relPath);
         if (!full) {
           emitPartProgress('templates', relPath);
@@ -1058,7 +1245,7 @@ export class LocalProjectStore {
           emitPartProgress('templates', relPath);
           return null;
         }
-      })
+      }
     );
 
     const [loadedScreens, loadedTemplates] = await Promise.all([
@@ -1147,6 +1334,342 @@ export class LocalProjectStore {
     this.projectDirById.set(parsed.id || projectId, resolvedDir);
     const storageFormat = detectManifestStorageFormat(parsed);
     return { projectDir: resolvedDir, parsed, storageFormat };
+  }
+
+  /**
+   * Surgical single-screen load for sharded-v2 (reads ONLY manifest + target screen shard,
+   * its node chunks, its alternatives, and cached preserved pool). Falls back to full load
+   * for legacy projects. Returns `null` if the project does not exist.
+   */
+  async loadScreen(
+    projectId: string,
+    screenId: string
+  ): Promise<{ screen: ScreenDocument | null; updatedAt: string } | null> {
+    const resolved = await this.resolveProjectDirAndManifest(projectId);
+    if (!resolved) return null;
+
+    if (resolved.storageFormat !== 'sharded-v2') {
+      const full = await this.loadProject(projectId);
+      if (!full) return null;
+      return {
+        screen: full.screens?.[screenId] ?? null,
+        updatedAt: full.updatedAt,
+      };
+    }
+
+    const manifest = resolved.parsed as ShardedV2ProjectManifest;
+    const effectiveId = manifest.id || projectId;
+    const relPath = manifest.screenFiles?.[screenId];
+    if (!relPath) {
+      return { screen: null, updatedAt: manifest.updatedAt };
+    }
+    const full = this.resolveProjectAssetPath(effectiveId, relPath);
+    if (!full) {
+      return { screen: null, updatedAt: manifest.updatedAt };
+    }
+
+    try {
+      const [txt, pool] = await Promise.all([
+        fs.readFile(full, 'utf8'),
+        this.readPreservedPool(effectiveId, manifest.preservedIndexFile),
+      ]);
+      const header = JSON.parse(txt) as ChunkedContainerHeader;
+      const rawNodes = await this.readNodeContainerNodes(effectiveId, header);
+
+      const altRelMap = manifest.screenAlternativeFiles?.[screenId];
+      let alternatives: Record<string, ScreenAlternative> | undefined;
+      if (altRelMap && Object.keys(altRelMap).length > 0) {
+        const loadedAlts = await Promise.all(
+          Object.entries(altRelMap).map(async ([altId, altRel]) => {
+            const altFull = this.resolveProjectAssetPath(effectiveId, altRel);
+            if (!altFull) return null;
+            try {
+              const altTxt = await fs.readFile(altFull, 'utf8');
+              const altHeader = JSON.parse(altTxt) as ChunkedContainerHeader;
+              const altRawNodes = await this.readNodeContainerNodes(
+                effectiveId,
+                altHeader
+              );
+              return [
+                altId,
+                hydrateAlternativeFromShardedV2(altHeader, altRawNodes, pool),
+              ] as const;
+            } catch {
+              return null;
+            }
+          })
+        );
+        alternatives = {};
+        for (const pair of loadedAlts) {
+          if (pair) alternatives[pair[0]] = pair[1];
+        }
+      }
+
+      const screen = hydrateScreenFromShardedV2(
+        header,
+        rawNodes,
+        alternatives,
+        pool
+      );
+      return { screen, updatedAt: manifest.updatedAt };
+    } catch {
+      return { screen: null, updatedAt: manifest.updatedAt };
+    }
+  }
+
+  /**
+   * Surgical single-template load for sharded-v2. Returns `null` if project does not exist.
+   */
+  async loadTemplate(
+    projectId: string,
+    templateId: string
+  ): Promise<{ prefab: PrefabAsset | null; updatedAt: string } | null> {
+    const resolved = await this.resolveProjectDirAndManifest(projectId);
+    if (!resolved) return null;
+
+    if (resolved.storageFormat !== 'sharded-v2') {
+      const full = await this.loadProject(projectId);
+      if (!full) return null;
+      return {
+        prefab: full.prefabs?.[templateId] ?? null,
+        updatedAt: full.updatedAt,
+      };
+    }
+
+    const manifest = resolved.parsed as ShardedV2ProjectManifest;
+    const effectiveId = manifest.id || projectId;
+    const relPath = manifest.templateFiles?.[templateId];
+    if (!relPath) {
+      return { prefab: null, updatedAt: manifest.updatedAt };
+    }
+    const full = this.resolveProjectAssetPath(effectiveId, relPath);
+    if (!full) {
+      return { prefab: null, updatedAt: manifest.updatedAt };
+    }
+
+    try {
+      const [txt, pool] = await Promise.all([
+        fs.readFile(full, 'utf8'),
+        this.readPreservedPool(effectiveId, manifest.preservedIndexFile),
+      ]);
+      const header = JSON.parse(txt) as ChunkedContainerHeader;
+      const rawNodes = await this.readNodeContainerNodes(effectiveId, header);
+      const prefab = hydratePrefabFromShardedV2(header, rawNodes, pool);
+      return { prefab, updatedAt: manifest.updatedAt };
+    } catch {
+      return { prefab: null, updatedAt: manifest.updatedAt };
+    }
+  }
+
+  /**
+   * Lightweight assets-only project load for Unity catalog GUID hydration on startup
+   * (skips loading all screens, templates, and preserved blobs in sharded-v2 / sharded-v1).
+   */
+  async loadProjectAssetsOnly(
+    projectId: string
+  ): Promise<UIStudioProject | null> {
+    const resolved = await this.resolveProjectDirAndManifest(projectId);
+    if (!resolved) return null;
+
+    if (resolved.storageFormat === 'sharded-v2') {
+      const manifest = resolved.parsed as ShardedV2ProjectManifest;
+      const effectiveId = manifest.id || projectId;
+      const af = manifest.assetsFiles ?? { sprites: [], fonts: [], atlases: [] };
+      const [spriteChunks, fontChunks, atlasChunks, meta] = await Promise.all([
+        this.readJsonChunks<CompactObject>(effectiveId, af.sprites),
+        this.readJsonChunks<CompactObject>(effectiveId, af.fonts),
+        this.readJsonChunks<SpriteAtlasAsset>(effectiveId, af.atlases),
+        (async (): Promise<AssetsMetaPayload | null> => {
+          if (!af.meta) return null;
+          const full = this.resolveProjectAssetPath(effectiveId, af.meta);
+          if (!full) return null;
+          try {
+            const txt = await fs.readFile(full, 'utf8');
+            return JSON.parse(txt) as AssetsMetaPayload;
+          } catch {
+            return null;
+          }
+        })(),
+      ]);
+
+      const sprites = hydrateSpritesFromChunks(spriteChunks);
+      const fonts = hydrateFontsFromChunks(fontChunks);
+      const spriteAtlases = hydrateAtlasesFromChunks(atlasChunks);
+
+      return {
+        schemaVersion: manifest.schemaVersion,
+        id: manifest.id,
+        name: manifest.name,
+        createdAt: manifest.createdAt,
+        updatedAt: manifest.updatedAt,
+        canvasConfig: manifest.canvasConfig,
+        devicePresets: manifest.devicePresets,
+        activeDevicePresetId: manifest.activeDevicePresetId,
+        ...(manifest.unityLink ? { unityLink: manifest.unityLink } : {}),
+        assets: {
+          sprites,
+          fonts,
+          ...(Object.keys(spriteAtlases).length > 0 ? { spriteAtlases } : {}),
+          ...(meta?.tmpStyles && Object.keys(meta.tmpStyles).length > 0
+            ? { tmpStyles: meta.tmpStyles }
+            : {}),
+          ...(meta?.favorites && meta.favorites.length > 0
+            ? { favorites: meta.favorites }
+            : {}),
+        },
+        prefabs: {},
+        features: manifest.features ?? {},
+        featureOrder: manifest.featureOrder ?? [],
+        screens: {},
+        transitions: manifest.transitions ?? {},
+      };
+    }
+
+    if (resolved.storageFormat === 'sharded-v1') {
+      const manifest = resolved.parsed as ShardedProjectManifest;
+      const assetsPath = path.join(
+        resolved.projectDir,
+        manifest.assetsFile || 'assets.json'
+      );
+      const assets = await fs
+        .readFile(assetsPath, 'utf8')
+        .then((txt) => JSON.parse(txt) as UIStudioProject['assets'])
+        .catch(() => ({ sprites: {}, fonts: {} } as UIStudioProject['assets']));
+      return {
+        schemaVersion: manifest.schemaVersion,
+        id: manifest.id,
+        name: manifest.name,
+        createdAt: manifest.createdAt,
+        updatedAt: manifest.updatedAt,
+        canvasConfig: manifest.canvasConfig,
+        devicePresets: manifest.devicePresets,
+        activeDevicePresetId: manifest.activeDevicePresetId,
+        ...(manifest.unityLink ? { unityLink: manifest.unityLink } : {}),
+        assets: {
+          sprites: assets?.sprites ?? {},
+          fonts: assets?.fonts ?? {},
+          ...(assets?.spriteAtlases ? { spriteAtlases: assets.spriteAtlases } : {}),
+          ...(assets?.tmpStyles ? { tmpStyles: assets.tmpStyles } : {}),
+          ...(assets?.favorites ? { favorites: assets.favorites } : {}),
+        },
+        prefabs: {},
+        features: manifest.features ?? {},
+        featureOrder: manifest.featureOrder ?? [],
+        screens: {},
+        transitions: manifest.transitions ?? {},
+      };
+    }
+
+    return await this.loadProject(projectId);
+  }
+
+  /**
+   * Manifest-only metadata save for sharded-v2 projects (writes ONLY `project.uistudio.json`
+   * when transitions, device presets, canvas config, feature metadata, or project name changed).
+   */
+  async saveProjectMeta(
+    projectId: string,
+    metaPatch: ProjectMetaPatch
+  ): Promise<{ id: string; name: string; updatedAt: string } | null> {
+    return this.withProjectWriteLock(projectId, () =>
+      this.saveProjectMetaUnlocked(projectId, metaPatch)
+    );
+  }
+
+  private async saveProjectMetaUnlocked(
+    projectId: string,
+    metaPatch: ProjectMetaPatch
+  ): Promise<{ id: string; name: string; updatedAt: string } | null> {
+    const resolved = await this.resolveProjectDirAndManifest(projectId);
+    if (!resolved) return null;
+
+    if (resolved.storageFormat !== 'sharded-v2') {
+      const full = await this.loadProject(projectId);
+      if (!full) return null;
+      const merged: UIStudioProject = {
+        ...full,
+        ...(metaPatch.name !== undefined ? { name: metaPatch.name } : {}),
+        ...(metaPatch.canvasConfig !== undefined
+          ? { canvasConfig: metaPatch.canvasConfig }
+          : {}),
+        ...(metaPatch.devicePresets !== undefined
+          ? { devicePresets: metaPatch.devicePresets }
+          : {}),
+        ...(metaPatch.activeDevicePresetId !== undefined
+          ? { activeDevicePresetId: metaPatch.activeDevicePresetId }
+          : {}),
+        ...(metaPatch.unityLink !== undefined && metaPatch.unityLink !== null
+          ? { unityLink: metaPatch.unityLink }
+          : {}),
+        ...(metaPatch.features !== undefined
+          ? { features: metaPatch.features }
+          : {}),
+        ...(metaPatch.featureOrder !== undefined
+          ? { featureOrder: metaPatch.featureOrder }
+          : {}),
+        ...(metaPatch.transitions !== undefined
+          ? { transitions: metaPatch.transitions }
+          : {}),
+        updatedAt: metaPatch.updatedAt || new Date().toISOString(),
+      };
+      if (metaPatch.unityLink === null) {
+        delete merged.unityLink;
+      }
+      const saved = await this.saveProjectUnlocked(merged);
+      return { id: saved.id, name: saved.name, updatedAt: saved.updatedAt };
+    }
+
+    const manifest = resolved.parsed as ShardedV2ProjectManifest;
+    const nextUpdatedAt = metaPatch.updatedAt || new Date().toISOString();
+    const nextManifest: ShardedV2ProjectManifest = {
+      ...manifest,
+      ...(metaPatch.name !== undefined ? { name: metaPatch.name } : {}),
+      ...(metaPatch.canvasConfig !== undefined
+        ? { canvasConfig: metaPatch.canvasConfig }
+        : {}),
+      ...(metaPatch.devicePresets !== undefined
+        ? { devicePresets: metaPatch.devicePresets }
+        : {}),
+      ...(metaPatch.activeDevicePresetId !== undefined
+        ? { activeDevicePresetId: metaPatch.activeDevicePresetId }
+        : {}),
+      ...(metaPatch.unityLink !== undefined && metaPatch.unityLink !== null
+        ? { unityLink: metaPatch.unityLink }
+        : {}),
+      ...(metaPatch.features !== undefined
+        ? { features: metaPatch.features }
+        : {}),
+      ...(metaPatch.featureOrder !== undefined
+        ? { featureOrder: metaPatch.featureOrder }
+        : {}),
+      ...(metaPatch.transitions !== undefined
+        ? { transitions: metaPatch.transitions }
+        : {}),
+      updatedAt: nextUpdatedAt,
+    };
+    if (metaPatch.unityLink === null) {
+      delete nextManifest.unityLink;
+    }
+
+    const validation = projectMetaValidationSchema.safeParse(nextManifest);
+    if (!validation.success) {
+      throw new Error(
+        `Project metadata validation failed: ${validation.error.issues
+          .map((i) => `${i.path.join('.')}: ${i.message}`)
+          .join('; ')}`
+      );
+    }
+
+    const manifestPath = path.join(resolved.projectDir, 'project.uistudio.json');
+    await this.writeTextIfChanged(
+      manifestPath,
+      stringifyGitFriendlyJson(nextManifest)
+    );
+    return {
+      id: nextManifest.id,
+      name: nextManifest.name,
+      updatedAt: nextUpdatedAt,
+    };
   }
 
   /**
@@ -1462,6 +1985,7 @@ export class LocalProjectStore {
 
       // 4g. Remove temporary backup folder now that migration is verified & committed
       await fs.rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
+      this.invalidateCacheUnderDir(projectDir);
 
       const afterMetrics = await this.measurePersistenceFiles(projectDir);
       return buildReport(
@@ -1503,6 +2027,14 @@ export class LocalProjectStore {
   }
 
   async saveProject(project: UIStudioProject): Promise<UIStudioProject> {
+    return this.withProjectWriteLock(project.id, () =>
+      this.saveProjectUnlocked(project)
+    );
+  }
+
+  private async saveProjectUnlocked(
+    project: UIStudioProject
+  ): Promise<UIStudioProject> {
     const validation = validateProject(project);
     if (!validation.success) {
       throw new Error(
@@ -1527,22 +2059,27 @@ export class LocalProjectStore {
     );
 
     const desiredAbsolutePaths = new Set<string>();
-    const shardWriteTasks: Promise<unknown>[] = [];
+    const shardEntries: Array<[string, string]> = [];
 
-    // 1. Write all shard files first (everything except project.uistudio.json)
+    // 1. Write all shard files first (everything except project.uistudio.json) with bounded concurrency
     for (const [relPath, content] of planned.files.entries()) {
       const fullPath = path.resolve(dir, relPath);
       desiredAbsolutePaths.add(fullPath);
       if (relPath === 'project.uistudio.json') continue;
-      shardWriteTasks.push(this.writeTextIfChanged(fullPath, content));
+      shardEntries.push([fullPath, content]);
     }
-    await Promise.all(shardWriteTasks);
+    await mapWithConcurrency(shardEntries, 24, ([fullPath, content]) =>
+      this.writeTextIfChanged(fullPath, content)
+    );
 
     // 2. Write lightweight sharded-v2 manifest atomically
     await this.writeTextIfChanged(
       this.getProjectFilePath(updated.id),
       planned.files.get('project.uistudio.json')!
     );
+
+    // Invalidate preserved pool cache so next incremental read sees fresh stat/blobs
+    this.preservedPoolCache.delete(updated.id);
 
     // 3. Remove stale/renamed/deleted JSON files (never touching binary local uploads in assets/sprites/ or assets/fonts/)
     const existingJsonFiles = await this.listProjectPersistenceJsonFiles(dir);
@@ -1754,6 +2291,17 @@ export class LocalProjectStore {
     updatedAt?: string,
     extraReferencedAssets?: ExtraReferencedAssetsInput
   ): Promise<{ screen: ScreenDocument; updatedAt: string; relPath: string } | null> {
+    return this.withProjectWriteLock(projectId, () =>
+      this.saveScreenUnlocked(projectId, screen, updatedAt, extraReferencedAssets)
+    );
+  }
+
+  private async saveScreenUnlocked(
+    projectId: string,
+    screen: ScreenDocument,
+    updatedAt?: string,
+    extraReferencedAssets?: ExtraReferencedAssetsInput
+  ): Promise<{ screen: ScreenDocument; updatedAt: string; relPath: string } | null> {
     const validation = screenDocumentSchema.safeParse(screen);
     if (!validation.success) {
       throw new Error(
@@ -1798,7 +2346,7 @@ export class LocalProjectStore {
           }
         }
       }
-      const saved = await this.saveProject(full);
+      const saved = await this.saveProjectUnlocked(full);
       const relPath = this.computeScreenRelPath(screen, saved.features);
       return { screen, updatedAt: saved.updatedAt, relPath };
     }
@@ -1893,6 +2441,12 @@ export class LocalProjectStore {
         }
       }
       manifest.preservedIndexFile = 'preserved/index.json';
+      await this.updatePreservedPoolCacheAfterWrite(
+        projectId,
+        dir,
+        poolFiles,
+        pool
+      );
     }
 
     // Persist any newly referenced Unity catalog assets
@@ -1953,6 +2507,17 @@ export class LocalProjectStore {
     updatedAt?: string,
     extraReferencedAssets?: ExtraReferencedAssetsInput
   ): Promise<{ prefab: PrefabAsset; updatedAt: string; relPath: string } | null> {
+    return this.withProjectWriteLock(projectId, () =>
+      this.saveTemplateUnlocked(projectId, prefab, updatedAt, extraReferencedAssets)
+    );
+  }
+
+  private async saveTemplateUnlocked(
+    projectId: string,
+    prefab: PrefabAsset,
+    updatedAt?: string,
+    extraReferencedAssets?: ExtraReferencedAssetsInput
+  ): Promise<{ prefab: PrefabAsset; updatedAt: string; relPath: string } | null> {
     const validation = prefabAssetSchema.safeParse(prefab);
     if (!validation.success) {
       throw new Error(
@@ -1996,7 +2561,7 @@ export class LocalProjectStore {
           }
         }
       }
-      const saved = await this.saveProject(full);
+      const saved = await this.saveProjectUnlocked(full);
       const relPath = this.computeTemplateRelPath(prefab);
       return { prefab, updatedAt: saved.updatedAt, relPath };
     }
@@ -2056,6 +2621,12 @@ export class LocalProjectStore {
         }
       }
       manifest.preservedIndexFile = 'preserved/index.json';
+      await this.updatePreservedPoolCacheAfterWrite(
+        projectId,
+        dir,
+        poolFiles,
+        pool
+      );
     }
 
     await this.mergeExtraReferencedAssetsIntoV2(
@@ -2087,12 +2658,15 @@ export class LocalProjectStore {
   }
 
   async deleteProject(projectId: string, unlinkOnly = false): Promise<void> {
-    const knownDir = this.getProjectDirIfKnown(projectId);
-    this.unregisterExternalProject(projectId);
-    if (unlinkOnly || !knownDir) return;
-    const dir = path.resolve(knownDir);
-    await fs.rm(dir, { recursive: true, force: true });
-    this.invalidateCacheUnderDir(dir);
+    return this.withProjectWriteLock(projectId, async () => {
+      const knownDir = this.getProjectDirIfKnown(projectId);
+      this.preservedPoolCache.delete(projectId);
+      this.unregisterExternalProject(projectId);
+      if (unlinkOnly || !knownDir) return;
+      const dir = path.resolve(knownDir);
+      await fs.rm(dir, { recursive: true, force: true });
+      this.invalidateCacheUnderDir(dir);
+    });
   }
 
   async saveLocalSprite(

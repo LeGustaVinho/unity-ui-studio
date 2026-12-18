@@ -19,8 +19,21 @@ export interface ExpandedTreeResult {
   >;
 }
 
-function deepClone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
+function cloneValue<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    const out = new Array(value.length);
+    for (let i = 0; i < value.length; i++) {
+      out[i] = cloneValue(value[i]);
+    }
+    return out as unknown as T;
+  }
+  const src = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(src)) {
+    out[key] = cloneValue(src[key]);
+  }
+  return out as T;
 }
 
 const NODE_REF_FIELDS = [
@@ -46,16 +59,37 @@ function remapComponentNodeRefs(
   components: UIComponent[],
   idMap: Map<string, string>
 ): UIComponent[] {
-  return components.map((comp) => {
-    const cloned = deepClone(comp) as unknown as Record<string, unknown>;
-    for (const field of NODE_REF_FIELDS) {
-      const current = cloned[field];
+  if (components.length === 0) return components;
+  let anyChanged = false;
+  const result = new Array<UIComponent>(components.length);
+  for (let i = 0; i < components.length; i++) {
+    const comp = components[i];
+    const rec = comp as unknown as Record<string, unknown>;
+    let compChanged = false;
+    for (let f = 0; f < NODE_REF_FIELDS.length; f++) {
+      const field = NODE_REF_FIELDS[f];
+      const current = rec[field];
       if (typeof current === 'string' && idMap.has(current)) {
-        cloned[field] = idMap.get(current);
+        compChanged = true;
+        break;
       }
     }
-    return cloned as unknown as UIComponent;
-  });
+    if (!compChanged) {
+      result[i] = comp;
+    } else {
+      anyChanged = true;
+      const cloned = { ...rec };
+      for (let f = 0; f < NODE_REF_FIELDS.length; f++) {
+        const field = NODE_REF_FIELDS[f];
+        const current = cloned[field];
+        if (typeof current === 'string' && idMap.has(current)) {
+          cloned[field] = idMap.get(current);
+        }
+      }
+      result[i] = cloned as unknown as UIComponent;
+    }
+  }
+  return anyChanged ? result : components;
 }
 
 function setNestedProperty(
@@ -66,16 +100,19 @@ function setNestedProperty(
   let cursor = target;
   for (let i = 0; i < pathParts.length - 1; i++) {
     const key = pathParts[i];
+    const existing = cursor[key];
     if (
-      cursor[key] === null ||
-      cursor[key] === undefined ||
-      typeof cursor[key] !== 'object'
+      existing === null ||
+      existing === undefined ||
+      typeof existing !== 'object'
     ) {
       cursor[key] = {};
+    } else {
+      cursor[key] = Array.isArray(existing) ? [...existing] : { ...(existing as Record<string, unknown>) };
     }
     cursor = cursor[key] as Record<string, unknown>;
   }
-  cursor[pathParts[pathParts.length - 1]] = deepClone(value);
+  cursor[pathParts[pathParts.length - 1]] = cloneValue(value);
 }
 
 /**
@@ -100,6 +137,7 @@ export function applyOverrideToNode(
   }
   if (path.startsWith('rectTransform.')) {
     const subParts = path.slice('rectTransform.'.length).split('.');
+    node.rectTransform = { ...node.rectTransform };
     setNestedProperty(
       node.rectTransform as unknown as Record<string, unknown>,
       subParts,
@@ -113,13 +151,16 @@ export function applyOverrideToNode(
     if (dotIdx === -1) return;
     const compType = rest.slice(0, dotIdx);
     const fieldParts = rest.slice(dotIdx + 1).split('.');
-    const comp = node.components.find((c) => c.type === compType);
-    if (comp) {
+    const compIdx = node.components.findIndex((c) => c.type === compType);
+    if (compIdx >= 0) {
+      const clonedComp = { ...node.components[compIdx] };
       setNestedProperty(
-        comp as unknown as Record<string, unknown>,
+        clonedComp as unknown as Record<string, unknown>,
         fieldParts,
         override.value
       );
+      node.components = node.components.slice();
+      node.components[compIdx] = clonedComp as UIComponent;
     }
   }
 }
@@ -128,6 +169,7 @@ export function applyOverrideToNode(
  * Expands all PrefabInstance nodes in a Screen/Popup/Prefab node dictionary into a
  * complete, flat, renderable UINode map with overrides applied and internal node references remapped.
  * Safe against circular prefab nesting.
+ * Uses structural sharing for non-prefab nodes so unchanged nodes retain exact referential identity.
  */
 export function expandNodeTreeWithPrefabs(
   rootNodeId: string,
@@ -137,6 +179,9 @@ export function expandNodeTreeWithPrefabs(
 ): ExpandedTreeResult {
   const expandedNodes: Record<string, UINode> = {};
   const instanceOwnership: ExpandedTreeResult['instanceOwnership'] = {};
+  // Cache expanded inner prefab definitions within this call so N instances of the same prefab expand once
+  const innerPrefabCache =
+    visitedPrefabIds.size === 0 ? new Map<string, ExpandedTreeResult>() : null;
 
   function expandNode(nodeId: string, parentId: string | null): void {
     const raw = sourceNodes[nodeId];
@@ -147,26 +192,30 @@ export function expandNodeTreeWithPrefabs(
       const prefab = prefabs[prefabId];
       if (!prefab || visitedPrefabIds.has(prefabId)) {
         // Fallback: keep node as-is if prefab missing or cyclic
-        const fallback = deepClone(raw);
-        fallback.parentId = parentId;
-        expandedNodes[fallback.id] = fallback;
+        expandedNodes[raw.id] =
+          raw.parentId === parentId ? raw : { ...raw, parentId };
         return;
       }
 
-      const nextVisited = new Set(visitedPrefabIds);
-      nextVisited.add(prefabId);
-
-      // Recursively expand nested prefabs inside the prefab definition first
-      const innerExpanded = expandNodeTreeWithPrefabs(
-        prefab.rootNodeId,
-        prefab.nodes,
-        prefabs,
-        nextVisited
-      );
+      let innerExpanded = innerPrefabCache?.get(prefabId);
+      if (!innerExpanded) {
+        const nextVisited = new Set(visitedPrefabIds);
+        nextVisited.add(prefabId);
+        // Recursively expand nested prefabs inside the prefab definition first
+        innerExpanded = expandNodeTreeWithPrefabs(
+          prefab.rootNodeId,
+          prefab.nodes,
+          prefabs,
+          nextVisited
+        );
+        innerPrefabCache?.set(prefabId, innerExpanded);
+      }
 
       // Build deterministic ID map for every node inside this prefab instance
+      const innerNodeEntries = Object.entries(innerExpanded.nodes);
       const idMap = new Map<string, string>();
-      for (const srcId of Object.keys(innerExpanded.nodes)) {
+      for (let i = 0; i < innerNodeEntries.length; i++) {
+        const srcId = innerNodeEntries[i][0];
         if (srcId === prefab.rootNodeId) {
           idMap.set(srcId, raw.id);
         } else {
@@ -174,57 +223,83 @@ export function expandNodeTreeWithPrefabs(
         }
       }
 
-      // Instantiate every node of the prefab
-      for (const [srcId, srcNode] of Object.entries(innerExpanded.nodes)) {
+      // Index overrides by targetSourceNodeId for O(1) lookup instead of O(nodes * overrides)
+      let overridesByTarget: Map<string, PropertyOverride[]> | null = null;
+      if (overrides.length > 0) {
+        overridesByTarget = new Map();
+        for (let i = 0; i < overrides.length; i++) {
+          const ov = overrides[i];
+          const list = overridesByTarget.get(ov.targetSourceNodeId);
+          if (list) {
+            list.push(ov);
+          } else {
+            overridesByTarget.set(ov.targetSourceNodeId, [ov]);
+          }
+        }
+      }
+
+      // Instantiate every node of the prefab with structural sharing
+      for (let i = 0; i < innerNodeEntries.length; i++) {
+        const [srcId, srcNode] = innerNodeEntries[i];
         const mappedId = idMap.get(srcId)!;
         const isRoot = srcId === prefab.rootNodeId;
-        const clone = deepClone(srcNode);
-        clone.id = mappedId;
-        clone.sourcePrefabNodeId = srcId;
-        clone.parentId = isRoot
-          ? parentId
-          : srcNode.parentId
-            ? (idMap.get(srcNode.parentId) ?? raw.id)
-            : raw.id;
-        clone.childrenIds = srcNode.childrenIds
-          .map((cid) => idMap.get(cid))
-          .filter((cid): cid is string => Boolean(cid));
-        clone.components = remapComponentNodeRefs(clone.components, idMap);
+        const mappedChildren: string[] = [];
+        for (let c = 0; c < srcNode.childrenIds.length; c++) {
+          const mappedCid = idMap.get(srcNode.childrenIds[c]);
+          if (mappedCid) mappedChildren.push(mappedCid);
+        }
+        let components = remapComponentNodeRefs(srcNode.components, idMap);
+
+        const instNode: UINode = {
+          ...srcNode,
+          id: mappedId,
+          sourcePrefabNodeId: srcId,
+          parentId: isRoot
+            ? parentId
+            : srcNode.parentId
+              ? (idMap.get(srcNode.parentId) ?? raw.id)
+              : raw.id,
+          childrenIds: mappedChildren,
+          components,
+        };
 
         if (isRoot) {
           // Instance root preserves its own scene placement, name, active state, prefabInstance metadata,
           // plus any extra children manually attached to the instance.
-          clone.name = raw.name;
-          clone.active = raw.active;
-          clone.locked = raw.locked;
-          clone.rectTransform = deepClone(raw.rectTransform);
-          clone.prefabInstance = deepClone(raw.prefabInstance);
+          instNode.name = raw.name;
+          instNode.active = raw.active;
+          instNode.locked = raw.locked;
+          instNode.rectTransform = raw.rectTransform;
+          instNode.prefabInstance = raw.prefabInstance;
           if (raw.components.length > 0) {
-            // Merge any extra components attached specifically on the instance root
-            for (const extraComp of raw.components) {
-              const existingIdx = clone.components.findIndex(
+            components = components.slice();
+            for (let e = 0; e < raw.components.length; e++) {
+              const extraComp = raw.components[e];
+              const existingIdx = components.findIndex(
                 (c) => c.type === extraComp.type
               );
               if (existingIdx >= 0) {
-                clone.components[existingIdx] = deepClone(extraComp);
+                components[existingIdx] = extraComp;
               } else {
-                clone.components.push(deepClone(extraComp));
+                components.push(extraComp);
               }
             }
+            instNode.components = components;
           }
           if (raw.childrenIds.length > 0) {
-            clone.childrenIds = [...clone.childrenIds, ...raw.childrenIds];
+            instNode.childrenIds = [...mappedChildren, ...raw.childrenIds];
           }
         }
 
-        // Apply matching overrides
-        for (const ov of overrides) {
-          if (ov.targetSourceNodeId === srcId) {
-            applyOverrideToNode(clone, ov);
+        // Apply matching overrides (mutates only cloned sub-objects via applyOverrideToNode)
+        const matchingOverrides = overridesByTarget?.get(srcId);
+        if (matchingOverrides) {
+          for (let o = 0; o < matchingOverrides.length; o++) {
+            applyOverrideToNode(instNode, matchingOverrides[o]);
           }
         }
 
-        expandedNodes[mappedId] = clone;
+        expandedNodes[mappedId] = instNode;
         instanceOwnership[mappedId] = {
           instanceRootId: raw.id,
           prefabId,
@@ -234,17 +309,17 @@ export function expandNodeTreeWithPrefabs(
       }
 
       // Expand any custom children attached directly under the prefab instance
-      for (const extraChildId of raw.childrenIds) {
-        expandNode(extraChildId, raw.id);
+      for (let i = 0; i < raw.childrenIds.length; i++) {
+        expandNode(raw.childrenIds[i], raw.id);
       }
       return;
     }
 
-    const cloned = deepClone(raw);
-    cloned.parentId = parentId;
-    expandedNodes[cloned.id] = cloned;
-    for (const childId of raw.childrenIds) {
-      expandNode(childId, raw.id);
+    // Structural sharing for regular non-prefab nodes: zero cloning when parentId already matches!
+    expandedNodes[raw.id] =
+      raw.parentId === parentId ? raw : { ...raw, parentId };
+    for (let i = 0; i < raw.childrenIds.length; i++) {
+      expandNode(raw.childrenIds[i], raw.id);
     }
   }
 

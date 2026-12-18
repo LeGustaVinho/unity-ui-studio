@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { SpriteRect } from '@unity-ui-studio/schema';
 import { Image as ImageIcon } from 'lucide-react';
+import { useProcessedSpriteUrl } from '../../utils/visualAssetCache';
 
 export interface SpriteThumbnailProps {
   url?: string;
@@ -14,9 +15,10 @@ export interface SpriteThumbnailProps {
 
 /**
  * Unified Sprite thumbnail renderer supporting both standard image URLs and
- * Unity multi-sprite sheets cropped by `spriteRect`.
+ * Unity multi-sprite sheets cropped by `spriteRect` into a cached 96px GPU bitmap
+ * (eliminating synchronous 4K sprite-sheet SVG decoding on every visible tile).
  */
-export const SpriteThumbnail: React.FC<SpriteThumbnailProps> = ({
+export const SpriteThumbnail: React.FC<SpriteThumbnailProps> = React.memo(({
   url,
   alt,
   spriteRect,
@@ -25,11 +27,22 @@ export const SpriteThumbnail: React.FC<SpriteThumbnailProps> = ({
   showFallbackText = false,
   iconClassName = 'w-4 h-4',
 }) => {
-  const [failed, setFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [blobFailedUrl, setBlobFailedUrl] = useState<string | null>(null);
+  const failed = Boolean(url && failedUrl === url);
 
-  useEffect(() => {
-    setFailed(false);
-  }, [url]);
+  const hasSubRect = Boolean(
+    spriteRect && spriteRect.width > 0 && spriteRect.height > 0
+  );
+  const croppedThumbUrl = useProcessedSpriteUrl(
+    url,
+    spriteRect,
+    1,
+    1,
+    1,
+    Boolean(url && !failed && hasSubRect),
+    96
+  );
 
   if (!url || failed) {
     return (
@@ -44,7 +57,19 @@ export const SpriteThumbnail: React.FC<SpriteThumbnailProps> = ({
     );
   }
 
-  if (spriteRect && spriteRect.width > 0 && spriteRect.height > 0) {
+  if (hasSubRect && spriteRect) {
+    if (croppedThumbUrl && croppedThumbUrl !== blobFailedUrl) {
+      return (
+        <img
+          src={croppedThumbUrl}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          onError={() => setBlobFailedUrl(croppedThumbUrl)}
+          className={`${className} object-contain pointer-events-none select-none`}
+        />
+      );
+    }
     return (
       <svg
         viewBox={`0 0 ${spriteRect.width} ${spriteRect.height}`}
@@ -66,6 +91,7 @@ export const SpriteThumbnail: React.FC<SpriteThumbnailProps> = ({
             width={spriteRect.textureWidth}
             height={spriteRect.textureHeight}
             preserveAspectRatio="none"
+            onError={() => setFailedUrl(url)}
           />
         </svg>
       </svg>
@@ -78,8 +104,8 @@ export const SpriteThumbnail: React.FC<SpriteThumbnailProps> = ({
       alt={alt}
       loading="lazy"
       decoding="async"
-      onError={() => setFailed(true)}
+      onError={() => setFailedUrl(url)}
       className={`${className} object-contain pointer-events-none select-none`}
     />
   );
-};
+});

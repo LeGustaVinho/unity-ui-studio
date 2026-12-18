@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import type { CommentCategory, ScreenComment, ScreenDocument } from '@unity-ui-studio/schema';
 import {
   Activity,
@@ -42,9 +43,11 @@ interface CommentListItem {
   targetNodeName: string | null;
 }
 
-export const CommentsPanel: React.FC = () => {
+export const CommentsPanel: React.FC = React.memo(() => {
   const { locale, t } = useI18n();
-  const project = useStudioStore((s) => s.project);
+  const screens = useStudioStore((s) => s.project.screens);
+  const features = useStudioStore((s) => s.project.features);
+  const prefabs = useStudioStore((s) => s.project.prefabs);
   const activeScreenId = useStudioStore((s) => s.activeScreenId);
   const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
   const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
@@ -66,6 +69,7 @@ export const CommentsPanel: React.FC = () => {
   const deleteScreenComment = useStudioStore((s) => s.deleteScreenComment);
   const focusComment = useStudioStore((s) => s.focusComment);
 
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
   const [scope, setScope] = useState<'screen' | 'project'>('screen');
   const [statusFilter, setStatusFilter] = useState<'open' | 'resolved' | 'all'>('open');
   const [categoryFilter, setCategoryFilter] = useState<CommentCategory | 'all'>('all');
@@ -80,16 +84,14 @@ export const CommentsPanel: React.FC = () => {
     setAuthorDraft(commentAuthor);
   }, [commentAuthor]);
 
-  const activeScreen = activeScreenId ? project.screens[activeScreenId] : null;
+  const activeScreen = activeScreenId ? screens[activeScreenId] : null;
   const activeView = getScreenVariantView(activeScreen, activeAlternativeId);
+  const activeViewRootId = activeView?.rootNodeId ?? null;
+  const activeViewNodes = activeView?.nodes ?? null;
   const activeExpanded = useMemo(() => {
-    if (editingPrefabId || !activeView) return null;
-    return getCachedExpandedTree(
-      activeView.rootNodeId,
-      activeView.nodes,
-      project.prefabs
-    );
-  }, [editingPrefabId, activeView, project.prefabs]);
+    if (editingPrefabId || !activeViewRootId || !activeViewNodes) return null;
+    return getCachedExpandedTree(activeViewRootId, activeViewNodes, prefabs);
+  }, [editingPrefabId, activeViewRootId, activeViewNodes, prefabs]);
   const selectedNodeId = selectedNodeIds[0] ?? null;
   const canAttachSelectedNode = Boolean(
     !editingPrefabId &&
@@ -110,25 +112,29 @@ export const CommentsPanel: React.FC = () => {
         ? activeScreen
           ? [activeScreen]
           : []
-        : Object.values(project.screens);
+        : Object.values(screens);
 
     for (const sc of screensToInspect) {
-      const featName = project.features[sc.featureId]?.name ?? t('common.feature');
-      for (const comment of sc.comments ?? []) {
+      if (!sc.comments || sc.comments.length === 0) continue;
+      const featName = features[sc.featureId]?.name ?? t('common.feature');
+      const isCurrentActiveScreen = sc.id === activeScreenId;
+      for (const comment of sc.comments) {
         const alt =
           comment.alternativeId && sc.alternatives?.[comment.alternativeId]
             ? sc.alternatives[comment.alternativeId]
             : null;
-        const viewRootId = alt ? alt.rootNodeId : sc.rootNodeId;
         const viewNodes = alt ? alt.nodes : sc.nodes;
         let resolvedNodeName: string | null = null;
         if (comment.nodeId) {
           if (viewNodes[comment.nodeId]) {
             resolvedNodeName = viewNodes[comment.nodeId].name;
-          } else if (comment.nodeId.includes('::')) {
-            const exp = getCachedExpandedTree(viewRootId, viewNodes, project.prefabs);
-            resolvedNodeName =
-              exp.nodes[comment.nodeId]?.name ?? comment.nodeNameSnapshot ?? null;
+          } else if (
+            isCurrentActiveScreen &&
+            activeExpanded &&
+            (comment.alternativeId || null) === (activeAlternativeId || null) &&
+            activeExpanded.nodes[comment.nodeId]
+          ) {
+            resolvedNodeName = activeExpanded.nodes[comment.nodeId].name;
           } else {
             resolvedNodeName = comment.nodeNameSnapshot ?? null;
           }
@@ -151,7 +157,16 @@ export const CommentsPanel: React.FC = () => {
       }
       return b.comment.createdAt.localeCompare(a.comment.createdAt);
     });
-  }, [scope, activeScreen, project.screens, project.features, project.prefabs, t]);
+  }, [
+    scope,
+    activeScreen,
+    activeScreenId,
+    activeAlternativeId,
+    activeExpanded,
+    screens,
+    features,
+    t,
+  ]);
 
   const openCount = useMemo(
     () => allItems.filter((i) => !i.comment.resolved).length,
@@ -183,6 +198,13 @@ export const CommentsPanel: React.FC = () => {
       return hay.includes(q);
     });
   }, [allItems, statusFilter, categoryFilter, searchQuery]);
+
+  const commentVirtualizer = useVirtualizer({
+    count: filteredItems.length,
+    getScrollElement: () => listScrollRef.current,
+    estimateSize: () => 104,
+    overscan: 6,
+  });
 
   const handleQuickCreate = () => {
     if (!activeScreen || !quickBody.trim()) return;
@@ -480,8 +502,8 @@ export const CommentsPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Comments List */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
+      {/* Comments List (virtualized for projects with hundreds of comments) */}
+      <div ref={listScrollRef} className="flex-1 min-h-0 overflow-y-auto p-2">
         {filteredItems.length === 0 ? (
           <div className="px-3 py-8 text-center space-y-2 text-zinc-500 text-xs">
             <MessageSquarePlus className="w-6 h-6 mx-auto text-zinc-600" />
@@ -491,15 +513,27 @@ export const CommentsPanel: React.FC = () => {
             </p>
           </div>
         ) : (
-          filteredItems.map((item) => {
-            const { screen, comment, targetNodeName, alternativeName, alternativeKind } =
-              item;
-            const style = COMMENT_CATEGORY_STYLES[comment.category];
-            const isSelected = activeCommentId === comment.id;
-            return (
-              <div
-                key={comment.id}
-                data-testid={`comment-list-item-${comment.id}`}
+          <div
+            className="relative w-full"
+            style={{ height: `${commentVirtualizer.getTotalSize()}px` }}
+          >
+            {commentVirtualizer.getVirtualItems().map((vi) => {
+              const item = filteredItems[vi.index];
+              if (!item) return null;
+              const { screen, comment, targetNodeName, alternativeName, alternativeKind } =
+                item;
+              const style = COMMENT_CATEGORY_STYLES[comment.category];
+              const isSelected = activeCommentId === comment.id;
+              return (
+                <div
+                  key={comment.id}
+                  data-index={vi.index}
+                  ref={commentVirtualizer.measureElement}
+                  className="absolute left-0 right-0 pb-2"
+                  style={{ transform: `translateY(${vi.start}px)` }}
+                >
+                <div
+                  data-testid={`comment-list-item-${comment.id}`}
                 onClick={() => focusComment(screen.id, comment.id)}
                 onContextMenu={(e) => {
                   openContextMenuFromEvent(
@@ -643,10 +677,12 @@ export const CommentsPanel: React.FC = () => {
                   )}
                 </div>
               </div>
+              </div>
             );
-          })
+          })}
+          </div>
         )}
       </div>
     </div>
   );
-};
+});

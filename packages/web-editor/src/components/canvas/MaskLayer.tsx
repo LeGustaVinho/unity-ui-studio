@@ -21,19 +21,28 @@ export interface ResolvedMaskingConfig {
   antiAliasingThreshold: number;
 }
 
+const maskingConfigCache = new WeakMap<UINode, ResolvedMaskingConfig | null>();
+const softMaskableCache = new WeakMap<UINode, SoftMaskableComponent | null>();
+const maskingShapeCache = new WeakMap<UINode, MaskingShapeComponent | null>();
+
 /**
  * Resolves effective Mask / SoftMask configuration for a node, including
  * backward-compatible detection of already-synced prefabs where SoftMask
  * was originally exported as a `Mask` with `supportedComponentExtras.Mask.actualTypeName`.
+ * Memoized in a WeakMap keyed by immutable UINode to eliminate repeated JSON.parse().
  */
 export function resolveNodeMaskingConfig(
   node: UINode
 ): ResolvedMaskingConfig | null {
+  if (maskingConfigCache.has(node)) {
+    return maskingConfigCache.get(node) ?? null;
+  }
+  let result: ResolvedMaskingConfig | null = null;
   const softMask = node.components.find(
     (c): c is SoftMaskComponent => c.type === 'SoftMask' && c.enabled
   );
   if (softMask) {
-    return {
+    result = {
       kind: 'SoftMask',
       showMaskGraphic:
         softMask.maskingMode === 'AntiAliasing' ? false : softMask.showMaskGraphic,
@@ -41,100 +50,115 @@ export function resolveNodeMaskingConfig(
       softnessRange: softMask.softnessRange,
       antiAliasingThreshold: softMask.antiAliasingThreshold,
     };
-  }
-
-  const mask = node.components.find(
-    (c): c is MaskComponent => c.type === 'Mask' && c.enabled
-  );
-  if (mask) {
-    const extraMask = node.unityPreservedData?.supportedComponentExtras?.['Mask'];
-    const actualType = extraMask?.actualTypeName ?? '';
-    if (actualType.includes('Coffee.UISoftMask.SoftMask')) {
-      let mode: 'SoftMasking' | 'AntiAliasing' | 'Normal' = 'SoftMasking';
-      let softMin = 0;
-      let softMax = 1;
-      let aaThresh = 0;
-      if (extraMask?.serializedJson) {
-        try {
-          const parsed = JSON.parse(extraMask.serializedJson);
-          const mb = parsed?.MonoBehaviour ?? parsed;
-          if (mb?.m_MaskingMode === 1) mode = 'AntiAliasing';
-          else if (mb?.m_MaskingMode === 2) mode = 'Normal';
-          if (typeof mb?.m_SoftnessRange?.m_Min === 'number')
-            softMin = mb.m_SoftnessRange.m_Min;
-          if (typeof mb?.m_SoftnessRange?.m_Max === 'number')
-            softMax = mb.m_SoftnessRange.m_Max;
-          if (typeof mb?.m_AntiAliasingThreshold === 'number')
-            aaThresh = mb.m_AntiAliasingThreshold;
-        } catch {
-          // keep defaults
+  } else {
+    const mask = node.components.find(
+      (c): c is MaskComponent => c.type === 'Mask' && c.enabled
+    );
+    if (mask) {
+      const extraMask = node.unityPreservedData?.supportedComponentExtras?.['Mask'];
+      const actualType = extraMask?.actualTypeName ?? '';
+      if (actualType.includes('Coffee.UISoftMask.SoftMask')) {
+        let mode: 'SoftMasking' | 'AntiAliasing' | 'Normal' = 'SoftMasking';
+        let softMin = 0;
+        let softMax = 1;
+        let aaThresh = 0;
+        if (extraMask?.serializedJson) {
+          try {
+            const parsed = JSON.parse(extraMask.serializedJson);
+            const mb = parsed?.MonoBehaviour ?? parsed;
+            if (mb?.m_MaskingMode === 1) mode = 'AntiAliasing';
+            else if (mb?.m_MaskingMode === 2) mode = 'Normal';
+            if (typeof mb?.m_SoftnessRange?.m_Min === 'number')
+              softMin = mb.m_SoftnessRange.m_Min;
+            if (typeof mb?.m_SoftnessRange?.m_Max === 'number')
+              softMax = mb.m_SoftnessRange.m_Max;
+            if (typeof mb?.m_AntiAliasingThreshold === 'number')
+              aaThresh = mb.m_AntiAliasingThreshold;
+          } catch {
+            // keep defaults
+          }
         }
+        result = {
+          kind: 'SoftMask',
+          showMaskGraphic: mode === 'AntiAliasing' ? false : mask.showMaskGraphic,
+          maskingMode: mode,
+          softnessRange: { min: softMin, max: softMax },
+          antiAliasingThreshold: aaThresh,
+        };
+      } else {
+        result = {
+          kind: 'Mask',
+          showMaskGraphic: mask.showMaskGraphic,
+          maskingMode: 'Normal',
+          softnessRange: { min: 0, max: 1 },
+          antiAliasingThreshold: 0,
+        };
       }
-      return {
-        kind: 'SoftMask',
-        showMaskGraphic: mode === 'AntiAliasing' ? false : mask.showMaskGraphic,
-        maskingMode: mode,
-        softnessRange: { min: softMin, max: softMax },
-        antiAliasingThreshold: aaThresh,
-      };
     }
-
-    return {
-      kind: 'Mask',
-      showMaskGraphic: mask.showMaskGraphic,
-      maskingMode: 'Normal',
-      softnessRange: { min: 0, max: 1 },
-      antiAliasingThreshold: 0,
-    };
   }
-
-  return null;
+  maskingConfigCache.set(node, result);
+  return result;
 }
 
 /**
  * Resolves SoftMaskable settings on a node, with backward-compatible fallback
  * for prefabs where SoftMaskable was preserved inside `customComponents`.
+ * Memoized in a WeakMap keyed by immutable UINode to eliminate repeated JSON.parse().
  */
 export function resolveNodeSoftMaskable(
   node?: UINode | null
 ): SoftMaskableComponent | null {
   if (!node) return null;
+  if (softMaskableCache.has(node)) {
+    return softMaskableCache.get(node) ?? null;
+  }
+  let result: SoftMaskableComponent | null = null;
   const direct = node.components.find(
     (c): c is SoftMaskableComponent => c.type === 'SoftMaskable' && c.enabled
   );
-  if (direct) return direct;
-
-  const preserved = node.unityPreservedData?.customComponents?.find(
-    (cc) =>
-      cc.shortName === 'SoftMaskable' ||
-      cc.typeName.includes('Coffee.UISoftMask.SoftMaskable')
-  );
-  if (!preserved?.serializedJson) return null;
-  try {
-    const parsed = JSON.parse(preserved.serializedJson);
-    const mb = parsed?.MonoBehaviour ?? parsed;
-    if (mb?.m_Enabled === false) return null;
-    return {
-      type: 'SoftMaskable',
-      enabled: true,
-      ignoreSelf: Boolean(mb?.m_IgnoreSelf),
-      ignoreChildren: Boolean(mb?.m_IgnoreChildren),
-      power: typeof mb?.m_Power === 'number' ? mb.m_Power : 1,
-    };
-  } catch {
-    return null;
+  if (direct) {
+    result = direct;
+  } else {
+    const preserved = node.unityPreservedData?.customComponents?.find(
+      (cc) =>
+        cc.shortName === 'SoftMaskable' ||
+        cc.typeName.includes('Coffee.UISoftMask.SoftMaskable')
+    );
+    if (preserved?.serializedJson) {
+      try {
+        const parsed = JSON.parse(preserved.serializedJson);
+        const mb = parsed?.MonoBehaviour ?? parsed;
+        if (mb?.m_Enabled !== false) {
+          result = {
+            type: 'SoftMaskable',
+            enabled: true,
+            ignoreSelf: Boolean(mb?.m_IgnoreSelf),
+            ignoreChildren: Boolean(mb?.m_IgnoreChildren),
+            power: typeof mb?.m_Power === 'number' ? mb.m_Power : 1,
+          };
+        }
+      } catch {
+        // keep null
+      }
+    }
   }
+  softMaskableCache.set(node, result);
+  return result;
 }
 
 export function resolveNodeMaskingShape(
   node?: UINode | null
 ): MaskingShapeComponent | null {
   if (!node) return null;
-  return (
+  if (maskingShapeCache.has(node)) {
+    return maskingShapeCache.get(node) ?? null;
+  }
+  const result =
     node.components.find(
       (c): c is MaskingShapeComponent => c.type === 'MaskingShape' && c.enabled
-    ) ?? null
-  );
+    ) ?? null;
+  maskingShapeCache.set(node, result);
+  return result;
 }
 
 interface MaskGraphicProps {
@@ -320,7 +344,7 @@ interface MaskLayerProps {
  * binary stencil thresholding (`Mask` / `Normal`), soft alpha `softnessRange`
  * (`SoftMask`), and child `MaskingShape` (Additive/Subtract) support.
  */
-export const MaskLayer: React.FC<MaskLayerProps> = ({
+export const MaskLayer: React.FC<MaskLayerProps> = React.memo(({
   config,
   imgComp,
   sprite,
@@ -338,6 +362,48 @@ export const MaskLayer: React.FC<MaskLayerProps> = ({
   const subtractInvertFilterId = `uistudio_mask_inv_${uid}`;
   const safeW = Math.max(0.01, width);
   const safeH = Math.max(0.01, height);
+
+  const hasChildShapes = Boolean(maskingShapes && maskingShapes.length > 0);
+  const hasBorder =
+    sprite.border.left > 0 ||
+    sprite.border.right > 0 ||
+    sprite.border.top > 0 ||
+    sprite.border.bottom > 0;
+
+  // GPU fast path for simple uncropped SoftMask (default softnessRange [0,1], no sub-shapes):
+  // CSS mask-image stays on the GPU compositor during 60 FPS pan/zoom without inline SVG filters!
+  if (
+    config.kind === 'SoftMask' &&
+    config.maskingMode === 'SoftMasking' &&
+    config.softnessRange.min <= 0.001 &&
+    config.softnessRange.max >= 0.999 &&
+    !hasChildShapes &&
+    !sprite.spriteRect &&
+    sprite.url &&
+    (imgComp.imageType === 'Simple' || (imgComp.imageType === 'Sliced' && !hasBorder))
+  ) {
+    const maskUrl = `url("${sprite.url}")`;
+    const maskSize = imgComp.preserveAspect ? 'contain' : '100% 100%';
+    return (
+      <div
+        data-visual-asset-url={sprite.url}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          WebkitMaskImage: maskUrl,
+          maskImage: maskUrl,
+          WebkitMaskSize: maskSize,
+          maskSize,
+          WebkitMaskPosition: 'center',
+          maskPosition: 'center',
+          WebkitMaskRepeat: 'no-repeat',
+          maskRepeat: 'no-repeat',
+        }}
+      >
+        {children}
+      </div>
+    );
+  }
 
   const additiveShapes =
     config.kind === 'SoftMask' && maskingShapes
@@ -540,4 +606,4 @@ export const MaskLayer: React.FC<MaskLayerProps> = ({
       </div>
     </>
   );
-};
+});

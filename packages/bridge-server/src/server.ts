@@ -32,6 +32,7 @@ import { tBridge } from './i18n.js';
 import {
   type ExtraReferencedAssetsInput,
   LocalProjectStore,
+  type ProjectMetaPatch,
 } from './projectStore.js';
 import { ensureWorkspaceGitignore } from './workspaceGitignore.js';
 import { UnityCatalogManager } from './unityCatalogManager.js';
@@ -277,7 +278,10 @@ export function createBridgeServer(options: BridgeServerOptions) {
   const hydrateProjectAssets = (project: UIStudioProject): UIStudioProject => {
     const fallbackUnityPath =
       getEffectiveUnityDefaults().projectPath ?? options.defaultUnityProjectPath;
-    unityCatalog.hydrateFromProject(project, fallbackUnityPath);
+    const added = unityCatalog.hydrateFromProject(project, fallbackUnityPath);
+    if (added > 0) {
+      missingUnityGuidExpiry.clear();
+    }
     for (const s of Object.values(project.assets?.sprites ?? {})) {
       if (s.source === 'unity-sync' && s.unityGuid) {
         s.url = `/api/unity/asset/${s.unityGuid}`;
@@ -295,21 +299,40 @@ export function createBridgeServer(options: BridgeServerOptions) {
     return project;
   };
 
+  let hydrateAllInFlight: Promise<void> | null = null;
+  let hydrateGeneration = 0;
+  const missingUnityGuidExpiry = new Map<string, number>();
+  const MISSING_UNITY_GUID_TTL_MS = 15_000;
+
   const hydrateAllStoredProjects = async () => {
-    if (!activeStore) return;
-    try {
-      const fallbackUnityPath =
-        getEffectiveUnityDefaults().projectPath ?? options.defaultUnityProjectPath;
-      const summaries = await activeStore.listProjects();
-      for (const s of summaries) {
-        const loaded = await activeStore.loadProject(s.id);
-        if (loaded) {
-          unityCatalog.hydrateFromProject(loaded, fallbackUnityPath);
+    const store = activeStore;
+    if (!store) return;
+    if (hydrateAllInFlight) return hydrateAllInFlight;
+    const myGen = hydrateGeneration;
+    let runPromise: Promise<void> | null = null;
+    runPromise = (async () => {
+      try {
+        const fallbackUnityPath =
+          getEffectiveUnityDefaults().projectPath ?? options.defaultUnityProjectPath;
+        const summaries = await store.listProjects();
+        for (const s of summaries) {
+          if (myGen !== hydrateGeneration) return;
+          const loaded = await store.loadProjectAssetsOnly(s.id);
+          if (myGen !== hydrateGeneration) return;
+          if (loaded) {
+            unityCatalog.hydrateFromProject(loaded, fallbackUnityPath);
+          }
+        }
+      } catch {
+        // ignore startup hydration error
+      } finally {
+        if (hydrateAllInFlight === runPromise) {
+          hydrateAllInFlight = null;
         }
       }
-    } catch {
-      // ignore startup hydration error
-    }
+    })();
+    hydrateAllInFlight = runPromise;
+    return runPromise;
   };
 
   const getFallbackCacheRoot = () =>
@@ -334,6 +357,9 @@ export function createBridgeServer(options: BridgeServerOptions) {
   };
 
   const applyProjectsRoot = async (nextRoot: string | null) => {
+    hydrateGeneration++;
+    hydrateAllInFlight = null;
+    missingUnityGuidExpiry.clear();
     activeProjectsRoot = nextRoot;
     unityCatalog.resetActiveState();
     const externalDirs = getExternalProjectDirs(configFilePath);
@@ -582,6 +608,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         scanFolders,
         configFilePath
       );
+      missingUnityGuidExpiry.clear();
       const unityDefaults = getEffectiveUnityDefaults();
       res.json({
         ok: true,
@@ -1024,37 +1051,70 @@ export function createBridgeServer(options: BridgeServerOptions) {
   app.get('/api/projects/:id/screens/:screenId', async (req, res) => {
     const store = requireStore(req, res);
     if (!store) return;
-    const project = await store.loadProject(req.params.id);
-    if (!project) {
+    const loaded = await store.loadScreen(req.params.id, req.params.screenId);
+    if (!loaded) {
       res
         .status(404)
         .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
       return;
     }
-    const screen = project.screens?.[req.params.screenId];
-    if (!screen) {
+    if (!loaded.screen) {
       res.status(404).json({ error: 'Screen not found' });
       return;
     }
-    res.json({ screen, updatedAt: project.updatedAt });
+    res.json({ screen: loaded.screen, updatedAt: loaded.updatedAt });
   });
 
   app.get('/api/projects/:id/templates/:templateId', async (req, res) => {
     const store = requireStore(req, res);
     if (!store) return;
-    const project = await store.loadProject(req.params.id);
-    if (!project) {
+    const loaded = await store.loadTemplate(req.params.id, req.params.templateId);
+    if (!loaded) {
       res
         .status(404)
         .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
       return;
     }
-    const prefab = project.prefabs?.[req.params.templateId];
-    if (!prefab) {
+    if (!loaded.prefab) {
       res.status(404).json({ error: 'Template not found' });
       return;
     }
-    res.json({ prefab, updatedAt: project.updatedAt });
+    res.json({ prefab: loaded.prefab, updatedAt: loaded.updatedAt });
+  });
+
+  app.put('/api/projects/:id/meta', async (req, res) => {
+    const store = requireStore(req, res);
+    if (!store) return;
+    try {
+      const meta = (req.body?.meta ?? req.body ?? {}) as ProjectMetaPatch;
+      const saved = await store.saveProjectMeta(req.params.id, meta);
+      if (!saved) {
+        res
+          .status(404)
+          .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
+        return;
+      }
+      if (meta.name !== undefined) {
+        const projectDir = store.getProjectDirIfKnown(saved.id);
+        if (projectDir) {
+          await recordRecentProject(
+            { id: saved.id, name: saved.name, dirPath: projectDir },
+            configFilePath
+          ).catch(() => undefined);
+        }
+      }
+      if (meta.unityLink !== undefined) {
+        missingUnityGuidExpiry.clear();
+      }
+      broadcast('project:saved', {
+        projectId: saved.id,
+        updatedAt: saved.updatedAt,
+        originClientId: getOriginClientId(req),
+      });
+      res.json({ ok: true, id: saved.id, updatedAt: saved.updatedAt });
+    } catch (err) {
+      res.status(400).json({ error: String(err) });
+    }
   });
 
   app.put('/api/projects/:id', async (req, res) => {
@@ -1066,6 +1126,8 @@ export function createBridgeServer(options: BridgeServerOptions) {
         ...project,
         id: req.params.id,
       });
+      // Always hydrate Unity asset GUID index even when ?ack=1 omits full response echo
+      const hydrated = hydrateProjectAssets(saved);
       const projectDir = store.getProjectDirIfKnown(saved.id);
       if (projectDir) {
         await recordRecentProject(
@@ -1078,11 +1140,54 @@ export function createBridgeServer(options: BridgeServerOptions) {
         updatedAt: saved.updatedAt,
         originClientId: getOriginClientId(req),
       });
-      res.json({ project: hydrateProjectAssets(saved) });
+      if (req.query.ack === '1' || req.query.ack === 'true') {
+        res.json({ ok: true, id: saved.id, updatedAt: saved.updatedAt });
+        return;
+      }
+      res.json({ project: hydrated });
     } catch (err) {
       res.status(400).json({ error: String(err) });
     }
   });
+
+  interface IndexedCatalogLookup {
+    spritesById: Map<string, SpriteAsset>;
+    fontsById: Map<string, FontAsset>;
+    atlasesById: Map<string, SpriteAtlasAsset>;
+    atlasesBySpriteId: Map<string, SpriteAtlasAsset[]>;
+  }
+  const catalogLookupCache = new WeakMap<object, IndexedCatalogLookup>();
+
+  const getCatalogLookup = (
+    activeCat: NonNullable<ReturnType<typeof unityCatalog.getActiveCatalog>>
+  ): IndexedCatalogLookup => {
+    let cached = catalogLookupCache.get(activeCat);
+    if (cached) return cached;
+    const spritesById = new Map<string, SpriteAsset>();
+    const fontsById = new Map<string, FontAsset>();
+    const atlasesById = new Map<string, SpriteAtlasAsset>();
+    const atlasesBySpriteId = new Map<string, SpriteAtlasAsset[]>();
+    for (const sp of activeCat.sprites) {
+      spritesById.set(sp.id, sp);
+    }
+    for (const fn of activeCat.fonts) {
+      fontsById.set(fn.id, fn);
+    }
+    for (const at of activeCat.spriteAtlases ?? []) {
+      atlasesById.set(at.id, at);
+      for (const sid of at.spriteIds ?? []) {
+        let arr = atlasesBySpriteId.get(sid);
+        if (!arr) {
+          arr = [];
+          atlasesBySpriteId.set(sid, arr);
+        }
+        arr.push(at);
+      }
+    }
+    cached = { spritesById, fontsById, atlasesById, atlasesBySpriteId };
+    catalogLookupCache.set(activeCat, cached);
+    return cached;
+  };
 
   const collectExtraAssetsForNodes = (
     nodesMaps: Array<ScreenDocument['nodes']>,
@@ -1114,19 +1219,32 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
     const activeCat = unityCatalog.getActiveCatalog();
     if (activeCat) {
-      for (const sp of activeCat.sprites) {
-        if (spriteIds.has(sp.id) && !spritesById.has(sp.id)) {
-          spritesById.set(sp.id, sp);
+      const lookup = getCatalogLookup(activeCat);
+      for (const sid of spriteIds) {
+        if (!spritesById.has(sid)) {
+          const sp = lookup.spritesById.get(sid);
+          if (sp) spritesById.set(sid, sp);
         }
       }
-      for (const fn of activeCat.fonts) {
-        if (fontIds.has(fn.id) && !fontsById.has(fn.id)) {
-          fontsById.set(fn.id, fn);
+      for (const fid of fontIds) {
+        if (!fontsById.has(fid)) {
+          const fn = lookup.fontsById.get(fid);
+          if (fn) fontsById.set(fid, fn);
         }
       }
-      for (const at of activeCat.spriteAtlases ?? []) {
-        const hasKeptSprite = at.spriteIds.some((sid) => spriteIds.has(sid));
-        if ((atlasIds.has(at.id) || hasKeptSprite) && !atlasesById.has(at.id)) {
+      const candidateAtlases = new Set<SpriteAtlasAsset>();
+      for (const aid of atlasIds) {
+        const at = lookup.atlasesById.get(aid);
+        if (at) candidateAtlases.add(at);
+      }
+      for (const sid of spriteIds) {
+        const list = lookup.atlasesBySpriteId.get(sid);
+        if (list) {
+          for (const at of list) candidateAtlases.add(at);
+        }
+      }
+      for (const at of candidateAtlases) {
+        if (!atlasesById.has(at.id)) {
           atlasesById.set(at.id, {
             ...at,
             spriteIds: at.spriteIds.filter((sid) => spriteIds.has(sid)),
@@ -1517,6 +1635,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
     }
     try {
       const catalog = await syncOrchestrator.receiveDelta(parsed.data);
+      missingUnityGuidExpiry.clear();
       res.json({
         ok: true,
         source: catalog.source,
@@ -1576,6 +1695,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
     }
     try {
       const { catalog, stats } = await syncOrchestrator.commitDeltaSession(parsed.data);
+      missingUnityGuidExpiry.clear();
       res.json({
         ok: true,
         source: catalog.source,
@@ -1647,6 +1767,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
       return;
     }
     const updated = unityCatalog.setFullCatalog(parsed.data);
+    missingUnityGuidExpiry.clear();
     broadcast('unity:catalog-updated', {
       source: updated.source,
       spriteCount: updated.sprites.length,
@@ -1723,6 +1844,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
           req.body,
           entry?.absolutePath
         );
+        missingUnityGuidExpiry.delete(guid);
         res.json({ ok: true, meta });
       } catch (err) {
         res.status(500).json({ error: String(err) });
@@ -1732,17 +1854,31 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
   app.get('/api/unity/asset/:guid', async (req, res) => {
     const locale = getRequestLocale(req);
-    let entry = unityCatalog.getAssetByGuid(req.params.guid);
+    const guid = req.params.guid;
+    let entry = unityCatalog.getAssetByGuid(guid);
     if (!entry) {
-      await hydrateAllStoredProjects();
-      entry = unityCatalog.getAssetByGuid(req.params.guid);
+      const negativeExpiry = missingUnityGuidExpiry.get(guid);
+      if (!negativeExpiry || Date.now() > negativeExpiry) {
+        await hydrateAllStoredProjects();
+        entry = unityCatalog.getAssetByGuid(guid);
+        if (!entry) {
+          // Bound negative cache size
+          if (missingUnityGuidExpiry.size > 4000) {
+            missingUnityGuidExpiry.clear();
+          }
+          missingUnityGuidExpiry.set(guid, Date.now() + MISSING_UNITY_GUID_TTL_MS);
+        } else {
+          missingUnityGuidExpiry.delete(guid);
+        }
+      }
     }
     if (!entry) {
       // Even without disk index, allow serving a Unity-uploaded rasterized cache PNG if present
       const cachedOnly = activeRasterCache
-        ? await activeRasterCache.getCachedPngIfValid(req.params.guid)
+        ? await activeRasterCache.getCachedPngIfValid(guid)
         : null;
       if (cachedOnly) {
+        missingUnityGuidExpiry.delete(guid);
         res.type('image/png');
         res.sendFile(cachedOnly.pngPath, { dotfiles: 'allow' });
         return;

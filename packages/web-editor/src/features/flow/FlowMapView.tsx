@@ -12,11 +12,7 @@ import {
   ReactFlow,
   useReactFlow,
 } from '@xyflow/react';
-import {
-  computeCanvasMetrics,
-  expandNodeTreeWithPrefabs,
-  resolveTreeLayout,
-} from '@unity-ui-studio/layout-engine';
+import { computeCanvasMetrics } from '@unity-ui-studio/layout-engine';
 import {
   FlowViewMode,
   getScreenVariantView,
@@ -24,7 +20,11 @@ import {
 } from '../../store/useStudioStore';
 import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { confirmAndDeleteScreens } from '../../utils/screenDeletion';
-import { ScreenFlowNode, ScreenFlowNodeData } from './ScreenFlowNode';
+import {
+  type FlowTargetSummary,
+  ScreenFlowNode,
+  ScreenFlowNodeData,
+} from './ScreenFlowNode';
 import {
   FlowObstacleBox,
   FlowTransitionEdge,
@@ -37,7 +37,10 @@ import {
   estimateFlowNodeSize,
   type FlowNodeSize,
 } from '../../utils/flowAutoArrange';
-import { measureBrowserText } from '../../utils/textMeasure';
+import {
+  getCachedExpandedTree,
+  getCachedResolvedLayout,
+} from '../../utils/layoutCache';
 import {
   Copy,
   Crosshair,
@@ -260,50 +263,59 @@ export const FlowMapView: React.FC = () => {
     [selectedScreenIds, visibleScreenIds]
   );
 
-  // Fast map of button counts & button display names for visible screens
+  const [dragPositions, setDragPositions] = useState<
+    Record<string, { x: number; y: number }>
+  >({});
+  const dragSnapshotPushedRef = React.useRef(false);
+
+  // Clear transient local drag positions when project or feature filter changes
+  useEffect(() => {
+    setDragPositions({});
+    dragSnapshotPushedRef.current = false;
+  }, [project.id, flowFilterFeatureId]);
+
+  // Fast map of button counts for visible screens using shared WeakMap layoutCache
+  // (avoids 600k-entry all-node Map rebuilds; button names for edges are resolved O(1) per transition!)
   const screenButtonMeta = useMemo(() => {
     const countByScreen: Record<string, number> = {};
-    const namesByKey = new Map<string, string>();
     for (const sc of visibleScreens) {
       const rawPreviewAlt = previewAltByScreen[sc.id] ?? null;
       const activePreviewAlt =
         rawPreviewAlt && sc.alternatives?.[rawPreviewAlt] ? rawPreviewAlt : null;
       const view = getScreenVariantView(sc, activePreviewAlt);
       if (view) {
-        const expanded = expandNodeTreeWithPrefabs(
+        const expanded = getCachedExpandedTree(
           view.rootNodeId,
           view.nodes,
           project.prefabs
         );
-        const btns = Object.values(expanded.nodes).filter((n) =>
-          n.components.some((c) => c.type === 'Button' && c.enabled)
-        );
-        countByScreen[sc.id] = btns.length;
-        for (const b of btns) {
-          namesByKey.set(`${sc.id}:${activePreviewAlt ?? ''}:${b.id}`, b.name);
-        }
-      }
-      // Also index non-previewed variants lightly if needed by labels
-      const defaultView = getScreenVariantView(sc, null);
-      if (defaultView) {
-        for (const n of Object.values(defaultView.nodes)) {
-          if (!namesByKey.has(`${sc.id}::${n.id}`)) {
-            namesByKey.set(`${sc.id}::${n.id}`, n.name);
+        let btnCount = 0;
+        for (const n of Object.values(expanded.nodes)) {
+          if (n.components.some((c) => c.type === 'Button' && c.enabled)) {
+            btnCount++;
           }
         }
-      }
-      for (const altId of Object.keys(sc.alternatives ?? {})) {
-        const altView = getScreenVariantView(sc, altId);
-        if (!altView) continue;
-        for (const n of Object.values(altView.nodes)) {
-          if (!namesByKey.has(`${sc.id}:${altId}:${n.id}`)) {
-            namesByKey.set(`${sc.id}:${altId}:${n.id}`, n.name);
-          }
-        }
+        countByScreen[sc.id] = btnCount;
       }
     }
-    return { countByScreen, namesByKey };
+    return { countByScreen };
   }, [visibleScreens, previewAltByScreen, project.prefabs]);
+
+  // Pre-group transitions by screenId so each ScreenFlowNode only receives its relevant transitions
+  const transitionsByScreenId = useMemo(() => {
+    const map = new Map<string, typeof transitionsList>();
+    for (const tr of transitionsList) {
+      const srcList = map.get(tr.sourceScreenId);
+      if (srcList) srcList.push(tr);
+      else map.set(tr.sourceScreenId, [tr]);
+      if (tr.targetScreenId && tr.targetScreenId !== tr.sourceScreenId) {
+        const dstList = map.get(tr.targetScreenId);
+        if (dstList) dstList.push(tr);
+        else map.set(tr.targetScreenId, [tr]);
+      }
+    }
+    return map;
+  }, [transitionsList]);
 
   // Effective card sizes per visible screen (preferring actual DOM measurements when available)
   const effectiveSizeByScreen = useMemo(() => {
@@ -331,43 +343,73 @@ export const FlowMapView: React.FC = () => {
     screenButtonMeta.countByScreen,
   ]);
 
-  const nodes: Node<ScreenFlowNodeData>[] = useMemo(() => {
-    return visibleScreens.map((screen) => {
+  const emptyTransitionsRef = useRef<typeof transitionsList>([]);
+
+  // Memoize per-screen node data separately from live dragPositions so dragging 1 card
+  // does not allocate fresh data objects and defeat React.memo on all other visible cards!
+  const nodeDataByScreenId = useMemo(() => {
+    const out: Record<string, ScreenFlowNodeData> = {};
+    for (const screen of visibleScreens) {
       const feat = project.features[screen.featureId];
       const rawPreviewAlt = previewAltByScreen[screen.id] ?? null;
       const previewAltId =
         rawPreviewAlt && screen.alternatives?.[rawPreviewAlt]
           ? rawPreviewAlt
           : null;
-      return {
-        id: screen.id,
-        type: 'screenFlowNode',
-        selected: selectedScreenIdSet.has(screen.id),
-        position: screen.flowPosition ?? { x: 80, y: 80 },
-        data: {
-          screen,
-          featureName: feat?.name ?? t('common.feature'),
-          featureColor: feat?.color ?? '#3b82f6',
-          transitions: transitionsList,
-          visibleScreenIds,
-          previewAltId,
-          flowViewMode,
-          onChangePreviewAlt: handleChangePreviewAlt,
-        },
+      const screenTransitions =
+        transitionsByScreenId.get(screen.id) ?? emptyTransitionsRef.current;
+      const targetSummaryByTransitionId: Record<string, FlowTargetSummary> = {};
+      for (const tr of screenTransitions) {
+        if (!tr.targetScreenId) continue;
+        const targetScreen = project.screens[tr.targetScreenId];
+        if (!targetScreen) continue;
+        const targetAlt = tr.targetAlternativeId
+          ? targetScreen.alternatives?.[tr.targetAlternativeId]
+          : undefined;
+        targetSummaryByTransitionId[tr.id] = {
+          targetId: targetScreen.id,
+          targetName: targetScreen.name,
+          targetX: targetScreen.flowPosition?.x ?? 0,
+          ...(targetAlt
+            ? { targetAltName: targetAlt.name, targetAltKind: targetAlt.kind }
+            : {}),
+        };
+      }
+      out[screen.id] = {
+        screen,
+        featureName: feat?.name ?? t('common.feature'),
+        featureColor: feat?.color ?? '#3b82f6',
+        transitions: screenTransitions,
+        targetSummaryByTransitionId,
+        visibleScreenIds,
+        previewAltId,
+        flowViewMode,
+        onChangePreviewAlt: handleChangePreviewAlt,
       };
-    });
+    }
+    return out;
   }, [
     visibleScreens,
     visibleScreenIds,
     project.features,
-    transitionsList,
-    selectedScreenIdSet,
+    project.screens,
+    transitionsByScreenId,
     previewAltByScreen,
     flowViewMode,
     handleChangePreviewAlt,
     locale,
     t,
   ]);
+
+  const nodes: Node<ScreenFlowNodeData>[] = useMemo(() => {
+    return visibleScreens.map((screen) => ({
+      id: screen.id,
+      type: 'screenFlowNode',
+      selected: selectedScreenIdSet.has(screen.id),
+      position: dragPositions[screen.id] ?? screen.flowPosition ?? { x: 80, y: 80 },
+      data: nodeDataByScreenId[screen.id],
+    }));
+  }, [visibleScreens, selectedScreenIdSet, dragPositions, nodeDataByScreenId]);
 
   const edges: Edge<FlowTransitionEdgeData>[] = useMemo(() => {
     const visibleTransitions = transitionsList.filter(
@@ -391,7 +433,7 @@ export const FlowMapView: React.FC = () => {
         : null;
 
     const obstacleBoxes: FlowObstacleBox[] = visibleScreens.map((sc) => {
-      const p = sc.flowPosition ?? { x: 80, y: 80 };
+      const p = dragPositions[sc.id] ?? sc.flowPosition ?? { x: 80, y: 80 };
       const sz = effectiveSizeByScreen[sc.id] ?? {
         width: DEFAULT_FLOW_NODE_WIDTH,
         height: 460,
@@ -452,8 +494,12 @@ export const FlowMapView: React.FC = () => {
       const defaultLabel = dstAlt ? `${baseLabel} · ${dstAlt.name}` : baseLabel;
       const edgeLabel = customLabel ?? defaultLabel;
 
-      const srcPos = srcScreen?.flowPosition ?? { x: 80, y: 80 };
-      const dstPos = dstScreen?.flowPosition ?? { x: 80, y: 80 };
+      const srcPos =
+        dragPositions[tr.sourceScreenId] ??
+        srcScreen?.flowPosition ?? { x: 80, y: 80 };
+      const dstPos =
+        dragPositions[tr.targetScreenId!] ??
+        dstScreen?.flowPosition ?? { x: 80, y: 80 };
       const srcSize = effectiveSizeByScreen[tr.sourceScreenId] ?? {
         width: DEFAULT_FLOW_NODE_WIDTH,
         height: 460,
@@ -478,10 +524,21 @@ export const FlowMapView: React.FC = () => {
       const detourSlot = detourBucketCounts.get(detourBucketKey) ?? 0;
       detourBucketCounts.set(detourBucketKey, detourSlot + 1);
 
-      const buttonName =
-        screenButtonMeta.namesByKey.get(
-          `${tr.sourceScreenId}:${srcAltId ?? ''}:${tr.sourceButtonNodeId}`
-        ) ?? null;
+      const srcView = getScreenVariantView(srcScreen, srcAltId);
+      let buttonName: string | null = null;
+      if (srcView && tr.sourceButtonNodeId) {
+        const directNode = srcView.nodes[tr.sourceButtonNodeId];
+        if (directNode) {
+          buttonName = directNode.name;
+        } else {
+          const exp = getCachedExpandedTree(
+            srcView.rootNodeId,
+            srcView.nodes,
+            project.prefabs
+          );
+          buttonName = exp.nodes[tr.sourceButtonNodeId]?.name ?? null;
+        }
+      }
       const targetSummary = dstScreen
         ? dstAlt
           ? `${dstScreen.name} · ${dstAlt.name}`
@@ -499,7 +556,7 @@ export const FlowMapView: React.FC = () => {
         target: tr.targetScreenId!,
         targetHandle,
         label: edgeLabel,
-        animated: isPopup || Boolean(dstAlt),
+        animated: isFocused,
         zIndex:
           flowViewMode === 'view'
             ? isFocused
@@ -547,16 +604,15 @@ export const FlowMapView: React.FC = () => {
     visibleScreens,
     visibleScreenIds,
     project.screens,
+    project.prefabs,
     previewAltByScreen,
     flowViewMode,
     focusedEdgeId,
     effectiveSizeByScreen,
-    screenButtonMeta.namesByKey,
+    dragPositions,
     locale,
     t,
   ]);
-
-  const dragSnapshotPushedRef = React.useRef(false);
 
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
@@ -564,21 +620,35 @@ export const FlowMapView: React.FC = () => {
       const nextSelected = new Set(useStudioStore.getState().selectedScreenIds);
       const dimUpdates: Record<string, FlowNodeSize> = {};
       let hasDimUpdate = false;
+      const liveDragUpdates: Record<string, { x: number; y: number }> = {};
+      let hasLiveDrag = false;
+      const committedPositions: Record<string, { x: number; y: number }> = {};
+      let hasCommittedDrag = false;
+      const directPositionUpdates: Record<string, { x: number; y: number }> = {};
+      let hasDirectPositions = false;
+      const clearedDragIds: string[] = [];
 
       for (const ch of changes) {
-        if (ch.type === 'position' && ch.position && ch.dragging) {
-          if (!dragSnapshotPushedRef.current) {
-            dragSnapshotPushedRef.current = true;
-            useStudioStore.getState().pushHistorySnapshot();
+        if (ch.type === 'position') {
+          if (ch.dragging === true && ch.position) {
+            if (!dragSnapshotPushedRef.current) {
+              dragSnapshotPushedRef.current = true;
+              useStudioStore.getState().pushHistorySnapshot();
+            }
+            liveDragUpdates[ch.id] = ch.position;
+            hasLiveDrag = true;
+          } else if (ch.dragging === false) {
+            dragSnapshotPushedRef.current = false;
+            clearedDragIds.push(ch.id);
+            if (ch.position) {
+              committedPositions[ch.id] = ch.position;
+              hasCommittedDrag = true;
+            }
+          } else if (ch.position) {
+            // Non-drag programmatic / keyboard nudge position change
+            directPositionUpdates[ch.id] = ch.position;
+            hasDirectPositions = true;
           }
-          updateScreenFlowPosition(ch.id, ch.position);
-        } else if (
-          ch.type === 'position' &&
-          ch.position &&
-          ch.dragging === false
-        ) {
-          dragSnapshotPushedRef.current = false;
-          updateScreenFlowPosition(ch.id, ch.position);
         } else if (ch.type === 'select') {
           hasSelectionChange = true;
           if (ch.selected) nextSelected.add(ch.id);
@@ -595,6 +665,22 @@ export const FlowMapView: React.FC = () => {
           };
           hasDimUpdate = true;
         }
+      }
+
+      if (hasCommittedDrag) {
+        // Single batched commit for multi-node drops (snapshot already pushed on drag start)
+        updateScreenFlowPositions(committedPositions, { skipHistory: true });
+      }
+      if (hasDirectPositions) {
+        updateScreenFlowPositions(directPositionUpdates, { skipHistory: false });
+      }
+
+      if (hasLiveDrag || clearedDragIds.length > 0) {
+        setDragPositions((prev) => {
+          const next = { ...prev, ...liveDragUpdates };
+          for (const cid of clearedDragIds) delete next[cid];
+          return next;
+        });
       }
 
       if (hasDimUpdate) {
@@ -620,7 +706,7 @@ export const FlowMapView: React.FC = () => {
         setSelectedScreenIds(Array.from(nextSelected), { focus: true });
       }
     },
-    [updateScreenFlowPosition, setSelectedScreenIds]
+    [updateScreenFlowPositions, setSelectedScreenIds]
   );
 
   const onConnect = useCallback(
@@ -720,7 +806,7 @@ export const FlowMapView: React.FC = () => {
         rawPreviewAlt && sc.alternatives?.[rawPreviewAlt] ? rawPreviewAlt : null;
       const view = getScreenVariantView(sc, activePreviewAlt);
       if (!view) continue;
-      const expanded = expandNodeTreeWithPrefabs(
+      const expanded = getCachedExpandedTree(
         view.rootNodeId,
         view.nodes,
         project.prefabs
@@ -730,19 +816,15 @@ export const FlowMapView: React.FC = () => {
       );
       const layout =
         flowViewMode === 'view'
-          ? resolveTreeLayout(
+          ? getCachedResolvedLayout(
               view.rootNodeId,
               expanded.nodes,
-              {
-                x: canvasMetrics.canvasWidth,
-                y: canvasMetrics.canvasHeight,
-              },
-              {
-                sprites: project.assets.sprites,
-                fonts: project.assets.fonts,
-                referencePixelsPerUnit: canvasMetrics.referencePixelsPerUnit,
-                measureText: measureBrowserText,
-              }
+              canvasMetrics.canvasWidth,
+              canvasMetrics.canvasHeight,
+              canvasMetrics.referencePixelsPerUnit,
+              project.assets.sprites,
+              project.assets.fonts,
+              project.assets.tmpStyles
             )
           : null;
 
@@ -816,6 +898,8 @@ export const FlowMapView: React.FC = () => {
     });
 
     // Single atomic undoable update for all screen/popup positions
+    setDragPositions({});
+    dragSnapshotPushedRef.current = false;
     updateScreenFlowPositions(nextPositions, { skipHistory: false });
     window.requestAnimationFrame(() => {
       controllerRef.current?.fitToViewport(240);
@@ -829,6 +913,7 @@ export const FlowMapView: React.FC = () => {
     project.prefabs,
     project.assets.sprites,
     project.assets.fonts,
+    project.assets.tmpStyles,
     project.screens,
     flowFilterFeatureId,
     flowViewMode,
@@ -1568,6 +1653,7 @@ export const FlowMapView: React.FC = () => {
               }
             })();
           }}
+          onlyRenderVisibleElements
           fitView
           minZoom={0.2}
           maxZoom={1.5}

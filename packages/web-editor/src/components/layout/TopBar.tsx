@@ -141,17 +141,28 @@ function DeviceCategoryIcon({
   return <Sliders className={className} />;
 }
 
-export const TopBar: React.FC = () => {
+export const TopBar: React.FC = React.memo(() => {
   const { t } = useI18n();
-  const project = useStudioStore((s) => s.project);
+  // Granular Zustand selectors so TopBar never re-renders during node drag/edits!
+  const projectId = useStudioStore((s) => s.project.id);
+  const projectName = useStudioStore((s) => s.project.name);
+  const devicePresets = useStudioStore((s) => s.project.devicePresets);
+  const activeDevicePresetId = useStudioStore(
+    (s) => s.project.activeDevicePresetId
+  );
+  const canvasConfig = useStudioStore((s) => s.project.canvasConfig);
+  const unityLinkPath = useStudioStore((s) => s.project.unityLink?.projectPath);
+  const activeViewOpenComments = useStudioStore((s) => {
+    if (s.editingPrefabId || !s.activeScreenId) return 0;
+    const sc = s.project.screens[s.activeScreenId];
+    return countOpenComments(sc, s.activeAlternativeId);
+  });
   const mode = useStudioStore((s) => s.mode);
   const advancedMode = useStudioStore((s) => s.advancedMode);
   const activeTool = useStudioStore((s) => s.activeTool);
   const showAnchors = useStudioStore((s) => s.showAnchors);
   const showGrid = useStudioStore((s) => s.showGrid);
   const showComments = useStudioStore((s) => s.showComments);
-  const activeScreenId = useStudioStore((s) => s.activeScreenId);
-  const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
   const editingPrefabId = useStudioStore((s) => s.editingPrefabId);
   const pastLen = useStudioStore((s) => s.past.length);
   const futureLen = useStudioStore((s) => s.future.length);
@@ -241,14 +252,9 @@ export const TopBar: React.FC = () => {
     return () => window.removeEventListener('mousedown', onPointerDown);
   }, [projectsMenuOpen, deviceMenuOpen]);
 
-  const activeScreen = activeScreenId ? project.screens[activeScreenId] : null;
-  const activeViewOpenComments = editingPrefabId
-    ? 0
-    : countOpenComments(activeScreen, activeAlternativeId);
-
   const activePreset =
-    project.devicePresets.find((d) => d.id === project.activeDevicePresetId) ??
-    project.devicePresets[0];
+    devicePresets.find((d) => d.id === activeDevicePresetId) ??
+    devicePresets[0];
   const activePresetLabel = activePreset
     ? LOCALIZED_DEVICE_PRESET_KEYS[activePreset.id]
       ? t(LOCALIZED_DEVICE_PRESET_KEYS[activePreset.id])
@@ -258,17 +264,22 @@ export const TopBar: React.FC = () => {
     ? formatAspectRatio(activePreset.width, activePreset.height)
     : '';
 
-  const groupedPresets: Array<{
-    category: DevicePreset['category'];
-    label: string;
-    items: DevicePreset[];
-  }> = (['mobile', 'tablet', 'desktop', 'custom'] as const)
-    .map((cat) => ({
-      category: cat,
-      label: t(`screens.category.${cat}` as TranslationKey),
-      items: project.devicePresets.filter((p) => p.category === cat),
-    }))
-    .filter((g) => g.items.length > 0);
+  const groupedPresets = React.useMemo<
+    Array<{
+      category: DevicePreset['category'];
+      label: string;
+      items: DevicePreset[];
+    }>
+  >(() => {
+    if (!deviceMenuOpen) return [];
+    return (['mobile', 'tablet', 'desktop', 'custom'] as const)
+      .map((cat) => ({
+        category: cat,
+        label: t(`screens.category.${cat}` as TranslationKey),
+        items: devicePresets.filter((p) => p.category === cat),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [deviceMenuOpen, devicePresets, t]);
 
   const handleHeaderBackgroundContextMenu = (e: React.MouseEvent) => {
     openContextMenuFromEvent(e, [
@@ -538,14 +549,14 @@ export const TopBar: React.FC = () => {
   };
 
   const handleDevicePillContextMenu = (e: React.MouseEvent) => {
-    const presetItems: ContextMenuEntry[] = project.devicePresets.map((d) => {
+    const presetItems: ContextMenuEntry[] = devicePresets.map((d) => {
       const presetKey = LOCALIZED_DEVICE_PRESET_KEYS[d.id];
       const label = presetKey ? t(presetKey) : d.name;
       return {
         type: 'item',
         id: `preset-${d.id}`,
         label: `${label} (${d.width}×${d.height})`,
-        checked: d.id === project.activeDevicePresetId,
+        checked: d.id === activeDevicePresetId,
         onSelect: () => setActiveDevicePreset(d.id),
       };
     });
@@ -577,7 +588,7 @@ export const TopBar: React.FC = () => {
 
   const handleSyncButtonContextMenu = (e: React.MouseEvent) => {
     const unityPath = (
-      project.unityLink?.projectPath ??
+      unityLinkPath ??
       defaultUnityProjectPath ??
       ''
     ).trim();
@@ -657,7 +668,7 @@ export const TopBar: React.FC = () => {
           onContextMenu={handleCurrentProjectContextMenu}
           className="flex items-center gap-1 px-1.5 py-1 rounded hover:bg-zinc-800 text-xs font-medium text-zinc-100 cursor-pointer"
         >
-          <span className="max-w-[130px] truncate">{project.name}</span>
+          <span className="max-w-[130px] truncate">{projectName}</span>
           <FolderOpen className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
         </button>
 
@@ -752,7 +763,7 @@ export const TopBar: React.FC = () => {
               </div>
               {projectList.length === 0 ? (
                 <div className="px-2 py-1.5 text-xs text-zinc-400">
-                  {t('topBar.currentProject', { name: project.name })}
+                  {t('topBar.currentProject', { name: projectName })}
                 </div>
               ) : (
                 <div className="space-y-0.5 max-h-48 overflow-y-auto">
@@ -761,7 +772,7 @@ export const TopBar: React.FC = () => {
                       key={p.id}
                       onContextMenu={(e) => handleProjectRowContextMenu(e, p)}
                       className={`group flex items-center gap-1 rounded hover:bg-zinc-700/70 ${
-                        p.id === project.id ? 'bg-blue-600/20 text-blue-300' : 'text-zinc-200'
+                        p.id === projectId ? 'bg-blue-600/20 text-blue-300' : 'text-zinc-200'
                       }`}
                     >
                       <button
@@ -1127,8 +1138,8 @@ export const TopBar: React.FC = () => {
                 title={t('topBar.configureCanvasTooltip')}
                 className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-400/40 text-indigo-200 font-medium cursor-pointer whitespace-nowrap"
               >
-                {project.canvasConfig.referenceResolution.x}×
-                {project.canvasConfig.referenceResolution.y}
+                {canvasConfig.referenceResolution.x}×
+                {canvasConfig.referenceResolution.y}
               </button>
             )}
           </div>
@@ -1144,7 +1155,7 @@ export const TopBar: React.FC = () => {
                     const presetKey = LOCALIZED_DEVICE_PRESET_KEYS[d.id];
                     const label = presetKey ? t(presetKey) : d.name;
                     const ratio = formatAspectRatio(d.width, d.height);
-                    const isActive = d.id === project.activeDevicePresetId;
+                    const isActive = d.id === activeDevicePresetId;
                     return (
                       <button
                         key={d.id}
@@ -1218,7 +1229,7 @@ export const TopBar: React.FC = () => {
             </div>
 
             <CanvasSettingsFields
-              config={project.canvasConfig}
+              config={canvasConfig}
               onChange={updateCanvasConfig}
             />
           </div>
@@ -1334,4 +1345,4 @@ export const TopBar: React.FC = () => {
       </div>
     </header>
   );
-};
+});
