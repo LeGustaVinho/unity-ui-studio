@@ -4,6 +4,7 @@ import {
   classifyWheelGesture,
   computeAnchoredZoom,
   computeFitViewport,
+  computePlayFitScale,
   computeStepZoom,
   computeZoomFactorFromWheel,
   computeZoomToSelection,
@@ -398,6 +399,79 @@ describe('viewportNavigation — Figma-style MacBook trackpad & mouse navigation
 
       store.setNavigationInputMode('auto');
       expect(useStudioStore.getState().navigationInputMode).toBe('auto');
+    });
+
+    it('scales Play Mode device canvas to fill 100% of available stage while preserving aspect ratio', () => {
+      // Portrait 9:18 device in wide desktop stage -> fills 100% height
+      const portraitScale = computePlayFitScale({
+        stageWidth: 1600,
+        stageHeight: 960,
+        canvasWidth: 1080,
+        canvasHeight: 2160,
+      });
+      expect(portraitScale).toBeCloseTo(960 / 2160, 6);
+      expect(2160 * portraitScale).toBeCloseTo(960, 5);
+      expect(1080 * portraitScale).toBeCloseTo(480, 5);
+
+      // Landscape 16:9 device in 1600x960 stage -> fills 100% width
+      const landscapeScale = computePlayFitScale({
+        stageWidth: 1600,
+        stageHeight: 960,
+        canvasWidth: 1920,
+        canvasHeight: 1080,
+      });
+      expect(landscapeScale).toBeCloseTo(1600 / 1920, 6);
+      expect(1920 * landscapeScale).toBeCloseTo(1600, 5);
+      expect(1080 * landscapeScale).toBeCloseTo(900, 5);
+
+      // Small device scales up above 1.0x to fill large stage
+      const smallDeviceScale = computePlayFitScale({
+        stageWidth: 1600,
+        stageHeight: 960,
+        canvasWidth: 390,
+        canvasHeight: 844,
+      });
+      expect(smallDeviceScale).toBeGreaterThan(1);
+      expect(844 * smallDeviceScale).toBeCloseTo(960, 5);
+
+      // Narrow stage constrains width without clipping
+      const narrowScale = computePlayFitScale({
+        stageWidth: 400,
+        stageHeight: 960,
+        canvasWidth: 1080,
+        canvasHeight: 1920,
+      });
+      expect(1080 * narrowScale).toBeCloseTo(400, 5);
+
+      // Zero/unmeasured stage falls back safely to a positive finite scale
+      const fallbackScale = computePlayFitScale({
+        stageWidth: 0,
+        stageHeight: 0,
+        canvasWidth: 1080,
+        canvasHeight: 2160,
+      });
+      expect(fallbackScale).toBeCloseTo(640 / 2160, 6);
+
+      // Non-finite inputs never produce NaN/Infinity
+      const nonFiniteScale = computePlayFitScale({
+        stageWidth: 1200,
+        stageHeight: 800,
+        canvasWidth: Number.NaN,
+        canvasHeight: Number.NaN,
+        padding: Number.NaN,
+      });
+      expect(Number.isFinite(nonFiniteScale)).toBe(true);
+      expect(nonFiniteScale).toBeGreaterThan(0);
+
+      // Optional padding shrinks both sides symmetrically
+      const paddedScale = computePlayFitScale({
+        stageWidth: 1020,
+        stageHeight: 820,
+        canvasWidth: 1000,
+        canvasHeight: 800,
+        padding: 10,
+      });
+      expect(paddedScale).toBeCloseTo(1, 6);
     });
   });
 });

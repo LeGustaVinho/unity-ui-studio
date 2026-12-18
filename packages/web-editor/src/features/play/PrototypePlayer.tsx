@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   computeCanvasMetrics,
   expandNodeTreeWithPrefabs,
@@ -32,10 +32,14 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { copyTextToClipboard } from '../../utils/clipboard';
+import { computePlayFitScale } from '../../utils/viewportNavigation';
 import {
   ContextMenuEntry,
   openContextMenuFromEvent,
 } from '../../store/useContextMenuStore';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export const PrototypePlayer: React.FC = () => {
   const { t } = useI18n();
@@ -536,12 +540,50 @@ export const PrototypePlayer: React.FC = () => {
     );
   };
 
-  const maxPreviewH = 640;
-  const maxPreviewW = 460;
-  const fitScale = Math.min(
-    maxPreviewW / metrics.canvasWidth,
-    maxPreviewH / metrics.canvasHeight
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>(
+    { width: 0, height: 0 }
   );
+
+  useIsomorphicLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    const updateSize = (width: number, height: number) => {
+      setStageSize((prev) =>
+        prev.width === width && prev.height === height
+          ? prev
+          : { width, height }
+      );
+    };
+
+    const readRectSize = () => {
+      const rect = el.getBoundingClientRect();
+      updateSize(rect.width, rect.height);
+    };
+
+    readRectSize();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        updateSize(entry.contentRect.width, entry.contentRect.height);
+      });
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+
+    window.addEventListener('resize', readRectSize);
+    return () => window.removeEventListener('resize', readRectSize);
+  }, []);
+
+  const fitScale = computePlayFitScale({
+    stageWidth: stageSize.width,
+    stageHeight: stageSize.height,
+    canvasWidth: metrics.canvasWidth,
+    canvasHeight: metrics.canvasHeight,
+  });
 
   const currentScreen = currentScreenId
     ? project.screens[currentScreenId]
@@ -796,113 +838,76 @@ export const PrototypePlayer: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 flex overflow-hidden bg-[#101116]">
+    <div className="flex-1 min-w-0 min-h-0 flex overflow-hidden bg-[#101116]">
       {/* Main Interactive Device Stage */}
       <div
+        ref={stageRef}
+        data-testid="play-device-stage"
         onContextMenu={handleStageContextMenu}
-        className="flex-1 min-w-0 flex flex-col items-center justify-center p-6 gap-4 overflow-hidden"
+        className="flex-1 min-w-0 min-h-0 flex items-center justify-center overflow-hidden bg-[#101116]"
       >
-        {/* Top Play Controls */}
-        <div className="flex items-center gap-2 bg-zinc-900/90 border border-zinc-800 rounded-xl px-3 py-2 text-xs">
-          <span className="text-emerald-400 font-semibold">
-            {t('play.modeBadge')}
-          </span>
-          <div className="w-px h-4 bg-zinc-700" />
-          <select
-            value={featureId}
-            onChange={(e) => {
-              setFeatureId(e.target.value);
-              handleReset(e.target.value);
-            }}
-            className="bg-zinc-950 border border-zinc-700 rounded px-2 py-1 text-zinc-100"
-          >
-            {project.featureOrder.map((fid) => {
-              const f = project.features[fid];
-              return f ? (
-                <option key={fid} value={fid}>
-                  {t('flow.featureOption', { name: f.name })}
-                </option>
-              ) : null;
-            })}
-          </select>
-          <button
-            onClick={() => handleReset()}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> {t('common.reset')}
-          </button>
-          <button
-            onClick={() => setMode('design')}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" /> {t('play.backToDesign')}
-          </button>
-        </div>
-
-        {/* Simulated Device Bezel */}
-        <div className="p-3 rounded-[28px] bg-zinc-900 border-2 border-zinc-700/80 shadow-[0_28px_90px_rgba(0,0,0,0.75)]">
+        <div
+          data-testid="play-device-canvas"
+          className="relative shrink-0 overflow-hidden bg-black ring-1 ring-zinc-700/70 shadow-[0_0_60px_rgba(0,0,0,0.7)]"
+          style={{
+            width: metrics.canvasWidth * fitScale,
+            height: metrics.canvasHeight * fitScale,
+          }}
+        >
           <div
-            className="relative overflow-hidden rounded-[18px] bg-black"
             style={{
-              width: metrics.canvasWidth * fitScale,
-              height: metrics.canvasHeight * fitScale,
+              width: metrics.canvasWidth,
+              height: metrics.canvasHeight,
+              transform: `scale(${fitScale})`,
+              transformOrigin: 'top left',
+              position: 'relative',
             }}
           >
-            <div
-              style={{
-                width: metrics.canvasWidth,
-                height: metrics.canvasHeight,
-                transform: `scale(${fitScale})`,
-                transformOrigin: 'top left',
-                position: 'relative',
-              }}
-            >
-              {/* Layer 1: Exclusive Active Full-Screen (100% Canvas) */}
-              {currentScreenId && (
-                <div className="absolute inset-0">
-                  {renderLayer(currentScreenId)}
-                </div>
-              )}
+            {/* Layer 1: Exclusive Active Full-Screen (100% Canvas) */}
+            {currentScreenId && (
+              <div className="absolute inset-0">
+                {renderLayer(currentScreenId)}
+              </div>
+            )}
 
-              {/* Layer 2: Stacked Popups (Above Screen, NOT 100% Canvas) */}
-              {popupStack.map((popId) => {
-                const pop = project.screens[popId];
-                const popView = getScreenVariantView(
-                  pop,
-                  activeAltByScreen[popId]
-                );
-                if (!pop || !popView) return null;
-                return (
-                  <div key={popId} className="absolute inset-0">
-                    {/* Backdrop Dim */}
-                    <div
-                      onClick={() => {
-                        if (popView.popupOptions?.closeOnBackdropClick) {
-                          setPopupStack((s) => s.filter((id) => id !== popId));
-                          pushLog(
-                            t('play.log.backdropClosedPopup', {
-                              name: pop.name,
-                            })
-                          );
+            {/* Layer 2: Stacked Popups (Above Screen, NOT 100% Canvas) */}
+            {popupStack.map((popId) => {
+              const pop = project.screens[popId];
+              const popView = getScreenVariantView(
+                pop,
+                activeAltByScreen[popId]
+              );
+              if (!pop || !popView) return null;
+              return (
+                <div key={popId} className="absolute inset-0">
+                  {/* Backdrop Dim */}
+                  <div
+                    onClick={() => {
+                      if (popView.popupOptions?.closeOnBackdropClick) {
+                        setPopupStack((s) => s.filter((id) => id !== popId));
+                        pushLog(
+                          t('play.log.backdropClosedPopup', {
+                            name: pop.name,
+                          })
+                        );
+                      }
+                    }}
+                    className="absolute inset-0"
+                    style={{
+                      backgroundColor: rgbaToCss(
+                        popView.popupOptions?.backdropColor ?? {
+                          r: 0,
+                          g: 0,
+                          b: 0,
+                          a: 0.65,
                         }
-                      }}
-                      className="absolute inset-0"
-                      style={{
-                        backgroundColor: rgbaToCss(
-                          popView.popupOptions?.backdropColor ?? {
-                            r: 0,
-                            g: 0,
-                            b: 0,
-                            a: 0.65,
-                          }
-                        ),
-                      }}
-                    />
-                    {renderLayer(popId)}
-                  </div>
-                );
-              })}
-            </div>
+                      ),
+                    }}
+                  />
+                  {renderLayer(popId)}
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -921,6 +926,54 @@ export const PrototypePlayer: React.FC = () => {
         style={{ width: `${playPanelWidth}px` }}
         className="bg-[#1c1d23] p-4 flex flex-col gap-4 text-xs overflow-y-auto shrink-0"
       >
+        {/* Play Mode Controls */}
+        <div
+          data-testid="play-sidebar-controls"
+          className="space-y-2 pb-3 border-b border-zinc-800/80"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-emerald-400">
+              {t('play.modeBadge')}
+            </span>
+          </div>
+          <select
+            value={featureId}
+            onChange={(e) => {
+              setFeatureId(e.target.value);
+              handleReset(e.target.value);
+            }}
+            className="w-full bg-zinc-950 border border-zinc-700 rounded-md px-2 py-1.5 text-xs text-zinc-100"
+          >
+            {project.featureOrder.map((fid) => {
+              const f = project.features[fid];
+              return f ? (
+                <option key={fid} value={fid}>
+                  {t('flow.featureOption', { name: f.name })}
+                </option>
+              ) : null;
+            })}
+          </select>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleReset()}
+              title={t('common.reset')}
+              className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer min-w-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('common.reset')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('design')}
+              title={t('play.backToDesign')}
+              className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer min-w-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t('play.backToDesign')}</span>
+            </button>
+          </div>
+        </div>
         <div className="space-y-2">
           <div className="text-[11px] font-semibold uppercase text-zinc-400 flex items-center gap-1.5">
             <Layers className="w-3.5 h-3.5" /> {t('play.activeStack')}
@@ -1013,7 +1066,7 @@ export const PrototypePlayer: React.FC = () => {
           </div>
           <div
             onContextMenu={handleLogContextMenu}
-            className="flex-1 overflow-y-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2 space-y-1 font-mono text-[10px] text-zinc-300"
+            className="flex-1 min-h-[96px] overflow-y-auto rounded-lg bg-zinc-950 border border-zinc-800 p-2 space-y-1 font-mono text-[10px] text-zinc-300"
           >
             {eventLog.map((entry, idx) => (
               <div key={idx} className="border-b border-zinc-900 pb-1">

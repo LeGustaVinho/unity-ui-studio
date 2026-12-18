@@ -477,6 +477,10 @@ describe('Play Mode rendered DOM clickability regression (NodeRenderer & Prototy
       };
 
       const html = renderToStaticMarkup(React.createElement(PrototypePlayer));
+      expect(html).toContain('data-testid="play-device-stage"');
+      expect(html).toContain('data-testid="play-device-canvas"');
+      expect(html).toContain('data-testid="play-sidebar-controls"');
+      expect(html).not.toContain('rounded-[28px]');
       const rendered = parseRenderedNodes(html);
       const preset =
         project.devicePresets.find(

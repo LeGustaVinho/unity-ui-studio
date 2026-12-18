@@ -355,6 +355,45 @@ export function computeZoomToSelection(params: {
   };
 }
 
+export interface PlayCanvasFitParams {
+  stageWidth: number;
+  stageHeight: number;
+  canvasWidth: number;
+  canvasHeight: number;
+  padding?: number;
+}
+
+/**
+ * Computes the uniform contain scale for Play Mode so the device canvas fills
+ * 100% of the available app stage along its constraining axis while preserving
+ * the active device preset aspect ratio.
+ */
+export function computePlayFitScale(params: PlayCanvasFitParams): number {
+  const pad =
+    Number.isFinite(params.padding) && (params.padding ?? 0) > 0
+      ? (params.padding as number)
+      : 0;
+  const safeCanvasW =
+    Number.isFinite(params.canvasWidth) && params.canvasWidth > 0
+      ? params.canvasWidth
+      : 1;
+  const safeCanvasH =
+    Number.isFinite(params.canvasHeight) && params.canvasHeight > 0
+      ? params.canvasHeight
+      : 1;
+  const availW = params.stageWidth - pad * 2;
+  const availH = params.stageHeight - pad * 2;
+  if (
+    !Number.isFinite(availW) ||
+    !Number.isFinite(availH) ||
+    availW <= 0 ||
+    availH <= 0
+  ) {
+    return Math.min(460 / safeCanvasW, 640 / safeCanvasH);
+  }
+  return Math.min(availW / safeCanvasW, availH / safeCanvasH);
+}
+
 export function shouldUseTrackpadPanForFlow(
   mode: NavigationInputMode,
   isMac: boolean
