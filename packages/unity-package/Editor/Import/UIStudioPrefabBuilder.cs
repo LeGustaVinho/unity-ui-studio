@@ -492,21 +492,128 @@ namespace UnityUIStudio.Editor.Import
                         closePopupOnBackdropClick = screenDto.popupOptions?.closeOnBackdropClick ?? true
                     };
 
-                    // Import any Visual Alternatives / UI States for this Screen or Popup
+                    // Import Screen/Popup Alternatives:
+                    // - "state"      -> Shared single prefab (NO duplicate prefab); typed deltas exported into UIStudioFlowManifest
+                    // - "visual"     -> Unity Prefab Variant inheriting from savedScreenPrefab (reskin + layout + components + extraNodes)
+                    // - "standalone" -> Separate standalone prefab (legacy/full independent tree)
                     if (screenDto.alternatives != null && screenDto.alternatives.Count > 0)
                     {
                         var altsFolder = $"{featFolder}/Alternatives";
-                        UIStudioAssetResolver.EnsureUnityFolder(altsFolder);
                         var altOrder = screenDto.alternativeOrder != null && screenDto.alternativeOrder.Count > 0
                             ? screenDto.alternativeOrder
                             : screenDto.alternatives.Keys.ToList();
+                        var baseNodePathMap = BuildNodeHierarchyPathMap(screenDto.rootNodeId, screenDto.nodes, project.prefabs);
 
                         foreach (var altId in altOrder)
                         {
                             if (!screenDto.alternatives.TryGetValue(altId, out var altDto)) continue;
+
+                            bool hasLegacyFullTree =
+                                altDto.nodes != null &&
+                                altDto.nodes.Count > 0 &&
+                                altDto.overrides == null &&
+                                altDto.addedComponents == null &&
+                                altDto.removedComponents == null &&
+                                altDto.extraNodes == null;
+                            var effectiveKind = hasLegacyFullTree
+                                ? "standalone"
+                                : (string.IsNullOrEmpty(altDto.kind) ? "state" : altDto.kind);
+
+                            if (string.Equals(effectiveKind, "state", StringComparison.OrdinalIgnoreCase))
+                            {
+                                // 1. UI State: keep single clean prefab; export typed state deltas into FlowManifest only!
+                                var stateEntry = new UIStudioScreenAlternativeEntry
+                                {
+                                    alternativeId = altDto.id,
+                                    alternativeName = altDto.name,
+                                    kind = "state",
+                                    prefab = null,
+                                    overridePopupOptions = altDto.popupOptions != null,
+                                    popupBackdropColor = altDto.popupOptions?.backdropColor?.ToColor() ?? screenEntry.popupBackdropColor,
+                                    closePopupOnBackdropClick = altDto.popupOptions?.closeOnBackdropClick ?? screenEntry.closePopupOnBackdropClick
+                                };
+
+                                if (altDto.overrides != null)
+                                {
+                                    foreach (var ov in altDto.overrides)
+                                    {
+                                        if (ov == null || string.IsNullOrEmpty(ov.targetNodeId) || string.IsNullOrEmpty(ov.propertyPath))
+                                            continue;
+                                        if (!baseNodePathMap.TryGetValue(ov.targetNodeId, out var hPath))
+                                            continue;
+                                        var serializedOv = BuildManifestStateOverride(hPath, ov.propertyPath, ov.value, assetResolver);
+                                        if (serializedOv != null)
+                                        {
+                                            stateEntry.stateOverrides.Add(serializedOv);
+                                        }
+                                    }
+                                }
+
+                                // Also record any state-specific transition overrides in FlowManifest
+                                if (project.transitions != null)
+                                {
+                                    foreach (var tr in project.transitions.Values)
+                                    {
+                                        if (tr.sourceScreenId != screenDto.id) continue;
+                                        if (!string.Equals(tr.sourceAlternativeId, altDto.id, StringComparison.Ordinal)) continue;
+                                        if (!baseNodePathMap.TryGetValue(tr.sourceButtonNodeId, out var btnPath)) continue;
+                                        manifest.transitions.Add(new UIStudioTransitionEntry
+                                        {
+                                            transitionId = tr.id,
+                                            featureId = tr.featureId,
+                                            sourceScreenId = tr.sourceScreenId,
+                                            sourceAlternativeId = tr.sourceAlternativeId,
+                                            sourceButtonHierarchyPath = btnPath,
+                                            action = ParseTransitionAction(tr.action),
+                                            targetScreenId = tr.targetScreenId,
+                                            targetAlternativeId = tr.targetAlternativeId,
+                                            label = tr.label
+                                        });
+                                    }
+                                }
+
+                                screenEntry.alternatives.Add(stateEntry);
+                                result.AlternativesGenerated++;
+                                continue;
+                            }
+
+                            UIStudioAssetResolver.EnsureUnityFolder(altsFolder);
+                            var altPrefabName = $"{UIStudioAssetResolver.SanitizeAssetName(screenDto.name)}__{UIStudioAssetResolver.SanitizeAssetName(altDto.name)}.prefab";
+                            var altPrefabPath = $"{altsFolder}/{altPrefabName}";
+
+                            if (string.Equals(effectiveKind, "visual", StringComparison.OrdinalIgnoreCase) && savedScreenPrefab != null)
+                            {
+                                // 2. Visual Option: build true Unity Prefab Variant inheriting from savedScreenPrefab!
+                                var savedVariantPrefab = BuildVisualOptionPrefabVariant(
+                                    savedScreenPrefab,
+                                    altPrefabPath,
+                                    screenDto,
+                                    altDto,
+                                    baseNodePathMap,
+                                    project,
+                                    assetResolver,
+                                    prefabAssets,
+                                    manifest,
+                                    result);
+
+                                screenEntry.alternatives.Add(new UIStudioScreenAlternativeEntry
+                                {
+                                    alternativeId = altDto.id,
+                                    alternativeName = altDto.name,
+                                    kind = "visual",
+                                    prefab = savedVariantPrefab,
+                                    overridePopupOptions = altDto.popupOptions != null,
+                                    popupBackdropColor = altDto.popupOptions?.backdropColor?.ToColor() ?? screenEntry.popupBackdropColor,
+                                    closePopupOnBackdropClick = altDto.popupOptions?.closeOnBackdropClick ?? screenEntry.closePopupOnBackdropClick
+                                });
+                                result.AlternativesGenerated++;
+                                continue;
+                            }
+
+                            // 3. Standalone Variant: build completely independent prefab
                             var altGo = BuildTreeRoot(
                                 altDto.rootNodeId,
-                                altDto.nodes,
+                                altDto.nodes ?? new Dictionary<string, UINodeDto>(),
                                 project,
                                 assetResolver,
                                 prefabAssets,
@@ -529,16 +636,18 @@ namespace UnityUIStudio.Editor.Import
 
                             WireScreenTransitions(altGo, screenDto, project, altNodeMap, manifest, result, altDto.id);
 
-                            var altPrefabName = $"{UIStudioAssetResolver.SanitizeAssetName(screenDto.name)}__{UIStudioAssetResolver.SanitizeAssetName(altDto.name)}.prefab";
-                            var savedAltPrefab = PrefabUtility.SaveAsPrefabAsset(altGo, $"{altsFolder}/{altPrefabName}");
+                            var savedAltPrefab = PrefabUtility.SaveAsPrefabAsset(altGo, altPrefabPath);
                             UnityEngine.Object.DestroyImmediate(altHolder != null ? altHolder : altGo);
 
                             screenEntry.alternatives.Add(new UIStudioScreenAlternativeEntry
                             {
                                 alternativeId = altDto.id,
                                 alternativeName = altDto.name,
-                                kind = altDto.kind,
-                                prefab = savedAltPrefab
+                                kind = "standalone",
+                                prefab = savedAltPrefab,
+                                overridePopupOptions = altDto.popupOptions != null,
+                                popupBackdropColor = altDto.popupOptions?.backdropColor?.ToColor() ?? screenEntry.popupBackdropColor,
+                                closePopupOnBackdropClick = altDto.popupOptions?.closeOnBackdropClick ?? screenEntry.closePopupOnBackdropClick
                             });
                             result.AlternativesGenerated++;
                         }
@@ -2740,6 +2849,428 @@ namespace UnityUIStudio.Editor.Import
             "goBack" => UIStudioTransitionAction.GoBack,
             _ => UIStudioTransitionAction.OpenScreen
         };
+
+        private static Dictionary<string, string> BuildNodeHierarchyPathMap(
+            string rootNodeId,
+            Dictionary<string, UINodeDto> nodes,
+            Dictionary<string, PrefabAssetDto> prefabs)
+        {
+            var map = new Dictionary<string, string>();
+            if (string.IsNullOrEmpty(rootNodeId) || nodes == null) return map;
+
+            void Walk(string nodeId, string parentPath, HashSet<string> visited)
+            {
+                if (string.IsNullOrEmpty(nodeId) || !visited.Add(nodeId)) return;
+                if (!nodes.TryGetValue(nodeId, out var node) || node == null) return;
+                var currentPath = nodeId == rootNodeId
+                    ? ""
+                    : string.IsNullOrEmpty(parentPath)
+                        ? node.name
+                        : $"{parentPath}/{node.name}";
+                map[nodeId] = currentPath;
+
+                if (node.prefabInstance != null &&
+                    !string.IsNullOrEmpty(node.prefabInstance.prefabId) &&
+                    prefabs != null &&
+                    prefabs.TryGetValue(node.prefabInstance.prefabId, out var tpl) &&
+                    tpl?.nodes != null)
+                {
+                    WalkPrefabChildren(nodeId, currentPath, tpl.rootNodeId, tpl.nodes, new HashSet<string>());
+                }
+
+                if (node.childrenIds != null)
+                {
+                    foreach (var cid in node.childrenIds)
+                    {
+                        Walk(cid, currentPath, visited);
+                    }
+                }
+            }
+
+            void WalkPrefabChildren(
+                string instId,
+                string instPath,
+                string srcId,
+                Dictionary<string, UINodeDto> tplNodes,
+                HashSet<string> visited)
+            {
+                if (string.IsNullOrEmpty(srcId) || !visited.Add(srcId)) return;
+                if (!tplNodes.TryGetValue(srcId, out var srcNode) || srcNode == null) return;
+                if (srcNode.childrenIds == null) return;
+                foreach (var cid in srcNode.childrenIds)
+                {
+                    if (!tplNodes.TryGetValue(cid, out var child) || child == null) continue;
+                    var childPath = string.IsNullOrEmpty(instPath) ? child.name : $"{instPath}/{child.name}";
+                    map[$"{instId}::{cid}"] = childPath;
+                    WalkPrefabChildren(instId, childPath, cid, tplNodes, visited);
+                }
+            }
+
+            Walk(rootNodeId, "", new HashSet<string>());
+            return map;
+        }
+
+        private static UIStudioStateOverrideEntry BuildManifestStateOverride(
+            string hierarchyPath,
+            string propertyPath,
+            JToken value,
+            UIStudioAssetResolver assets)
+        {
+            var entry = new UIStudioStateOverrideEntry
+            {
+                hierarchyPath = hierarchyPath ?? "",
+                propertyPath = propertyPath
+            };
+
+            var lower = propertyPath.ToLowerInvariant();
+            if (lower == "active" || lower.EndsWith(".enabled") || lower.EndsWith(".interactable") ||
+                lower.EndsWith(".ison") || lower.EndsWith(".raycasttarget") || lower.EndsWith(".blocksraycasts") ||
+                lower.EndsWith(".preserveaspect") || lower.EndsWith(".enablewordwrapping") || lower.EndsWith(".wholenumbers"))
+            {
+                entry.valueKind = UIStudioOverrideValueKind.Bool;
+                entry.boolValue = value?.Value<bool>() ?? false;
+                return entry;
+            }
+            if (lower.EndsWith(".spriteid"))
+            {
+                entry.valueKind = UIStudioOverrideValueKind.Sprite;
+                var sid = value?.Type == JTokenType.Null ? null : value?.ToString();
+                entry.spriteValue = string.IsNullOrEmpty(sid) ? null : assets.GetSprite(sid);
+                return entry;
+            }
+            if (lower.EndsWith(".textureid"))
+            {
+                entry.valueKind = UIStudioOverrideValueKind.Texture;
+                var tid = value?.Type == JTokenType.Null ? null : value?.ToString();
+                entry.textureValue = string.IsNullOrEmpty(tid) ? null : assets.GetTexture(tid);
+                return entry;
+            }
+            if (lower.EndsWith(".fontid"))
+            {
+                entry.valueKind = UIStudioOverrideValueKind.TmpFont;
+                var fid = value?.Type == JTokenType.Null ? null : value?.ToString();
+                entry.fontValue = string.IsNullOrEmpty(fid) ? null : assets.GetFont(fid);
+                return entry;
+            }
+            if (lower.EndsWith(".color") || lower.EndsWith("color"))
+            {
+                entry.valueKind = UIStudioOverrideValueKind.Color;
+                entry.colorValue = ReadRgba(value);
+                return entry;
+            }
+            if (lower == "recttransform.anchormin" || lower == "recttransform.anchormax" ||
+                lower == "recttransform.anchoredposition" || lower == "recttransform.sizedelta" ||
+                lower == "recttransform.pivot" || lower == "recttransform.scale" ||
+                lower == "component:gridlayoutgroup.spacing" ||
+                lower.EndsWith(".cellsize"))
+            {
+                entry.valueKind = UIStudioOverrideValueKind.Vector2;
+                var v = value?.ToObject<Vec2Dto>();
+                entry.vector2Value = v != null ? new Vector2(v.x, v.y) : Vector2.zero;
+                return entry;
+            }
+            if (value != null && (value.Type == JTokenType.Float || value.Type == JTokenType.Integer))
+            {
+                entry.valueKind = UIStudioOverrideValueKind.Float;
+                entry.floatValue = value.Value<float>();
+                entry.intValue = value.Value<int>();
+                return entry;
+            }
+            if (value != null && value.Type == JTokenType.Boolean)
+            {
+                entry.valueKind = UIStudioOverrideValueKind.Bool;
+                entry.boolValue = value.Value<bool>();
+                return entry;
+            }
+
+            entry.valueKind = UIStudioOverrideValueKind.String;
+            entry.stringValue = value?.Type == JTokenType.Null ? "" : (value?.ToString() ?? "");
+            return entry;
+        }
+
+        private static GameObject BuildVisualOptionPrefabVariant(
+            GameObject baseScreenPrefab,
+            string variantOutputPath,
+            ScreenDocumentDto screenDto,
+            ScreenAlternativeDto altDto,
+            Dictionary<string, string> baseNodePathMap,
+            UIStudioProjectDto project,
+            UIStudioAssetResolver assetResolver,
+            Dictionary<string, GameObject> prefabAssets,
+            UIStudioFlowManifest manifest,
+            UIStudioImportResult result)
+        {
+            var holder = new GameObject("_UIStudioVisualOptionHolder");
+            holder.SetActive(false);
+
+            try
+            {
+                var instanceRoot = (GameObject)PrefabUtility.InstantiatePrefab(baseScreenPrefab);
+                if (instanceRoot == null)
+                {
+                    result.Warnings.Add($"Could not instantiate base screen prefab for Visual Option '{altDto.name}'.");
+                    return null;
+                }
+                instanceRoot.transform.SetParent(holder.transform, false);
+
+                // Resolve nodeId -> GameObject map on the instantiated Prefab Variant
+                var nodeMap = new Dictionary<string, GameObject>();
+                foreach (var kv in baseNodePathMap)
+                {
+                    var tr = string.IsNullOrEmpty(kv.Value)
+                        ? instanceRoot.transform
+                        : instanceRoot.transform.Find(kv.Value);
+                    if (tr != null)
+                    {
+                        nodeMap[kv.Key] = tr.gameObject;
+                    }
+                }
+
+                // 1. Remove base components marked in removedComponents
+                if (altDto.removedComponents != null)
+                {
+                    foreach (var kv in altDto.removedComponents)
+                    {
+                        if (!nodeMap.TryGetValue(kv.Key, out var go) || kv.Value == null) continue;
+                        foreach (var compTypeName in kv.Value)
+                        {
+                            RemoveUnityComponentByStudioType(go, compTypeName);
+                        }
+                    }
+                }
+
+                // 2. Add visual/layout components marked in addedComponents
+                if (altDto.addedComponents != null)
+                {
+                    foreach (var kv in altDto.addedComponents)
+                    {
+                        if (!nodeMap.TryGetValue(kv.Key, out var go) || kv.Value == null) continue;
+                        foreach (var compObj in kv.Value)
+                        {
+                            if (compObj != null)
+                            {
+                                ApplyComponent(go, compObj, nodeMap, assetResolver, false, result.Warnings);
+                            }
+                        }
+                    }
+                }
+
+                // 3. Instantiate extraNodes (decorative GameObjects added in Visual Option)
+                if (altDto.extraNodes != null && altDto.extraNodes.Count > 0)
+                {
+                    var extraRoots = altDto.extraNodes.Values
+                        .Where(n => n != null && !string.IsNullOrEmpty(n.parentId) && !altDto.extraNodes.ContainsKey(n.parentId))
+                        .ToList();
+
+                    foreach (var exRoot in extraRoots)
+                    {
+                        if (!nodeMap.TryGetValue(exRoot.parentId, out var parentGo)) continue;
+                        var builtExtra = BuildTreeRoot(
+                            exRoot.id,
+                            altDto.extraNodes,
+                            project,
+                            assetResolver,
+                            prefabAssets,
+                            result.Warnings,
+                            out var extraMap,
+                            out var extraHolder);
+                        if (builtExtra != null)
+                        {
+                            builtExtra.transform.SetParent(parentGo.transform, false);
+                            if (altDto.extraNodeInsertionOrder != null &&
+                                altDto.extraNodeInsertionOrder.TryGetValue(exRoot.id, out var siblingIdx))
+                            {
+                                builtExtra.transform.SetSiblingIndex(Mathf.Clamp(siblingIdx, 0, parentGo.transform.childCount - 1));
+                            }
+                            foreach (var ekv in extraMap)
+                            {
+                                nodeMap[ekv.Key] = ekv.Value;
+                            }
+                        }
+                        if (extraHolder != null && extraHolder != builtExtra)
+                        {
+                            UnityEngine.Object.DestroyImmediate(extraHolder);
+                        }
+                    }
+                }
+
+                // 4. Apply property overrides:
+                //    Pass 4A: Template swaps ("prefabInstance.prefabId") run FIRST so child overrides ("instId::srcId")
+                //    resolve against the newly instantiated template hierarchy.
+                if (altDto.overrides != null)
+                {
+                    foreach (var ov in altDto.overrides)
+                    {
+                        if (ov == null || string.IsNullOrEmpty(ov.targetNodeId) || ov.propertyPath != "prefabInstance.prefabId")
+                            continue;
+                        if (!nodeMap.TryGetValue(ov.targetNodeId, out var targetGo)) continue;
+                        var nextPrefabId = ov.value?.ToString();
+                        if (!string.IsNullOrEmpty(nextPrefabId) &&
+                            prefabAssets != null &&
+                            prefabAssets.TryGetValue(nextPrefabId, out var swappedPrefab) &&
+                            swappedPrefab != null &&
+                            targetGo.transform.parent != null)
+                        {
+                            var swappedGo = (GameObject)PrefabUtility.InstantiatePrefab(swappedPrefab, targetGo.transform.parent);
+                            if (swappedGo != null)
+                            {
+                                swappedGo.name = targetGo.name;
+                                swappedGo.transform.SetSiblingIndex(targetGo.transform.GetSiblingIndex());
+                                var oldRt = targetGo.GetComponent<RectTransform>();
+                                var newRt = swappedGo.GetComponent<RectTransform>();
+                                if (oldRt != null && newRt != null)
+                                {
+                                    newRt.anchorMin = oldRt.anchorMin;
+                                    newRt.anchorMax = oldRt.anchorMax;
+                                    newRt.pivot = oldRt.pivot;
+                                    newRt.anchoredPosition = oldRt.anchoredPosition;
+                                    newRt.sizeDelta = oldRt.sizeDelta;
+                                    newRt.localRotation = oldRt.localRotation;
+                                    newRt.localScale = oldRt.localScale;
+                                }
+                                targetGo.SetActive(false);
+                                nodeMap[ov.targetNodeId] = swappedGo;
+
+                                // Register swapped template children ("instId::srcId") in nodeMap for Pass 4B
+                                if (project.prefabs != null &&
+                                    project.prefabs.TryGetValue(nextPrefabId, out var swappedDto) &&
+                                    swappedDto?.nodes != null &&
+                                    !string.IsNullOrEmpty(swappedDto.rootNodeId))
+                                {
+                                    void RegisterSwappedChildren(string srcId, Transform curTr, HashSet<string> seen)
+                                    {
+                                        if (!seen.Add(srcId) || curTr == null) return;
+                                        nodeMap[$"{ov.targetNodeId}::{srcId}"] = curTr.gameObject;
+                                        if (!swappedDto.nodes.TryGetValue(srcId, out var srcNode) || srcNode?.childrenIds == null) return;
+                                        foreach (var cid in srcNode.childrenIds)
+                                        {
+                                            if (!swappedDto.nodes.TryGetValue(cid, out var cDto) || cDto == null) continue;
+                                            var childTr = curTr.Find(cDto.name);
+                                            if (childTr != null) RegisterSwappedChildren(cid, childTr, seen);
+                                        }
+                                    }
+                                    RegisterSwappedChildren(swappedDto.rootNodeId, swappedGo.transform, new HashSet<string>());
+                                }
+                            }
+                        }
+                    }
+
+                    // Pass 4B: Apply all remaining property overrides (active, name, RectTransform, Components)
+                    foreach (var ov in altDto.overrides)
+                    {
+                        if (ov == null || string.IsNullOrEmpty(ov.targetNodeId) || string.IsNullOrEmpty(ov.propertyPath))
+                            continue;
+                        if (ov.propertyPath == "prefabInstance.prefabId") continue;
+                        if (!nodeMap.TryGetValue(ov.targetNodeId, out var targetGo)) continue;
+                        ApplySingleOverrideToGameObject(targetGo, ov.propertyPath, ov.value, assetResolver);
+                    }
+                }
+
+                instanceRoot.name = $"{UIStudioAssetResolver.SanitizeAssetName(screenDto.name)}__{UIStudioAssetResolver.SanitizeAssetName(altDto.name)}";
+                WireScreenTransitions(instanceRoot, screenDto, project, nodeMap, manifest, result, altDto.id);
+
+                var savedVariant = PrefabUtility.SaveAsPrefabAsset(instanceRoot, variantOutputPath, out bool saveOk);
+                if (!saveOk || savedVariant == null)
+                {
+                    result.Warnings.Add($"Failed to save Visual Option Prefab Variant '{variantOutputPath}'.");
+                    return null;
+                }
+
+                result.VariantsGenerated++;
+                result.GeneratedVariantPaths.Add(variantOutputPath);
+                return savedVariant;
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(holder);
+            }
+        }
+
+        private static void RemoveUnityComponentByStudioType(GameObject go, string studioType)
+        {
+            if (go == null || string.IsNullOrEmpty(studioType)) return;
+            Component comp = studioType switch
+            {
+                "Image" => go.GetComponent<Image>(),
+                "RawImage" => go.GetComponent<RawImage>(),
+                "TMP_Text" => go.GetComponent<TMP_Text>(),
+                "Button" => go.GetComponent<Button>(),
+                "Toggle" => go.GetComponent<Toggle>(),
+                "Slider" => go.GetComponent<Slider>(),
+                "CanvasGroup" => go.GetComponent<CanvasGroup>(),
+                "HorizontalLayoutGroup" => go.GetComponent<HorizontalLayoutGroup>(),
+                "VerticalLayoutGroup" => go.GetComponent<VerticalLayoutGroup>(),
+                "GridLayoutGroup" => go.GetComponent<GridLayoutGroup>(),
+                "LayoutElement" => go.GetComponent<LayoutElement>(),
+                "ContentSizeFitter" => go.GetComponent<ContentSizeFitter>(),
+                "AspectRatioFitter" => go.GetComponent<AspectRatioFitter>(),
+                "Mask" => go.GetComponent<Mask>(),
+                "RectMask2D" => go.GetComponent<RectMask2D>(),
+                _ => null
+            };
+            if (comp != null)
+            {
+                UnityEngine.Object.DestroyImmediate(comp);
+            }
+        }
+
+        private static void ApplySingleOverrideToGameObject(
+            GameObject targetGo,
+            string propertyPath,
+            JToken value,
+            UIStudioAssetResolver assets)
+        {
+            if (targetGo == null || string.IsNullOrEmpty(propertyPath)) return;
+
+            if (propertyPath == "name")
+            {
+                targetGo.name = value?.ToString() ?? targetGo.name;
+                return;
+            }
+            if (propertyPath == "active")
+            {
+                targetGo.SetActive(value?.Value<bool>() ?? true);
+                return;
+            }
+            if (propertyPath.StartsWith("rectTransform.", StringComparison.Ordinal))
+            {
+                var rt = targetGo.GetComponent<RectTransform>();
+                if (rt == null) return;
+                var field = propertyPath.Substring("rectTransform.".Length);
+                if (field == "anchorMin") { var v = value?.ToObject<Vec2Dto>(); if (v != null) rt.anchorMin = new Vector2(v.x, v.y); }
+                else if (field == "anchorMax") { var v = value?.ToObject<Vec2Dto>(); if (v != null) rt.anchorMax = new Vector2(v.x, v.y); }
+                else if (field == "anchoredPosition") { var v = value?.ToObject<Vec2Dto>(); if (v != null) rt.anchoredPosition = new Vector2(v.x, v.y); }
+                else if (field == "sizeDelta") { var v = value?.ToObject<Vec2Dto>(); if (v != null) rt.sizeDelta = new Vector2(v.x, v.y); }
+                else if (field == "pivot") { var v = value?.ToObject<Vec2Dto>(); if (v != null) rt.pivot = new Vector2(v.x, v.y); }
+                else if (field == "rotationZ") { rt.localEulerAngles = new Vector3(0f, 0f, value?.Value<float>() ?? 0f); }
+                else if (field == "scale") { var v = value?.ToObject<Vec2Dto>(); if (v != null) rt.localScale = new Vector3(v.x, v.y, 1f); }
+                return;
+            }
+            if (propertyPath == "component:TMP_Text.text") { var c = targetGo.GetComponent<TMP_Text>(); if (c != null) c.text = value?.ToString() ?? ""; }
+            else if (propertyPath == "component:TMP_Text.color") { var c = targetGo.GetComponent<TMP_Text>(); if (c != null) c.color = ReadRgba(value); }
+            else if (propertyPath == "component:TMP_Text.fontSize") { var c = targetGo.GetComponent<TMP_Text>(); if (c != null) c.fontSize = value?.Value<float>() ?? c.fontSize; }
+            else if (propertyPath == "component:TMP_Text.fontId") { var c = targetGo.GetComponent<TMP_Text>(); if (c != null) { var f = assets.GetFont(value?.ToString()); if (f != null) c.font = f; } }
+            else if (propertyPath == "component:TMP_Text.enabled") { var c = targetGo.GetComponent<TMP_Text>(); if (c != null) c.enabled = value?.Value<bool>() ?? true; }
+            else if (propertyPath == "component:Image.color") { var c = targetGo.GetComponent<Image>(); if (c != null) c.color = ReadRgba(value); }
+            else if (propertyPath == "component:Image.spriteId") { var c = targetGo.GetComponent<Image>(); if (c != null) c.sprite = assets.GetSprite(value?.ToString()); }
+            else if (propertyPath == "component:Image.fillAmount") { var c = targetGo.GetComponent<Image>(); if (c != null) c.fillAmount = value?.Value<float>() ?? c.fillAmount; }
+            else if (propertyPath == "component:Image.enabled") { var c = targetGo.GetComponent<Image>(); if (c != null) c.enabled = value?.Value<bool>() ?? true; }
+            else if (propertyPath == "component:RawImage.color") { var c = targetGo.GetComponent<RawImage>(); if (c != null) c.color = ReadRgba(value); }
+            else if (propertyPath == "component:RawImage.textureId") { var c = targetGo.GetComponent<RawImage>(); if (c != null) c.texture = assets.GetTexture(value?.ToString()); }
+            else if (propertyPath == "component:RawImage.enabled") { var c = targetGo.GetComponent<RawImage>(); if (c != null) c.enabled = value?.Value<bool>() ?? true; }
+            else if (propertyPath == "component:Button.interactable") { var c = targetGo.GetComponent<Button>(); if (c != null) c.interactable = value?.Value<bool>() ?? true; }
+            else if (propertyPath == "component:Button.enabled") { var c = targetGo.GetComponent<Button>(); if (c != null) c.enabled = value?.Value<bool>() ?? true; }
+            else if (propertyPath == "component:Toggle.isOn") { var c = targetGo.GetComponent<Toggle>(); if (c != null) c.isOn = value?.Value<bool>() ?? false; }
+            else if (propertyPath == "component:Toggle.interactable") { var c = targetGo.GetComponent<Toggle>(); if (c != null) c.interactable = value?.Value<bool>() ?? true; }
+            else if (propertyPath == "component:Slider.value") { var c = targetGo.GetComponent<Slider>(); if (c != null) c.value = value?.Value<float>() ?? c.value; }
+            else if (propertyPath == "component:CanvasGroup.alpha") { var c = targetGo.GetComponent<CanvasGroup>(); if (c != null) c.alpha = value?.Value<float>() ?? c.alpha; }
+            else if (propertyPath == "component:CanvasGroup.interactable") { var c = targetGo.GetComponent<CanvasGroup>(); if (c != null) c.interactable = value?.Value<bool>() ?? true; }
+            else if (propertyPath == "component:CanvasGroup.blocksRaycasts") { var c = targetGo.GetComponent<CanvasGroup>(); if (c != null) c.blocksRaycasts = value?.Value<bool>() ?? true; }
+            else if (propertyPath == "component:HorizontalLayoutGroup.spacing") { var c = targetGo.GetComponent<HorizontalLayoutGroup>(); if (c != null) c.spacing = value?.Value<float>() ?? c.spacing; }
+            else if (propertyPath == "component:VerticalLayoutGroup.spacing") { var c = targetGo.GetComponent<VerticalLayoutGroup>(); if (c != null) c.spacing = value?.Value<float>() ?? c.spacing; }
+            else if (propertyPath == "component:GridLayoutGroup.spacing") { var c = targetGo.GetComponent<GridLayoutGroup>(); var v = value?.ToObject<Vec2Dto>(); if (c != null && v != null) c.spacing = new Vector2(v.x, v.y); }
+            else if (propertyPath == "component:GridLayoutGroup.cellSize") { var c = targetGo.GetComponent<GridLayoutGroup>(); var v = value?.ToObject<Vec2Dto>(); if (c != null && v != null) c.cellSize = new Vector2(v.x, v.y); }
+        }
 
         private static string GetHierarchyPath(Transform root, Transform target)
         {

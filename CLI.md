@@ -318,11 +318,18 @@ uistudio screen import-unity-prefab <prefabRef> --feature <feat> [--kind screen|
 uistudio screen prefab-link <screenRef> --mode variant|direct [--confirm-direct]
 uistudio screen prefab-unlink <screenRef>
 
-# Alternatives & UI States (Loading, Empty, Error, visual variations)
+# Alternatives: UI States (shared prefab), Visual Options (Prefab Variant reskin), & Standalone Variants
 uistudio alt list <screenRef>
-uistudio alt create <screenRef> "<name>" [--kind state|visual] [--from default|blank|<altRef>] [--description "..."]
+uistudio alt inspect <screenRef> <altRef>
+uistudio alt create <screenRef> "<name>" [--kind state|visual|standalone] [--from default|blank|<altRef>] [--description "..."]
 uistudio alt rename <screenRef> <altRef> "<newName>"
-uistudio alt set-kind <screenRef> <altRef> state|visual
+uistudio alt convert <screenRef> <altRef> --to state|visual|standalone [--force]
+uistudio alt set-kind <screenRef> <altRef> state|visual|standalone [--force]
+uistudio alt overrides <screenRef> <altRef> [--node <nodeRef>]
+uistudio alt override-set <screenRef> <altRef> <nodeRef> <propertyPath> <value>
+uistudio alt revert <screenRef> <altRef> [--node <nodeRef>] [--prop <propertyPath>] [--all]
+uistudio alt apply <screenRef> <altRef> [--node <nodeRef>] [--all]
+uistudio alt reskin <screenRef> <altRef> [--replace-font <from=to>] [--replace-sprite <from=to>] [--replace-color <from=to>]
 uistudio alt duplicate <screenRef> <altRef> ["<newName>"]
 uistudio alt promote <screenRef> <altRef>
 uistudio alt delete <screenRef> <altRef>
@@ -694,8 +701,9 @@ uistudio web import ./daily-deals.html \
 # Round-trip merge back into an existing screen (preserves Unity scripts, GUIDs, transitions & comments!)
 uistudio web import ./web-work/index.html --screen ShopMainScreen --merge --css-visuals rasterize
 
-# Import HTML as a new Alternative/State on an existing screen
-uistudio web import ./shop-empty.html --screen ShopMainScreen --as-alternative "Empty"
+# Import HTML as a new Alternative/State/Reskin on an existing screen
+uistudio web import ./shop-empty.html --screen ShopMainScreen --merge --as-alternative "Empty" --alt-kind state
+uistudio web import ./shop-dark.html --screen ShopMainScreen --merge --as-alternative "Dark Theme" --alt-kind visual
 ```
 
 ### Web → uGUI Limitations & Mitigations

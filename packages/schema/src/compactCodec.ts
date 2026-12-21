@@ -728,6 +728,34 @@ export function compactAlternativePayload(
   header: CompactObject;
   nodes: Record<string, CompactObject>;
 } {
+  const isStandalone =
+    alt.kind === 'standalone' ||
+    (alt.nodes !== undefined &&
+      Object.keys(alt.nodes).length > 0 &&
+      alt.overrides === undefined &&
+      alt.addedComponents === undefined &&
+      alt.removedComponents === undefined &&
+      alt.extraNodes === undefined);
+
+  if (isStandalone) {
+    const header: CompactObject = {
+      id: alt.id,
+      name: alt.name,
+      kind: 'standalone',
+      ...(alt.description !== undefined ? { description: alt.description } : {}),
+      ...(alt.popupOptions !== undefined
+        ? { popupOptions: cloneJson(alt.popupOptions) }
+        : {}),
+      rootNodeId: alt.rootNodeId ?? '',
+    };
+    const nodes: Record<string, CompactObject> = {};
+    const altNodes = alt.nodes ?? {};
+    for (const nodeId of Object.keys(altNodes).sort((a, b) => a.localeCompare(b))) {
+      nodes[nodeId] = compactNode(altNodes[nodeId], hooks);
+    }
+    return { header, nodes };
+  }
+
   const header: CompactObject = {
     id: alt.id,
     name: alt.name,
@@ -736,12 +764,55 @@ export function compactAlternativePayload(
     ...(alt.popupOptions !== undefined
       ? { popupOptions: cloneJson(alt.popupOptions) }
       : {}),
-    rootNodeId: alt.rootNodeId,
+    overrides: cloneJson(alt.overrides ?? []),
   };
-  const nodes: Record<string, CompactObject> = {};
-  for (const nodeId of Object.keys(alt.nodes).sort((a, b) => a.localeCompare(b))) {
-    nodes[nodeId] = compactNode(alt.nodes[nodeId], hooks);
+
+  if (alt.kind === 'visual') {
+    if (alt.addedComponents && Object.keys(alt.addedComponents).length > 0) {
+      const compactAdded: Record<string, CompactObject[]> = {};
+      for (const nodeId of Object.keys(alt.addedComponents).sort((a, b) =>
+        a.localeCompare(b)
+      )) {
+        const list = alt.addedComponents[nodeId];
+        if (list && list.length > 0) {
+          compactAdded[nodeId] = list.map((c) => compactComponent(c));
+        }
+      }
+      if (Object.keys(compactAdded).length > 0) {
+        header.addedComponents = compactAdded;
+      }
+    }
+    if (alt.removedComponents && Object.keys(alt.removedComponents).length > 0) {
+      const compactRemoved: Record<string, UIComponentType[]> = {};
+      for (const nodeId of Object.keys(alt.removedComponents).sort((a, b) =>
+        a.localeCompare(b)
+      )) {
+        const list = alt.removedComponents[nodeId];
+        if (list && list.length > 0) {
+          compactRemoved[nodeId] = [...list];
+        }
+      }
+      if (Object.keys(compactRemoved).length > 0) {
+        header.removedComponents = compactRemoved;
+      }
+    }
+    if (
+      alt.extraNodeInsertionOrder &&
+      Object.keys(alt.extraNodeInsertionOrder).length > 0
+    ) {
+      header.extraNodeInsertionOrder = cloneJson(alt.extraNodeInsertionOrder);
+    }
   }
+
+  const nodes: Record<string, CompactObject> = {};
+  if (alt.kind === 'visual' && alt.extraNodes) {
+    for (const nodeId of Object.keys(alt.extraNodes).sort((a, b) =>
+      a.localeCompare(b)
+    )) {
+      nodes[nodeId] = compactNode(alt.extraNodes[nodeId], hooks);
+    }
+  }
+
   return { header, nodes };
 }
 
@@ -750,17 +821,53 @@ export function hydrateAlternativePayload(
   rawNodes: Record<string, CompactObject>,
   hooks?: HydrateNodeHooks
 ): ScreenAlternative {
-  const nodes: Record<string, UINode> = {};
-  for (const [nodeId, rawNode] of Object.entries(rawNodes)) {
-    nodes[nodeId] = hydrateNode(rawNode, hooks);
+  const rawKind = header.kind;
+  const hasDeltaFields =
+    Array.isArray(header.overrides) ||
+    isPlainObject(header.addedComponents) ||
+    isPlainObject(header.removedComponents) ||
+    isPlainObject(header.extraNodeInsertionOrder);
+  const rawNodeKeys = Object.keys(rawNodes);
+  const isLegacyFullTree =
+    (rawKind === 'state' || rawKind === 'visual') &&
+    !hasDeltaFields &&
+    typeof header.rootNodeId === 'string' &&
+    header.rootNodeId.length > 0 &&
+    rawNodeKeys.length > 0;
+
+  if (rawKind === 'standalone' || isLegacyFullTree) {
+    const nodes: Record<string, UINode> = {};
+    for (const [nodeId, rawNode] of Object.entries(rawNodes)) {
+      nodes[nodeId] = hydrateNode(rawNode, hooks);
+    }
+    const alt: ScreenAlternative = {
+      id: String(header.id),
+      name: String(header.name),
+      kind: 'standalone',
+      rootNodeId: String(header.rootNodeId ?? ''),
+      nodes,
+    };
+    if (typeof header.description === 'string') {
+      alt.description = header.description;
+    }
+    if (isPlainObject(header.popupOptions)) {
+      alt.popupOptions = cloneJson(
+        header.popupOptions
+      ) as unknown as ScreenAlternative['popupOptions'];
+    }
+    return alt;
   }
+
+  const kind = rawKind === 'visual' ? 'visual' : 'state';
   const alt: ScreenAlternative = {
     id: String(header.id),
     name: String(header.name),
-    kind: header.kind === 'state' ? 'state' : 'visual',
-    rootNodeId: String(header.rootNodeId),
-    nodes,
+    kind,
+    overrides: Array.isArray(header.overrides)
+      ? (cloneJson(header.overrides) as ScreenAlternative['overrides'])
+      : [],
   };
+
   if (typeof header.description === 'string') {
     alt.description = header.description;
   }
@@ -769,6 +876,50 @@ export function hydrateAlternativePayload(
       header.popupOptions
     ) as unknown as ScreenAlternative['popupOptions'];
   }
+
+  if (kind === 'visual') {
+    if (isPlainObject(header.addedComponents)) {
+      const added: Record<string, UIComponent[]> = {};
+      for (const [nodeId, rawList] of Object.entries(header.addedComponents)) {
+        if (Array.isArray(rawList) && rawList.length > 0) {
+          added[nodeId] = rawList.map((c) => hydrateComponent(c as CompactObject));
+        }
+      }
+      if (Object.keys(added).length > 0) {
+        alt.addedComponents = added;
+      }
+    }
+    if (isPlainObject(header.removedComponents)) {
+      const removed: Record<string, UIComponentType[]> = {};
+      for (const [nodeId, rawList] of Object.entries(header.removedComponents)) {
+        if (Array.isArray(rawList) && rawList.length > 0) {
+          removed[nodeId] = rawList.map((t) => String(t) as UIComponentType);
+        }
+      }
+      if (Object.keys(removed).length > 0) {
+        alt.removedComponents = removed;
+      }
+    }
+    if (rawNodeKeys.length > 0) {
+      const extraNodes: Record<string, UINode> = {};
+      for (const [nodeId, rawNode] of Object.entries(rawNodes)) {
+        extraNodes[nodeId] = hydrateNode(rawNode, hooks);
+      }
+      alt.extraNodes = extraNodes;
+    }
+    if (isPlainObject(header.extraNodeInsertionOrder)) {
+      const order: Record<string, number> = {};
+      for (const [nodeId, idx] of Object.entries(header.extraNodeInsertionOrder)) {
+        if (typeof idx === 'number' && Number.isFinite(idx)) {
+          order[nodeId] = Math.max(0, Math.floor(idx));
+        }
+      }
+      if (Object.keys(order).length > 0) {
+        alt.extraNodeInsertionOrder = order;
+      }
+    }
+  }
+
   return alt;
 }
 

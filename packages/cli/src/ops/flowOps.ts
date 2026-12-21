@@ -4,7 +4,10 @@ import {
   TransitionAction,
   UIStudioProject,
 } from '@unity-ui-studio/schema';
-import { expandNodeTreeWithPrefabs } from '@unity-ui-studio/layout-engine';
+import {
+  expandNodeTreeWithPrefabs,
+  resolveScreenAlternativeTree,
+} from '@unity-ui-studio/layout-engine';
 import { validationError } from '../core/errors.js';
 import {
   resolveAlternativeRef,
@@ -31,8 +34,9 @@ export function upsertTransitionOp(
   const sourceAlt = opts.sourceAlternativeRef
     ? resolveAlternativeRef(sourceScreen, opts.sourceAlternativeRef)
     : null;
-  const sourceRootId = sourceAlt ? sourceAlt.rootNodeId : sourceScreen.rootNodeId;
-  const sourceNodes = sourceAlt ? sourceAlt.nodes : sourceScreen.nodes;
+  const sourceView = resolveScreenAlternativeTree(sourceScreen, sourceAlt?.id ?? null);
+  const sourceRootId = sourceView.rootNodeId;
+  const sourceNodes = sourceView.nodes;
   const expanded = expandNodeTreeWithPrefabs(
     sourceRootId,
     sourceNodes,
@@ -142,8 +146,9 @@ export function validateFlowOp(project: UIStudioProject): {
       continue;
     }
 
-    const srcRootId = srcAlt ? srcAlt.rootNodeId : srcScreen.rootNodeId;
-    const srcNodes = srcAlt ? srcAlt.nodes : srcScreen.nodes;
+    const srcView = resolveScreenAlternativeTree(srcScreen, srcAlt?.id ?? null);
+    const srcRootId = srcView.rootNodeId;
+    const srcNodes = srcView.nodes;
     const expanded = expandNodeTreeWithPrefabs(
       srcRootId,
       srcNodes,
@@ -327,8 +332,9 @@ export function simulateFlowOp(
         ? activeAltByScreen[topScreenId]!
         : null;
     const topAlt = topAltId ? topScreen.alternatives?.[topAltId] ?? null : null;
-    const topRootId = topAlt ? topAlt.rootNodeId : topScreen.rootNodeId;
-    const topNodes = topAlt ? topAlt.nodes : topScreen.nodes;
+    const topView = resolveScreenAlternativeTree(topScreen, topAltId);
+    const topRootId = topView.rootNodeId;
+    const topNodes = topView.nodes;
     const expanded = expandNodeTreeWithPrefabs(
       topRootId,
       topNodes,

@@ -3,6 +3,7 @@ import {
   computeCanvasMetrics,
   ComputedRect,
   expandNodeTreeWithPrefabs,
+  resolveScreenAlternativeTree,
   resolveTreeLayout,
 } from '@unity-ui-studio/layout-engine';
 import type {
@@ -555,13 +556,11 @@ export const RenderView: React.FC = () => {
       return { ok: false as const, error: `Screen not found: ${screenId}` };
     }
 
-    const alt =
-      alternativeId && screen.alternatives?.[alternativeId]
-        ? screen.alternatives[alternativeId]
-        : null;
-    const rootNodeId = alt ? alt.rootNodeId : screen.rootNodeId;
-    const sourceNodes = alt ? alt.nodes : screen.nodes;
-    const popupOptions = alt?.popupOptions ?? screen.popupOptions;
+    const resolvedAlt = resolveScreenAlternativeTree(screen, alternativeId);
+    const alt = resolvedAlt.alternative;
+    const rootNodeId = resolvedAlt.rootNodeId;
+    const sourceNodes = resolvedAlt.nodes;
+    const popupOptions = resolvedAlt.popupOptions;
 
     const expanded = expandNodeTreeWithPrefabs(
       rootNodeId,

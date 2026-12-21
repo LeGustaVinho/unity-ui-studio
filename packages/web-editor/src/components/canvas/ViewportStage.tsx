@@ -35,6 +35,7 @@ import {
   type DraftCommentPin,
 } from './CommentCanvasOverlay';
 import { CommentThreadPopover } from './CommentThreadPopover';
+import { BatchReskinPopover } from './BatchReskinPopover';
 import { ScreenPickerField } from '../inspector/pickers/ScreenPickerField';
 import {
   Activity,
@@ -240,7 +241,8 @@ export const ViewportStage: React.FC = () => {
   const [newAltOpen, setNewAltOpen] = useState(false);
   const [newAltName, setNewAltName] = useState('');
   const [newAltKind, setNewAltKind] = useState<AlternativeKind>('state');
-  const [newAltSource, setNewAltSource] = useState<'current' | 'blank'>('current');
+  const [newAltSource, setNewAltSource] = useState<'current' | 'default' | 'blank'>('default');
+  const [reskinOpen, setReskinOpen] = useState(false);
   const [draftPin, setDraftPin] = useState<DraftCommentPin | null>(null);
   const [commentHoverNodeId, setCommentHoverNodeId] = useState<string | null>(null);
   const [stageBoundsTick, setStageBoundsTick] = useState(0);
@@ -2095,11 +2097,23 @@ export const ViewportStage: React.FC = () => {
             {screenAlternatives.map((alt) => {
               const isSelected = activeAlt?.id === alt.id;
               const isState = alt.kind === 'state';
+              const isVisual = alt.kind === 'visual';
+              const isStandalone = alt.kind === 'standalone';
               const altCommentsCount = countOpenComments(activeScreen, alt.id);
+              const deltaCount =
+                !isStandalone
+                  ? (alt.overrides?.length ?? 0) +
+                    Object.values(alt.addedComponents ?? {}).reduce((s, a) => s + a.length, 0) +
+                    Object.values(alt.removedComponents ?? {}).reduce((s, a) => s + a.length, 0) +
+                    Object.keys(alt.extraNodes ?? {}).length
+                  : 0;
               return (
                 <button
                   key={alt.id}
-                  onClick={() => selectScreenAlternative(alt.id)}
+                  onClick={() => {
+                    setReskinOpen(false);
+                    selectScreenAlternative(alt.id);
+                  }}
                   onContextMenu={(e) => {
                     openContextMenuFromEvent(
                       e,
@@ -2143,22 +2157,61 @@ export const ViewportStage: React.FC = () => {
                             duplicateScreenAlternative(activeScreen.id, alt.id),
                         },
                         {
-                          type: 'item',
-                          id: 'var-toggle-kind',
-                          label: isState
-                            ? t('contextMenu.switchKindToVisual')
-                            : t('contextMenu.switchKindToState'),
-                          icon: isState ? (
-                            <Palette className="w-3.5 h-3.5" />
-                          ) : (
-                            <Activity className="w-3.5 h-3.5" />
-                          ),
-                          onSelect: () =>
-                            updateScreenAlternativeKind(
-                              activeScreen.id,
-                              alt.id,
-                              isState ? 'visual' : 'state'
-                            ),
+                          type: 'submenu',
+                          id: 'var-convert-kind',
+                          label: t('contextMenu.convertKind'),
+                          icon: <GitBranch className="w-3.5 h-3.5" />,
+                          items: [
+                            ...(!isState
+                              ? [
+                                  {
+                                    type: 'item' as const,
+                                    id: 'var-to-state',
+                                    label: t('contextMenu.switchKindToState'),
+                                    icon: <Activity className="w-3.5 h-3.5 text-cyan-400" />,
+                                    onSelect: () =>
+                                      updateScreenAlternativeKind(
+                                        activeScreen.id,
+                                        alt.id,
+                                        'state',
+                                        { force: true }
+                                      ),
+                                  },
+                                ]
+                              : []),
+                            ...(!isVisual
+                              ? [
+                                  {
+                                    type: 'item' as const,
+                                    id: 'var-to-visual',
+                                    label: t('contextMenu.switchKindToVisual'),
+                                    icon: <Palette className="w-3.5 h-3.5 text-purple-400" />,
+                                    onSelect: () =>
+                                      updateScreenAlternativeKind(
+                                        activeScreen.id,
+                                        alt.id,
+                                        'visual'
+                                      ),
+                                  },
+                                ]
+                              : []),
+                            ...(!isStandalone
+                              ? [
+                                  {
+                                    type: 'item' as const,
+                                    id: 'var-to-standalone',
+                                    label: t('contextMenu.switchKindToStandalone'),
+                                    icon: <Layers className="w-3.5 h-3.5 text-amber-400" />,
+                                    onSelect: () =>
+                                      updateScreenAlternativeKind(
+                                        activeScreen.id,
+                                        alt.id,
+                                        'standalone'
+                                      ),
+                                  },
+                                ]
+                              : []),
+                          ],
                         },
                         {
                           type: 'item',
@@ -2199,16 +2252,31 @@ export const ViewportStage: React.FC = () => {
                     isSelected
                       ? isState
                         ? 'bg-cyan-600/30 text-cyan-100 border border-cyan-500/60'
-                        : 'bg-purple-600/30 text-purple-100 border border-purple-500/60'
+                        : isVisual
+                          ? 'bg-purple-600/30 text-purple-100 border border-purple-500/60'
+                          : 'bg-amber-600/30 text-amber-100 border border-amber-500/60'
                       : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800'
                   }`}
                 >
                   {isState ? (
                     <Activity className="w-3 h-3 text-cyan-400" />
-                  ) : (
+                  ) : isVisual ? (
                     <Palette className="w-3 h-3 text-purple-400" />
+                  ) : (
+                    <Layers className="w-3 h-3 text-amber-400" />
                   )}
                   <span>{alt.name}</span>
+                  {!isStandalone && deltaCount > 0 && (
+                    <span
+                      className={`px-1 py-0.2 rounded text-[9px] font-semibold ${
+                        isState
+                          ? 'bg-cyan-500/20 text-cyan-200'
+                          : 'bg-purple-500/20 text-purple-200'
+                      }`}
+                    >
+                      {deltaCount}Δ
+                    </span>
+                  )}
                   {altCommentsCount > 0 && (
                     <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-zinc-800/90 text-zinc-200 text-[9px] font-semibold">
                       <MessageSquare className="w-2.5 h-2.5" />
@@ -2235,19 +2303,29 @@ export const ViewportStage: React.FC = () => {
           {/* Active Alternative quick actions */}
           {activeAlt && (
             <div className="flex items-center gap-1 shrink-0">
-              <button
-                onClick={() =>
-                  updateScreenAlternativeKind(
-                    activeScreen.id,
-                    activeAlt.id,
-                    activeAlt.kind === 'state' ? 'visual' : 'state'
-                  )
-                }
-                title={t('viewport.switchKindTooltip')}
-                className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-[10px] text-zinc-300 cursor-pointer"
+              {activeAlt.kind === 'visual' && (
+                <button
+                  onClick={() => setReskinOpen((v) => !v)}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 text-[10px] font-medium cursor-pointer"
+                >
+                  <Palette className="w-3 h-3" /> {t('viewport.batchReskin')}
+                </button>
+              )}
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-medium ${
+                  activeAlt.kind === 'state'
+                    ? 'bg-cyan-500/15 text-cyan-300'
+                    : activeAlt.kind === 'visual'
+                      ? 'bg-purple-500/15 text-purple-300'
+                      : 'bg-amber-500/15 text-amber-300'
+                }`}
               >
-                {activeAlt.kind === 'state' ? t('common.state') : t('common.visual')}
-              </button>
+                {activeAlt.kind === 'state'
+                  ? t('common.state')
+                  : activeAlt.kind === 'visual'
+                    ? t('common.visual')
+                    : t('common.standalone')}
+              </span>
               <button
                 onClick={() => {
                   void (async () => {
@@ -2308,9 +2386,21 @@ export const ViewportStage: React.FC = () => {
             </div>
           )}
 
-          {/* Create Alternative Popover */}
+          {/* Batch Reskin Popover (Visual Option) */}
+          {reskinOpen &&
+            activeAlt?.kind === 'visual' &&
+            activeScreenView && (
+              <BatchReskinPopover
+                nodes={activeScreenView.nodes}
+                fonts={fonts}
+                sprites={sprites}
+                onClose={() => setReskinOpen(false)}
+              />
+            )}
+
+          {/* Create Alternative Popover (3 Modes) */}
           {newAltOpen && (
-            <div className="absolute left-3 top-10 w-80 bg-[#22242c] border border-zinc-700 rounded-xl shadow-2xl p-3 z-50 space-y-2.5 text-xs">
+            <div className="absolute left-3 top-10 w-[360px] bg-[#22242c] border border-zinc-700 rounded-xl shadow-2xl p-3 z-50 space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-zinc-100">
                   {t('viewport.newAltTitle')}
@@ -2330,48 +2420,110 @@ export const ViewportStage: React.FC = () => {
                 placeholder={t('viewport.newAltPlaceholder')}
                 className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
               />
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="space-y-1.5">
                 <button
-                  onClick={() => setNewAltKind('state')}
-                  className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                  type="button"
+                  onClick={() => {
+                    setNewAltKind('state');
+                    setNewAltSource('default');
+                  }}
+                  className={`w-full text-left p-2 rounded-lg border cursor-pointer transition ${
                     newAltKind === 'state'
-                      ? 'bg-cyan-600/25 border-cyan-500 text-cyan-200'
-                      : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                      ? 'bg-cyan-600/20 border-cyan-500 text-cyan-100'
+                      : 'bg-zinc-900/90 border-zinc-700/80 text-zinc-300 hover:border-zinc-600'
                   }`}
                 >
-                  <Activity className="w-3.5 h-3.5" /> {t('viewport.uiState')}
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+                    <Activity className="w-3.5 h-3.5 text-cyan-400" />
+                    {t('viewport.uiState')}
+                  </div>
+                  <div className="text-[10px] text-zinc-400 mt-0.5 leading-snug">
+                    {t('viewport.uiStateDesc')}
+                  </div>
                 </button>
+
                 <button
-                  onClick={() => setNewAltKind('visual')}
-                  className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                  type="button"
+                  onClick={() => {
+                    setNewAltKind('visual');
+                    setNewAltSource('default');
+                  }}
+                  className={`w-full text-left p-2 rounded-lg border cursor-pointer transition ${
                     newAltKind === 'visual'
-                      ? 'bg-purple-600/25 border-purple-500 text-purple-200'
-                      : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                      ? 'bg-purple-600/20 border-purple-500 text-purple-100'
+                      : 'bg-zinc-900/90 border-zinc-700/80 text-zinc-300 hover:border-zinc-600'
                   }`}
                 >
-                  <Palette className="w-3.5 h-3.5" /> {t('viewport.visualOption')}
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+                    <Palette className="w-3.5 h-3.5 text-purple-400" />
+                    {t('viewport.visualOption')}
+                  </div>
+                  <div className="text-[10px] text-zinc-400 mt-0.5 leading-snug">
+                    {t('viewport.visualOptionDesc')}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewAltKind('standalone');
+                    setNewAltSource('current');
+                  }}
+                  className={`w-full text-left p-2 rounded-lg border cursor-pointer transition ${
+                    newAltKind === 'standalone'
+                      ? 'bg-amber-600/20 border-amber-500 text-amber-100'
+                      : 'bg-zinc-900/90 border-zinc-700/80 text-zinc-300 hover:border-zinc-600'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+                    <Layers className="w-3.5 h-3.5 text-amber-400" />
+                    {t('viewport.standaloneVariant')}
+                  </div>
+                  <div className="text-[10px] text-zinc-400 mt-0.5 leading-snug">
+                    {t('viewport.standaloneVariantDesc')}
+                  </div>
                 </button>
               </div>
-              <div className="flex items-center gap-3 text-[11px] text-zinc-300">
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="radio"
-                    checked={newAltSource === 'current'}
-                    onChange={() => setNewAltSource('current')}
-                    className="accent-blue-500"
-                  />
-                  {t('viewport.cloneCurrentView')}
-                </label>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="radio"
-                    checked={newAltSource === 'blank'}
-                    onChange={() => setNewAltSource('blank')}
-                    className="accent-blue-500"
-                  />
-                  {t('viewport.startBlank')}
-                </label>
-              </div>
+
+              {newAltKind === 'standalone' ? (
+                <div className="flex items-center gap-3 text-[11px] text-zinc-300 pt-0.5">
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      checked={newAltSource !== 'blank'}
+                      onChange={() => setNewAltSource('current')}
+                      className="accent-amber-500"
+                    />
+                    {t('viewport.cloneCurrentView')}
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      checked={newAltSource === 'blank'}
+                      onChange={() => setNewAltSource('blank')}
+                      className="accent-amber-500"
+                    />
+                    {t('viewport.startBlank')}
+                  </label>
+                </div>
+              ) : (
+                activeAlt &&
+                (activeAlt.kind === newAltKind ||
+                  (newAltKind === 'visual' && activeAlt.kind === 'state')) && (
+                  <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={newAltSource === 'current'}
+                      onChange={(e) =>
+                        setNewAltSource(e.target.checked ? 'current' : 'default')
+                      }
+                      className="accent-blue-500"
+                    />
+                    {t('viewport.inheritCurrentOverrides')}
+                  </label>
+                )
+              )}
+
               <div className="flex justify-end gap-1.5 pt-1">
                 <button
                   onClick={() => setNewAltOpen(false)}
@@ -2387,11 +2539,15 @@ export const ViewportStage: React.FC = () => {
                         ? t('viewport.defaultStateName', {
                             index: screenAlternatives.length + 1,
                           })
-                        : t('viewport.defaultVisualName', {
-                            letter: String.fromCharCode(
-                              66 + screenAlternatives.length
-                            ),
-                          }));
+                        : newAltKind === 'visual'
+                          ? t('viewport.defaultVisualName', {
+                              letter: String.fromCharCode(
+                                66 + screenAlternatives.length
+                              ),
+                            })
+                          : t('viewport.defaultStandaloneName', {
+                              index: screenAlternatives.length + 1,
+                            }));
                     addScreenAlternative(
                       activeScreen.id,
                       finalName,
@@ -2409,6 +2565,128 @@ export const ViewportStage: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* Context Banner: Linked UI State / Visual Reskin Delta Bar */}
+      {!editingPrefab &&
+        activeScreen &&
+        activeAlt &&
+        (activeAlt.kind === 'state' || activeAlt.kind === 'visual') && (() => {
+          const ovCount =
+            (activeAlt.overrides?.length ?? 0) +
+            Object.values(activeAlt.addedComponents ?? {}).reduce((s, a) => s + a.length, 0) +
+            Object.values(activeAlt.removedComponents ?? {}).reduce((s, a) => s + a.length, 0);
+          const extraCount = Object.keys(activeAlt.extraNodes ?? {}).length;
+          const isState = activeAlt.kind === 'state';
+          return (
+            <div
+              data-testid={`linked-alt-banner-${activeAlt.kind}`}
+              className={`h-8 border-b px-3 flex items-center justify-between gap-2 text-[11px] shrink-0 ${
+                isState
+                  ? 'bg-cyan-950/35 border-cyan-500/30 text-cyan-200'
+                  : 'bg-purple-950/35 border-purple-500/30 text-purple-200'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0 truncate">
+                {isState ? (
+                  <Activity className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                ) : (
+                  <Palette className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                )}
+                <span className="font-medium truncate">
+                  {isState
+                    ? t('viewport.linkedStateBanner', { name: activeAlt.name })
+                    : t('viewport.linkedVisualBanner', { name: activeAlt.name })}
+                </span>
+                <span className="px-1.5 py-0.2 rounded bg-black/30 text-[10px] font-semibold">
+                  {t('viewport.overridesCount', { count: ovCount })}
+                </span>
+                {!isState && extraCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded bg-purple-500/25 text-[10px] font-semibold">
+                    {t('viewport.extraNodesCount', { count: extraCount })}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {(ovCount > 0 || extraCount > 0) && (
+                  <>
+                    <button
+                      onClick={() => {
+                        void (async () => {
+                          const ok = await openConfirmDialog({
+                            title: t('viewport.revertAll'),
+                            message: t('viewport.revertAllConfirm', {
+                              name: activeAlt.name,
+                            }),
+                            confirmLabel: t('viewport.revertAll'),
+                            tone: 'danger',
+                          });
+                          if (ok) {
+                            useStudioStore
+                              .getState()
+                              .revertAllAlternativeOverrides(
+                                activeScreen.id,
+                                activeAlt.id
+                              );
+                          }
+                        })();
+                      }}
+                      className="flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 text-[10px] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" /> {t('viewport.revertAll')}
+                    </button>
+                    <button
+                      onClick={() => {
+                        void (async () => {
+                          const ok = await openConfirmDialog({
+                            title: t('viewport.applyToDefault'),
+                            message: t('viewport.applyToDefaultConfirm', {
+                              name: activeAlt.name,
+                            }),
+                            confirmLabel: t('common.apply'),
+                          });
+                          if (ok) {
+                            useStudioStore
+                              .getState()
+                              .applyAlternativeOverridesToDefault(
+                                activeScreen.id,
+                                activeAlt.id
+                              );
+                          }
+                        })();
+                      }}
+                      className="px-2 py-0.5 rounded bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 text-[10px] cursor-pointer"
+                    >
+                      {t('viewport.applyToDefault')}
+                    </button>
+                  </>
+                )}
+                <button
+                  onClick={() => {
+                    void (async () => {
+                      const ok = await openConfirmDialog({
+                        title: t('viewport.detachToStandalone'),
+                        message: t('viewport.detachConfirm', {
+                          name: activeAlt.name,
+                        }),
+                        confirmLabel: t('viewport.detachToStandalone'),
+                      });
+                      if (ok) {
+                        updateScreenAlternativeKind(
+                          activeScreen.id,
+                          activeAlt.id,
+                          'standalone'
+                        );
+                      }
+                    })();
+                  }}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900/80 hover:bg-zinc-800 text-amber-300 text-[10px] cursor-pointer"
+                >
+                  <Unlink className="w-3 h-3" /> {t('viewport.detachToStandalone')}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
       {/* Context Banner: Unity Linked Prefab Alert */}
       {!editingPrefab && activeScreen?.unityPrefabLink && (
@@ -2898,12 +3176,16 @@ export const ViewportStage: React.FC = () => {
                   className={`px-2 py-0.5 rounded text-[0.78em] uppercase tracking-wide font-semibold ${
                     activeAlt.kind === 'state'
                       ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-                      : 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                      : activeAlt.kind === 'visual'
+                        ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                   }`}
                 >
                   {activeAlt.kind === 'state'
                     ? t('common.state')
-                    : t('viewport.visualAltBadge')}
+                    : activeAlt.kind === 'visual'
+                      ? t('viewport.visualAltBadge')
+                      : t('viewport.standaloneBadge')}
                 </span>
               )}
               {!editingPrefab && activeScreen && (

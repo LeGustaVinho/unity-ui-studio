@@ -89,10 +89,10 @@ uistudio batch --file ops.json --json
 
 ### Supported Batch Operations (`uistudio schema batch --json`)
 - **Canvas & Feature:** `canvas.set`, `feature.create`, `feature.delete`
-- **Screens & Alternatives:** `screen.create`, `screen.build`, `screen.rename`, `screen.duplicate`, `screen.delete`, `screen.popupOptions`, `alt.create`, `alt.delete`
+- **Screens & Alternatives:** `screen.create`, `screen.build` (supports declarative `alternatives[]`), `screen.rename`, `screen.duplicate`, `screen.delete`, `screen.popupOptions`, `alt.create`, `alt.rename`, `alt.duplicate`, `alt.convert`, `alt.promote`, `alt.override.set`, `alt.override.revert`, `alt.apply`, `alt.reskin`, `alt.delete`
 - **Nodes:** `node.add`, `node.addTree`, `node.dropSprite`, `node.set`, `node.anchor`, `node.stretch`, `node.reanchor`, `node.repivot`, `node.reparent`, `node.reorder`, `node.duplicate`, `node.delete`
 - **Components:** `comp.add`, `comp.set`, `comp.remove`
-- **Templates:** `template.group`, `template.instantiate`, `template.override`, `template.apply`, `template.unpack`
+- **Templates:** `template.group`, `template.instantiate`, `template.swap` (Visual Option reskin), `template.override`, `template.apply`, `template.unpack`
 - **Assets, Flows & Comments:** `asset.sprite.nineSlice`, `flow.connect`, `flow.disconnect`, `comment.add`, `comment.reply`, `comment.resolve`, `comment.delete`
 
 Node, component, and template steps accept either `"screen"` (+ optional `"alternative"`) OR `"template"`.

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using TMPro;
 using UnityEngine;
 
 namespace UnityUIStudio.Runtime
@@ -18,13 +19,55 @@ namespace UnityUIStudio.Runtime
         GoBack = 3
     }
 
+    public enum UIStudioOverrideValueKind
+    {
+        Bool = 0,
+        Float = 1,
+        Int = 2,
+        String = 3,
+        Color = 4,
+        Vector2 = 5,
+        Vector3 = 6,
+        Vector4 = 7,
+        Sprite = 8,
+        Texture = 9,
+        TmpFont = 10
+    }
+
+    [Serializable]
+    public class UIStudioStateOverrideEntry
+    {
+        /// <summary>Hierarchy path relative to screen/popup root ("" for root, "Header/LoadingSpinner" for children).</summary>
+        public string hierarchyPath;
+        /// <summary>Canonical property path (e.g. "active", "rectTransform.anchoredPosition", "component:TMP_Text.text", "component:Image.color").</summary>
+        public string propertyPath;
+        public UIStudioOverrideValueKind valueKind;
+        public bool boolValue;
+        public float floatValue;
+        public int intValue;
+        public string stringValue;
+        public Color colorValue = Color.white;
+        public Vector2 vector2Value;
+        public Vector3 vector3Value;
+        public Vector4 vector4Value;
+        public Sprite spriteValue;
+        public Texture textureValue;
+        public TMP_FontAsset fontValue;
+    }
+
     [Serializable]
     public class UIStudioScreenAlternativeEntry
     {
         public string alternativeId;
         public string alternativeName;
-        public string kind; // "state" or "visual"
+        /// <summary>"state" (shared prefab via stateOverrides), "visual" (Unity Prefab Variant), or "standalone" (separate prefab).</summary>
+        public string kind;
+        /// <summary>Null for "state" (uses parent UIStudioScreenEntry.prefab); Prefab Variant for "visual"; standalone prefab for "standalone".</summary>
         public GameObject prefab;
+        public List<UIStudioStateOverrideEntry> stateOverrides = new List<UIStudioStateOverrideEntry>();
+        public bool overridePopupOptions;
+        public Color popupBackdropColor = new Color(0f, 0f, 0f, 0.65f);
+        public bool closePopupOnBackdropClick = true;
     }
 
     [Serializable]

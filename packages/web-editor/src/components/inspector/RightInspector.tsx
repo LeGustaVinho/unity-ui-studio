@@ -12,6 +12,7 @@ import {
   useStudioStore,
 } from '../../store/useStudioStore';
 import { detectNodeSpecialFx } from '../../utils/specialFx';
+import { requestDeleteNodesSafe } from '../../utils/deleteNodesGuard';
 import { openConfirmDialog } from '../../store/useDialogStore';
 import { RectTransformInspector } from './RectTransformInspector';
 import { ComponentInspectorCard } from './ComponentInspectors';
@@ -259,6 +260,26 @@ export const RightInspector: React.FC = React.memo(() => {
   const overridesCount =
     ownerInstanceNode?.prefabInstance?.overrides.length ?? 0;
 
+  const activeAlt = !editingPrefab ? activeScreenView?.alternative ?? null : null;
+  const isLinkedAlt =
+    activeAlt?.kind === 'state' || activeAlt?.kind === 'visual';
+  const isSelectedExtraNode = Boolean(
+    isLinkedAlt && selectedId && activeScreenView?.extraNodeIds.has(selectedId)
+  );
+  const selectedAltOverrideEntries = useMemo(() => {
+    if (!isLinkedAlt || !selectedId || !activeScreenView) return [];
+    const map = activeScreenView.overridesByNode.get(selectedId);
+    if (!map) return [];
+    return Array.from(map.entries());
+  }, [isLinkedAlt, selectedId, activeScreenView]);
+  const selectedRemovedComponents = useMemo(() => {
+    if (!isLinkedAlt || activeAlt?.kind !== 'visual' || !selectedId || !activeScreenView) {
+      return [];
+    }
+    const set = activeScreenView.removedComponentTypesByNode.get(selectedId);
+    return set ? Array.from(set) : [];
+  }, [isLinkedAlt, activeAlt, selectedId, activeScreenView]);
+
   const lockedFullScreen =
     !editingPrefab &&
     activeScreen?.kind === 'screen' &&
@@ -491,7 +512,7 @@ export const RightInspector: React.FC = React.memo(() => {
                       icon: <Trash2 className="w-3.5 h-3.5" />,
                       shortcut: 'Del',
                       danger: true,
-                      onSelect: () => st.deleteNodes([selectedId]),
+                      onSelect: () => requestDeleteNodesSafe([selectedId]),
                     },
                   ]
                 : []),
@@ -669,8 +690,152 @@ export const RightInspector: React.FC = React.memo(() => {
                 <Unlink className="w-3 h-3" /> {t('inspector.unpack')}
               </button>
             </div>
+            {isLinkedAlt &&
+              activeAlt?.kind === 'visual' &&
+              ownership.isInstanceRoot && (
+                <label className="block pt-1 border-t border-purple-500/20 space-y-1">
+                  <span className="text-[10px] text-purple-200 font-medium">
+                    {t('inspector.swapTemplateReskin')}
+                  </span>
+                  <select
+                    value={ownerPrefab.id}
+                    onChange={(e) =>
+                      useStudioStore
+                        .getState()
+                        .swapNodePrefabInAlternative(
+                          ownership.instanceRootId,
+                          e.target.value || null
+                        )
+                    }
+                    className="w-full bg-zinc-900 border border-purple-500/40 rounded px-1.5 py-1 text-[11px] text-zinc-100"
+                  >
+                    {Object.values(prefabs).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
           </div>
         )}
+
+        {/* Linked Alternative (UI State / Visual Reskin) Overrides Strip */}
+        {isLinkedAlt &&
+          activeScreen &&
+          activeAlt &&
+          selectedId &&
+          (isSelectedExtraNode ||
+            selectedAltOverrideEntries.length > 0 ||
+            selectedRemovedComponents.length > 0) && (
+            <div
+              data-testid="inspector-alt-overrides-card"
+              className={`p-2 rounded-lg border space-y-1.5 text-[11px] ${
+                activeAlt.kind === 'state'
+                  ? 'bg-cyan-950/35 border-cyan-500/35'
+                  : 'bg-purple-950/35 border-purple-500/35'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span
+                  className={`font-semibold truncate ${
+                    activeAlt.kind === 'state' ? 'text-cyan-200' : 'text-purple-200'
+                  }`}
+                >
+                  {isSelectedExtraNode
+                    ? t('inspector.altExtraNodeBadge')
+                    : `${t('inspector.altOverridesTitle')} (${selectedAltOverrideEntries.length})`}
+                </span>
+                {!isSelectedExtraNode &&
+                  (selectedAltOverrideEntries.length > 0 ||
+                    selectedRemovedComponents.length > 0) && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          useStudioStore
+                            .getState()
+                            .applyAlternativeOverridesToDefault(
+                              activeScreen.id,
+                              activeAlt.id,
+                              selectedId
+                            )
+                        }
+                        className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[10px] cursor-pointer"
+                      >
+                        {t('common.apply')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          useStudioStore
+                            .getState()
+                            .revertAlternativeNodeOverrides(
+                              activeScreen.id,
+                              activeAlt.id,
+                              selectedId
+                            )
+                        }
+                        className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[10px] cursor-pointer"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />{' '}
+                        {t('inspector.revertNodeOverrides')}
+                      </button>
+                    </div>
+                  )}
+              </div>
+
+              {selectedAltOverrideEntries.length > 0 && (
+                <div className="space-y-0.5 max-h-28 overflow-y-auto">
+                  {selectedAltOverrideEntries.map(([propPath]) => (
+                    <div
+                      key={propPath}
+                      className="flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-black/25 text-[10px] font-mono text-zinc-300"
+                    >
+                      <span className="truncate">{propPath}</span>
+                      <button
+                        type="button"
+                        title={t('common.revert')}
+                        onClick={() =>
+                          useStudioStore
+                            .getState()
+                            .revertAlternativeOverride(
+                              activeScreen.id,
+                              activeAlt.id,
+                              selectedId,
+                              propPath
+                            )
+                        }
+                        className="p-0.5 rounded hover:bg-zinc-700 text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {selectedRemovedComponents.length > 0 && (
+                <div className="pt-1 border-t border-purple-500/20 space-y-1">
+                  <div className="text-[10px] text-zinc-400">
+                    {t('inspector.removedComponentsLabel')}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {selectedRemovedComponents.map((ct) => (
+                      <button
+                        key={ct}
+                        type="button"
+                        onClick={() => addComponentToNode(selectedId, ct)}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[10px] cursor-pointer"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" /> {ct}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
       </div>
 
       {/* Scrollable Inspector Body */}

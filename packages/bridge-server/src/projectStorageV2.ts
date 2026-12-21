@@ -473,7 +473,8 @@ export function serializeNodeContainer(
   const files = new Map<string, string>();
   const nodeKeys = Object.keys(nodes);
   if (nodeKeys.length === 0) {
-    const combined: ChunkedContainerHeader = { ...header, nodes };
+    const combined: ChunkedContainerHeader =
+      'overrides' in header ? { ...header } : { ...header, nodes };
     files.set(headerRelPath, stringifyGitFriendlyJson(combined));
     return files;
   }

@@ -1,4 +1,5 @@
 import React from 'react';
+import { requestDeleteNodesSafe } from './deleteNodesGuard';
 import {
   AlignCenterHorizontal,
   AlignCenterVertical,
@@ -420,7 +421,7 @@ export function buildNodeContextMenuEntries({
         shortcut: 'Del',
         danger: true,
         disabled: !canEditNodes || validNonRoot.length === 0,
-        onSelect: () => state.deleteNodes(validNonRoot),
+        onSelect: () => requestDeleteNodesSafe(validNonRoot),
       },
     ];
 
@@ -1072,7 +1073,7 @@ export function buildNodeContextMenuEntries({
         shortcut: 'Del',
         danger: true,
         disabled: isLocked,
-        onSelect: () => state.deleteNodes([targetNodeId]),
+        onSelect: () => requestDeleteNodesSafe([targetNodeId]),
       }
     );
   }

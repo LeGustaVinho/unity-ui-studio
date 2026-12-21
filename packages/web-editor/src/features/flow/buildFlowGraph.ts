@@ -243,7 +243,9 @@ export function buildFlowGraph(input: BuildFlowGraphInput): BuiltFlowGraph {
     const color = dstAlt
       ? dstAlt.kind === 'state'
         ? '#06b6d4'
-        : '#a855f7'
+        : dstAlt.kind === 'visual'
+          ? '#a855f7'
+          : '#f59e0b'
       : isPopup
         ? '#f59e0b'
         : '#3b82f6';

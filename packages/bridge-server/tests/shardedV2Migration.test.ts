@@ -343,9 +343,14 @@ describe('sharded-v2 persistence, chunking, automatic migration, rollback, and .
       // Loaded project retains 100% of screens, alternatives, unityPreservedData, local/used/fav sprites, tmpStyles, favorites, and local templates
       const loaded = opened!.project;
       expect(validateProject(loaded).success).toBe(true);
-      expect(loaded.screens[mainScreenId]).toEqual(
-        JSON.parse(JSON.stringify(project.screens[mainScreenId]))
+      // Legacy full-tree alternatives auto-migrate to kind: 'standalone' with 100% lossless nodes/preserved data
+      const expectedScreen = JSON.parse(
+        JSON.stringify(project.screens[mainScreenId])
       );
+      for (const alt of Object.values(expectedScreen.alternatives ?? {})) {
+        (alt as ScreenAlternative).kind = 'standalone';
+      }
+      expect(loaded.screens[mainScreenId]).toEqual(expectedScreen);
       expect(loaded.assets.tmpStyles).toEqual(project.assets.tmpStyles);
       expect(loaded.assets.favorites).toEqual(project.assets.favorites);
       expect(loaded.assets.sprites['local_logo']).toBeDefined();
@@ -427,9 +432,13 @@ describe('sharded-v2 persistence, chunking, automatic migration, rollback, and .
       const reloaded = await store.loadProject(project.id);
       expect(reloaded).not.toBeNull();
       expect(validateProject(reloaded!).success).toBe(true);
-      expect(reloaded!.screens[mainScreenId]).toEqual(
-        JSON.parse(JSON.stringify(project.screens[mainScreenId]))
+      const expectedReloadedScreen = JSON.parse(
+        JSON.stringify(project.screens[mainScreenId])
       );
+      for (const alt of Object.values(expectedReloadedScreen.alternatives ?? {})) {
+        (alt as ScreenAlternative).kind = 'standalone';
+      }
+      expect(reloaded!.screens[mainScreenId]).toEqual(expectedReloadedScreen);
       expect(Object.keys(reloaded!.assets.sprites).filter((k) => k.startsWith('local_spr_'))).toHaveLength(40);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -704,6 +713,115 @@ describe('sharded-v2 persistence, chunking, automatic migration, rollback, and .
       expect(validateProject(r1!.project).success).toBe(true);
       expect(validateProject(r2!.project).success).toBe(true);
       expect(validateProject(r3!.project).success).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('persists linked state/visual alternatives without empty node chunks and cleans up obsolete standalone chunks on conversion', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-v2-linked-alts-'));
+    try {
+      const store = new LocalProjectStore(tmpRoot, undefined, { maxShardBytes: 4096 });
+      const project = createBlankProject('Linked Alternatives Sharded V2');
+      const screenId = Object.keys(project.screens)[0];
+      const screen = project.screens[screenId];
+      const titleNode = createNode('Title', screen.rootNodeId, {}, [
+        createDefaultComponent('TMP_Text'),
+      ]);
+      screen.nodes[titleNode.id] = titleNode;
+      screen.nodes[screen.rootNodeId].childrenIds.push(titleNode.id);
+
+      // Add 1 linked state, 1 linked visual with extraNode, and 1 heavy standalone alt (triggers node chunking)
+      const standaloneNodes: Record<string, UINode> = {};
+      const stRoot = createNode('StandaloneRoot', null, {}, []);
+      standaloneNodes[stRoot.id] = stRoot;
+      for (let i = 0; i < 40; i++) {
+        const c = createNode(`Item_${i}`, stRoot.id, {}, [createDefaultComponent('Image')]);
+        standaloneNodes[c.id] = c;
+        stRoot.childrenIds.push(c.id);
+      }
+
+      const extraDecor = createNode('PromoBadge', screen.rootNodeId, {}, [
+        createDefaultComponent('Image'),
+      ]);
+      screen.alternatives = {
+        alt_state: {
+          id: 'alt_state',
+          name: 'Loading',
+          kind: 'state',
+          overrides: [
+            {
+              targetNodeId: titleNode.id,
+              propertyPath: 'component:TMP_Text.text',
+              value: 'Loading...',
+            },
+          ],
+        },
+        alt_visual: {
+          id: 'alt_visual',
+          name: 'DarkTheme',
+          kind: 'visual',
+          overrides: [
+            {
+              targetNodeId: titleNode.id,
+              propertyPath: 'component:TMP_Text.fontSize',
+              value: 36,
+            },
+          ],
+          extraNodes: { [extraDecor.id]: extraDecor },
+          extraNodeInsertionOrder: { [extraDecor.id]: 0 },
+        },
+        alt_stand: {
+          id: 'alt_stand',
+          name: 'LegacyFork',
+          kind: 'standalone',
+          rootNodeId: stRoot.id,
+          nodes: standaloneNodes,
+        },
+      };
+      screen.alternativeOrder = ['alt_state', 'alt_visual', 'alt_stand'];
+
+      await store.saveProject(project);
+      const projDir = store.getProjectDir(project.id);
+      const manifestBefore = JSON.parse(
+        fs.readFileSync(path.join(projDir, 'project.uistudio.json'), 'utf8')
+      ) as ShardedV2ProjectManifest;
+
+      // Linked state/visual files should NOT carry an empty nodes map or nodeChunkFiles
+      const stateRel = manifestBefore.screenAlternativeFiles![screenId].alt_state;
+      const stateJson = JSON.parse(fs.readFileSync(path.join(projDir, stateRel), 'utf8'));
+      expect(stateJson.nodes).toBeUndefined();
+      expect(stateJson.nodeChunkFiles).toBeUndefined();
+
+      // Standalone alt should have emitted nodeChunkFiles
+      const standRel = manifestBefore.screenAlternativeFiles![screenId].alt_stand;
+      const standJson = JSON.parse(fs.readFileSync(path.join(projDir, standRel), 'utf8')) as {
+        nodeChunkFiles?: string[];
+      };
+      expect(standJson.nodeChunkFiles?.length ?? 0).toBeGreaterThan(0);
+      const oldChunkAbs = path.join(projDir, standJson.nodeChunkFiles![0]);
+      expect(fs.existsSync(oldChunkAbs)).toBe(true);
+
+      // Round-trip reload preserves all 3 alternative kinds losslessly
+      const reloaded = await store.loadProject(project.id);
+      expect(reloaded?.screens[screenId].alternatives?.alt_state.kind).toBe('state');
+      expect(reloaded?.screens[screenId].alternatives?.alt_visual.extraNodes?.[extraDecor.id]).toBeDefined();
+      expect(Object.keys(reloaded?.screens[screenId].alternatives?.alt_stand.nodes ?? {})).toHaveLength(41);
+
+      // Convert standalone -> linked state and persist via saveScreen; obsolete .nodes.part-*.json must be deleted!
+      screen.alternatives.alt_stand = {
+        id: 'alt_stand',
+        name: 'LegacyFork',
+        kind: 'state',
+        overrides: [{ targetNodeId: titleNode.id, propertyPath: 'active', value: false }],
+      };
+      await store.saveScreen(project.id, screen);
+      expect(fs.existsSync(oldChunkAbs)).toBe(false);
+
+      const reloadedAfter = await store.loadProject(project.id);
+      expect(reloadedAfter?.screens[screenId].alternatives?.alt_stand.kind).toBe('state');
+      expect(reloadedAfter?.screens[screenId].alternatives?.alt_stand.nodes).toBeUndefined();
+      expect(reloadedAfter?.screens[screenId].alternatives?.alt_stand.overrides).toHaveLength(1);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

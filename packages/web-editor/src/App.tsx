@@ -6,6 +6,7 @@ import {
   useStudioStore,
   WorkspaceMode,
 } from './store/useStudioStore';
+import { requestDeleteNodesSafe } from './utils/deleteNodesGuard';
 import {
   setLocale,
   syncInitialDocumentLocale,
@@ -165,7 +166,7 @@ export const App: React.FC = () => {
             break;
           case 'edit.deleteSelected':
             if (state.selectedNodeIds.length > 0) {
-              state.deleteNodes(state.selectedNodeIds);
+              requestDeleteNodesSafe(state.selectedNodeIds);
             }
             break;
           case 'edit.groupAsTemplate': {
@@ -614,7 +615,7 @@ export const App: React.FC = () => {
           if (shouldDeleteScreens) {
             void confirmAndDeleteScreens(state.selectedScreenIds, t);
           } else {
-            state.deleteNodes(state.selectedNodeIds);
+            requestDeleteNodesSafe(state.selectedNodeIds);
           }
           return;
         }

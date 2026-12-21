@@ -8,13 +8,21 @@ import {
   Vec2,
 } from '@unity-ui-studio/schema';
 import {
+  addSubtreeInLinkedAlternative,
   applyOverrideToNode,
   expandNodeTreeWithPrefabs,
+  pruneOrphanedAlternativeDeltas,
+  revertAlternativeOverrides,
+  swapTemplateInVisualAlternative,
+  upsertAlternativeOverride,
 } from '@unity-ui-studio/layout-engine';
 import { validationError } from '../core/errors.js';
 import { resolveNodeRef, resolveTemplateRef } from '../core/refs.js';
 import { assertValidProject, cloneProject } from './projectOps.js';
-import type { EditableContainerRef } from './nodeOps.js';
+import {
+  type EditableContainerRef,
+  refreshContainerNodes,
+} from './nodeOps.js';
 
 export function groupNodeAsTemplateOp(
   project: UIStudioProject,
@@ -25,6 +33,16 @@ export function groupNodeAsTemplateOp(
   const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
   if (node.id === container.rootNodeId) {
     throw validationError('Cannot group the root node as a reusable template.');
+  }
+
+  if (
+    container.isLinkedAlternative &&
+    container.alternative?.kind === 'visual' &&
+    !container.alternative.extraNodes?.[node.id]
+  ) {
+    throw validationError(
+      `Cannot convert inherited base GameObject "${node.name}" into a template inside Visual Option "${container.alternative.name}". Switch to Default first.`
+    );
   }
 
   const prefabNodes: Record<string, UINode> = {};
@@ -50,17 +68,30 @@ export function groupNodeAsTemplateOp(
   };
   project.prefabs[prefabId] = template;
 
-  // Replace node in container with a prefab instance referencing the new template
+  // Replace node in container (or underlying screen/extraNodes map) with a prefab instance referencing the new template
+  const targetMap =
+    container.isLinkedAlternative && container.alternative?.kind === 'visual'
+      ? container.alternative.extraNodes!
+      : container.isLinkedAlternative && container.screen
+        ? container.screen.nodes
+        : container.nodes;
   for (const id of subtreeIds) {
-    if (id !== node.id) delete container.nodes[id];
+    if (id !== node.id) delete targetMap[id];
   }
-  const instNode = container.nodes[node.id];
+  const instNode = targetMap[node.id];
   instNode.childrenIds = [];
   instNode.components = [];
   instNode.prefabInstance = { prefabId, overrides: [] };
 
+  if (container.isLinkedAlternative && container.screen) {
+    if (container.alternative?.kind === 'state') {
+      pruneOrphanedAlternativeDeltas(container.screen);
+    }
+    refreshContainerNodes(container);
+  }
+
   assertValidProject(project);
-  return { template, instanceNode: instNode };
+  return { template, instanceNode: container.nodes[node.id] ?? instNode };
 }
 
 export function instantiateTemplateOp(
@@ -88,10 +119,65 @@ export function instantiateTemplateOp(
   );
   instNode.prefabInstance = { prefabId: template.id, overrides: [] };
 
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    addSubtreeInLinkedAlternative(
+      container.screen,
+      container.alternative,
+      { [instNode.id]: instNode },
+      instNode.id,
+      parent.id
+    );
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return container.nodes[instNode.id] ?? instNode;
+  }
+
   container.nodes[instNode.id] = instNode;
   parent.childrenIds.push(instNode.id);
   assertValidProject(project);
   return instNode;
+}
+
+export function swapTemplateInVisualAltOp(
+  project: UIStudioProject,
+  container: EditableContainerRef,
+  instanceNodeRef: string,
+  newTemplateRef: string | null
+): { instanceNodeId: string; prefabId: string } {
+  if (
+    !container.isLinkedAlternative ||
+    !container.screen ||
+    container.alternative?.kind !== 'visual'
+  ) {
+    throw validationError(
+      'Template swap (`template swap`) requires a Visual Option (`--alt <visualAltRef>`).'
+    );
+  }
+  const inst = resolveNodeRef(
+    container.rootNodeId,
+    container.nodes,
+    instanceNodeRef
+  );
+  const newTplId =
+    newTemplateRef && newTemplateRef.toLowerCase() !== 'default'
+      ? resolveTemplateRef(project, newTemplateRef).id
+      : null;
+  const res = swapTemplateInVisualAlternative(
+    container.screen,
+    container.alternative,
+    project.prefabs,
+    inst.id,
+    newTplId
+  );
+  if (!res.ok) {
+    throw validationError(res.reason ?? 'Could not swap template.');
+  }
+  refreshContainerNodes(container);
+  assertValidProject(project);
+  return {
+    instanceNodeId: inst.id,
+    prefabId: container.nodes[inst.id]?.prefabInstance?.prefabId ?? newTplId ?? '',
+  };
 }
 
 export function setTemplateOverrideOp(
@@ -120,6 +206,25 @@ export function setTemplateOverrideOp(
   const targetSourceNodeId = opts.targetSourceNodeId
     ? resolveNodeRef(tpl.rootNodeId, tpl.nodes, opts.targetSourceNodeId).id
     : tpl.rootNodeId;
+
+  if (
+    container.isLinkedAlternative &&
+    container.screen &&
+    container.alternative &&
+    !container.alternative.extraNodes?.[inst.id]
+  ) {
+    upsertAlternativeOverride(
+      container.screen,
+      container.alternative,
+      project.prefabs,
+      `${inst.id}::${targetSourceNodeId}`,
+      opts.propertyPath,
+      opts.value
+    );
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return container.nodes[inst.id]?.prefabInstance?.overrides ?? [];
+  }
 
   const list = inst.prefabInstance.overrides;
   const idx = list.findIndex(
@@ -154,6 +259,23 @@ export function revertTemplateOverrideOp(
   if (!inst.prefabInstance) {
     throw validationError(`Node "${inst.name}" is not a template instance.`);
   }
+  if (
+    container.isLinkedAlternative &&
+    container.screen &&
+    container.alternative &&
+    !container.alternative.extraNodes?.[inst.id]
+  ) {
+    const targetNodeId = opts?.targetSourceNodeId
+      ? `${inst.id}::${opts.targetSourceNodeId}`
+      : inst.id;
+    revertAlternativeOverrides(container.alternative, {
+      targetNodeId,
+      propertyPath: opts?.propertyPath,
+    });
+    refreshContainerNodes(container);
+    return container.nodes[inst.id]?.prefabInstance?.overrides ?? [];
+  }
+
   if (!opts?.propertyPath) {
     inst.prefabInstance.overrides = [];
   } else {
@@ -186,6 +308,36 @@ export function applyTemplateOverridesToSourceOp(
   if (!tpl) {
     throw validationError(`Template "${inst.prefabInstance.prefabId}" not found.`);
   }
+  if (
+    container.isLinkedAlternative &&
+    container.screen &&
+    container.alternative &&
+    !container.alternative.extraNodes?.[inst.id]
+  ) {
+    const prefix = `${inst.id}::`;
+    let appliedCount = 0;
+    const altOverrides = container.alternative.overrides ?? [];
+    for (const ov of altOverrides) {
+      if (!ov.targetNodeId.startsWith(prefix)) continue;
+      const srcId = ov.targetNodeId.slice(prefix.length);
+      const targetNode = tpl.nodes[srcId];
+      if (targetNode) {
+        applyOverrideToNode(targetNode, {
+          targetSourceNodeId: srcId,
+          propertyPath: ov.propertyPath,
+          value: ov.value,
+        });
+        appliedCount++;
+      }
+    }
+    container.alternative.overrides = altOverrides.filter(
+      (o) => !o.targetNodeId.startsWith(prefix)
+    );
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return { templateId: tpl.id, appliedCount };
+  }
+
   let appliedCount = 0;
   for (const ov of inst.prefabInstance.overrides) {
     const targetNode = tpl.nodes[ov.targetSourceNodeId];
@@ -212,6 +364,15 @@ export function unpackTemplateInstanceOp(
   if (!inst.prefabInstance) {
     throw validationError(`Node "${inst.name}" is not a template instance.`);
   }
+  if (
+    container.isLinkedAlternative &&
+    container.alternative?.kind === 'visual' &&
+    !container.alternative.extraNodes?.[inst.id]
+  ) {
+    throw validationError(
+      `Cannot unpack inherited base template instance "${inst.name}" inside Visual Option "${container.alternative.name}". Switch to Default or use \`template swap\`.`
+    );
+  }
   const expanded = expandNodeTreeWithPrefabs(
     inst.id,
     container.nodes,
@@ -221,6 +382,13 @@ export function unpackTemplateInstanceOp(
   for (const expandedId of Object.keys(expanded.nodes)) {
     idMap.set(expandedId, expandedId === inst.id ? inst.id : createId('node'));
   }
+
+  const targetMap =
+    container.isLinkedAlternative && container.alternative?.kind === 'visual'
+      ? container.alternative.extraNodes!
+      : container.isLinkedAlternative && container.screen
+        ? container.screen.nodes
+        : container.nodes;
 
   for (const [expandedId, expNode] of Object.entries(expanded.nodes)) {
     const newId = idMap.get(expandedId)!;
@@ -240,9 +408,12 @@ export function unpackTemplateInstanceOp(
       compJson = compJson.split(`"${oldId}"`).join(`"${mapped}"`);
     }
     copy.components = JSON.parse(compJson);
-    container.nodes[newId] = copy;
+    targetMap[newId] = copy;
   }
 
+  if (container.isLinkedAlternative) {
+    refreshContainerNodes(container);
+  }
   assertValidProject(project);
   return { unpackedRootId: inst.id, nodeCount: idMap.size };
 }

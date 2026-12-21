@@ -484,7 +484,9 @@ export const FlowMapView: React.FC = () => {
       const color = dstAlt
         ? dstAlt.kind === 'state'
           ? '#06b6d4'
-          : '#a855f7'
+          : dstAlt.kind === 'visual'
+            ? '#a855f7'
+            : '#f59e0b'
         : isPopup
           ? '#f59e0b'
           : '#3b82f6';
@@ -770,7 +772,9 @@ export const FlowMapView: React.FC = () => {
               kind:
                 validTargetAlt.kind === 'state'
                   ? t('common.state')
-                  : t('common.visual'),
+                  : validTargetAlt.kind === 'visual'
+                    ? t('common.visual')
+                    : t('common.standalone'),
             })
           : t('flow.connectedToast', {
               target: targetScreen.name,

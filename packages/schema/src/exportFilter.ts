@@ -2,12 +2,14 @@ import {
   FeatureGroup,
   FontAsset,
   PrefabAsset,
+  ScreenAlternative,
   ScreenDocument,
   ScreenKind,
   ScreenUnityPrefabLink,
   SpriteAsset,
   SpriteAtlasAsset,
   SpriteStateData,
+  UIComponent,
   UINode,
   UIStudioProject,
   UnityPrefabNodeBinding,
@@ -24,6 +26,69 @@ function collectSpriteState(
   if (state.disabledSpriteId) spriteIds.add(state.disabledSpriteId);
 }
 
+function collectComponentAssetRefs(
+  comp: UIComponent,
+  spriteIds: Set<string>,
+  fontIds: Set<string>,
+  atlasIds: Set<string>
+): void {
+  switch (comp.type) {
+    case 'Image':
+      if (comp.spriteId) spriteIds.add(comp.spriteId);
+      if (comp.spriteAtlasId) atlasIds.add(comp.spriteAtlasId);
+      break;
+    case 'RawImage':
+      if (comp.textureId) spriteIds.add(comp.textureId);
+      break;
+    case 'TMP_Text':
+      if (comp.fontId) fontIds.add(comp.fontId);
+      break;
+    case 'Button':
+    case 'Toggle':
+    case 'Slider':
+    case 'Scrollbar':
+      collectSpriteState(comp.spriteState, spriteIds);
+      break;
+    case 'TMP_Dropdown':
+      collectSpriteState(comp.spriteState, spriteIds);
+      for (const opt of comp.options ?? []) {
+        if (opt.imageId) spriteIds.add(opt.imageId);
+      }
+      break;
+  }
+}
+
+function collectOverrideValueRefs(
+  propertyPath: string,
+  value: unknown,
+  prefabIds: Set<string>,
+  spriteIds: Set<string>,
+  fontIds: Set<string>,
+  atlasIds: Set<string>
+): void {
+  const p = propertyPath.toLowerCase();
+  if (p === 'prefabinstance.prefabid' && typeof value === 'string' && value) {
+    prefabIds.add(value);
+    return;
+  }
+  if (p.endsWith('spritestate') && value && typeof value === 'object') {
+    collectSpriteState(value as SpriteStateData, spriteIds);
+    return;
+  }
+  if (typeof value !== 'string' || !value) return;
+  if (p.endsWith('spriteatlasid')) {
+    atlasIds.add(value);
+  } else if (
+    p.endsWith('spriteid') ||
+    p.endsWith('textureid') ||
+    p.endsWith('imageid')
+  ) {
+    spriteIds.add(value);
+  } else if (p.endsWith('fontid')) {
+    fontIds.add(value);
+  }
+}
+
 function collectNodeAssetAndPrefabRefs(
   nodes: Record<string, UINode>,
   prefabIds: Set<string>,
@@ -35,48 +100,64 @@ function collectNodeAssetAndPrefabRefs(
     if (node.prefabInstance) {
       prefabIds.add(node.prefabInstance.prefabId);
       for (const ov of node.prefabInstance.overrides ?? []) {
-        if (typeof ov.value !== 'string' || !ov.value) continue;
-        const p = ov.propertyPath.toLowerCase();
-        if (p.endsWith('spriteatlasid')) {
-          atlasIds.add(ov.value);
-        } else if (
-          p.endsWith('spriteid') ||
-          p.endsWith('textureid') ||
-          p.endsWith('imageid')
-        ) {
-          spriteIds.add(ov.value);
-        } else if (p.endsWith('fontid')) {
-          fontIds.add(ov.value);
-        }
+        collectOverrideValueRefs(
+          ov.propertyPath,
+          ov.value,
+          prefabIds,
+          spriteIds,
+          fontIds,
+          atlasIds
+        );
       }
     }
 
     for (const comp of node.components ?? []) {
-      switch (comp.type) {
-        case 'Image':
-          if (comp.spriteId) spriteIds.add(comp.spriteId);
-          if (comp.spriteAtlasId) atlasIds.add(comp.spriteAtlasId);
-          break;
-        case 'RawImage':
-          if (comp.textureId) spriteIds.add(comp.textureId);
-          break;
-        case 'TMP_Text':
-          if (comp.fontId) fontIds.add(comp.fontId);
-          break;
-        case 'Button':
-        case 'Toggle':
-        case 'Slider':
-        case 'Scrollbar':
-          collectSpriteState(comp.spriteState, spriteIds);
-          break;
-        case 'TMP_Dropdown':
-          collectSpriteState(comp.spriteState, spriteIds);
-          for (const opt of comp.options ?? []) {
-            if (opt.imageId) spriteIds.add(opt.imageId);
-          }
-          break;
+      collectComponentAssetRefs(comp, spriteIds, fontIds, atlasIds);
+    }
+  }
+}
+
+function collectAlternativeAssetAndPrefabRefs(
+  alt: ScreenAlternative,
+  prefabIds: Set<string>,
+  spriteIds: Set<string>,
+  fontIds: Set<string>,
+  atlasIds: Set<string>
+): void {
+  if (alt.nodes) {
+    collectNodeAssetAndPrefabRefs(
+      alt.nodes,
+      prefabIds,
+      spriteIds,
+      fontIds,
+      atlasIds
+    );
+  }
+  for (const ov of alt.overrides ?? []) {
+    collectOverrideValueRefs(
+      ov.propertyPath,
+      ov.value,
+      prefabIds,
+      spriteIds,
+      fontIds,
+      atlasIds
+    );
+  }
+  if (alt.addedComponents) {
+    for (const comps of Object.values(alt.addedComponents)) {
+      for (const comp of comps ?? []) {
+        collectComponentAssetRefs(comp, spriteIds, fontIds, atlasIds);
       }
     }
+  }
+  if (alt.extraNodes) {
+    collectNodeAssetAndPrefabRefs(
+      alt.extraNodes,
+      prefabIds,
+      spriteIds,
+      fontIds,
+      atlasIds
+    );
   }
 }
 
@@ -99,6 +180,42 @@ export function collectNodesDirectReferences(
   const fontIds = new Set<string>();
   const atlasIds = new Set<string>();
   collectNodeAssetAndPrefabRefs(nodes, prefabIds, spriteIds, fontIds, atlasIds);
+  return { prefabIds, spriteIds, fontIds, atlasIds };
+}
+
+/**
+ * Collects direct template/sprite/font/atlas IDs referenced by a ScreenDocument,
+ * including its base nodes AND all alternatives (standalone nodes, linked overrides,
+ * addedComponents, and Visual Option extraNodes).
+ */
+export function collectScreenDirectReferences(
+  screen: ScreenDocument
+): CollectedAssetAndPrefabRefs {
+  const prefabIds = new Set<string>();
+  const spriteIds = new Set<string>();
+  const fontIds = new Set<string>();
+  const atlasIds = new Set<string>();
+  if (screen.unityPrefabLink?.sourcePrefabId) {
+    prefabIds.add(screen.unityPrefabLink.sourcePrefabId);
+  }
+  collectNodeAssetAndPrefabRefs(
+    screen.nodes ?? {},
+    prefabIds,
+    spriteIds,
+    fontIds,
+    atlasIds
+  );
+  if (screen.alternatives) {
+    for (const alt of Object.values(screen.alternatives)) {
+      collectAlternativeAssetAndPrefabRefs(
+        alt,
+        prefabIds,
+        spriteIds,
+        fontIds,
+        atlasIds
+      );
+    }
+  }
   return { prefabIds, spriteIds, fontIds, atlasIds };
 }
 
@@ -129,8 +246,8 @@ export function collectProjectUsedReferences(
     );
     if (sc.alternatives) {
       for (const alt of Object.values(sc.alternatives)) {
-        collectNodeAssetAndPrefabRefs(
-          alt.nodes ?? {},
+        collectAlternativeAssetAndPrefabRefs(
+          alt,
           prefabIds,
           spriteIds,
           fontIds,
@@ -236,8 +353,8 @@ export function filterProjectByFeatures(
 
       if (sc.alternatives) {
         for (const alt of Object.values(sc.alternatives)) {
-          collectNodeAssetAndPrefabRefs(
-            alt.nodes,
+          collectAlternativeAssetAndPrefabRefs(
+            alt,
             referencedPrefabIds,
             referencedSpriteIds,
             referencedFontIds,
@@ -387,6 +504,15 @@ export interface UnityPrefabExportImpact {
   variantScreens: UnityPrefabScreenImpactEntry[];
   /** GUIDs targeted by 2+ screens in 'direct' mode within the exported project */
   duplicateDirectGuids: string[];
+  /** Summary of how Screen/Popup Alternatives will be exported to Unity */
+  alternativeSummary: {
+    /** Shared-prefab UI States (0 extra prefabs; exported in FlowManifest only) */
+    stateCount: number;
+    /** Visual Options (exported as Unity Prefab Variants inheriting from screen prefab) */
+    visualVariantCount: number;
+    /** Standalone Variants (exported as separate standalone prefabs) */
+    standaloneCount: number;
+  };
 }
 
 /**
@@ -399,6 +525,11 @@ export function collectUnityPrefabExportImpact(
   const directScreens: UnityPrefabScreenImpactEntry[] = [];
   const variantScreens: UnityPrefabScreenImpactEntry[] = [];
   const directGuidCounts = new Map<string, number>();
+  const alternativeSummary = {
+    stateCount: 0,
+    visualVariantCount: 0,
+    standaloneCount: 0,
+  };
 
   const featureOrder =
     project.featureOrder && project.featureOrder.length > 0
@@ -414,6 +545,15 @@ export function collectUnityPrefabExportImpact(
       const sc = project.screens?.[sid];
       if (!sc || seenScreens.has(sid)) continue;
       seenScreens.add(sid);
+
+      if (sc.alternatives) {
+        for (const alt of Object.values(sc.alternatives)) {
+          if (alt.kind === 'state') alternativeSummary.stateCount++;
+          else if (alt.kind === 'visual') alternativeSummary.visualVariantCount++;
+          else alternativeSummary.standaloneCount++;
+        }
+      }
+
       if (!sc.unityPrefabLink) continue;
 
       const entry: UnityPrefabScreenImpactEntry = {
@@ -444,6 +584,7 @@ export function collectUnityPrefabExportImpact(
     directScreens,
     variantScreens,
     duplicateDirectGuids,
+    alternativeSummary,
   };
 }
 

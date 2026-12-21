@@ -729,8 +729,13 @@ export const PrototypePlayer: React.FC = () => {
         <option value="">{t('common.default')}</option>
         {alts.map((a) => (
           <option key={a.id} value={a.id}>
-            [{a.kind === 'state' ? t('common.state') : t('common.visual')}]{' '}
-            {a.name}
+            [
+            {a.kind === 'state'
+              ? t('common.state')
+              : a.kind === 'visual'
+                ? t('common.visual')
+                : t('common.standalone')}
+            ] {a.name}
           </option>
         ))}
       </select>

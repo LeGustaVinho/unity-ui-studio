@@ -4,22 +4,31 @@ import {
   createNode,
   createWidgetSubtree,
   ImageComponent,
+  isLinkedAlternative,
   RectTransformData,
+  ScreenAlternative,
+  ScreenDocument,
   UINode,
   UIStudioProject,
   Vec2,
 } from '@unity-ui-studio/schema';
 import {
+  addSubtreeInLinkedAlternative,
   applyAnchorPreset,
   applyStretchOffsets,
   computeCanvasMetrics,
+  deleteExtraNodeSubtree,
   expandNodeTreeWithPrefabs,
+  pruneOrphanedAlternativeDeltas,
   reanchorPreservingVisualRect,
+  recordRectTransformOverrides,
   reparentPreservingVisualRect,
   repivotPreservingVisualRect,
+  resolveScreenAlternativeTree,
   resolveTreeLayout,
   StretchOffsets,
   UNITY_ANCHOR_PRESETS,
+  upsertAlternativeOverride,
 } from '@unity-ui-studio/layout-engine';
 import { validationError } from '../core/errors.js';
 import {
@@ -61,6 +70,9 @@ export interface EditableContainerRef {
   templateId?: string;
   rootNodeId: string;
   nodes: Record<string, UINode>;
+  screen?: ScreenDocument;
+  alternative?: ScreenAlternative | null;
+  isLinkedAlternative?: boolean;
 }
 
 export function resolveEditableContainer(
@@ -78,6 +90,7 @@ export function resolveEditableContainer(
       templateId: tpl.id,
       rootNodeId: tpl.rootNodeId,
       nodes: tpl.nodes,
+      isLinkedAlternative: false,
     };
   }
   if (!target.screenRef) {
@@ -91,7 +104,24 @@ export function resolveEditableContainer(
     alternativeId: view.alternative?.id ?? null,
     rootNodeId: view.rootNodeId,
     nodes: view.nodes,
+    screen,
+    alternative: view.alternative,
+    isLinkedAlternative: Boolean(view.alternative && isLinkedAlternative(view.alternative)),
   };
+}
+
+/**
+ * Refreshes `container.nodes` from the underlying screen + linked alternative after a delta write.
+ */
+export function refreshContainerNodes(container: EditableContainerRef): void {
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    const resolved = resolveScreenAlternativeTree(
+      container.screen,
+      container.alternative.id
+    );
+    container.nodes = resolved.nodes;
+    container.rootNodeId = resolved.rootNodeId;
+  }
 }
 
 function getParentSizeForNode(
@@ -174,13 +204,56 @@ export function addWidgetNodeOp(
     opts.position ?? { x: 0, y: 0 }
   );
 
+  const subMap: Record<string, UINode> = {};
+  for (const n of subtree.nodes) {
+    subMap[n.id] = n;
+  }
+  const root = subMap[subtree.rootId];
+  if (opts.name) root.name = opts.name.trim();
+  if (opts.size) root.rectTransform.sizeDelta = { ...opts.size };
+
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    addSubtreeInLinkedAlternative(
+      container.screen,
+      container.alternative,
+      subMap,
+      subtree.rootId,
+      parent.id,
+      opts.index
+    );
+    refreshContainerNodes(container);
+    const liveRoot = container.nodes[subtree.rootId];
+    if (opts.anchorPreset && liveRoot) {
+      const preset = findAnchorPreset(opts.anchorPreset);
+      const parentSize = getParentSizeForNode(project, container, liveRoot.id);
+      const nextRt = applyAnchorPreset(
+        liveRoot.rectTransform,
+        preset,
+        parentSize.width,
+        parentSize.height,
+        { alsoSetPivot: true, alsoSetPosition: opts.position === undefined }
+      );
+      if (opts.position) nextRt.anchoredPosition = { ...opts.position };
+      if (opts.size && !preset.id.includes('stretch')) {
+        nextRt.sizeDelta = { ...opts.size };
+      }
+      if (container.alternative.extraNodes?.[liveRoot.id]) {
+        container.alternative.extraNodes[liveRoot.id].rectTransform = nextRt;
+      } else if (container.screen.nodes[liveRoot.id]) {
+        container.screen.nodes[liveRoot.id].rectTransform = nextRt;
+      }
+      refreshContainerNodes(container);
+    }
+    assertValidProject(project);
+    return {
+      rootNode: container.nodes[subtree.rootId] ?? root,
+      createdIds: subtree.nodes.map((n) => n.id),
+    };
+  }
+
   for (const n of subtree.nodes) {
     container.nodes[n.id] = n;
   }
-
-  const root = container.nodes[subtree.rootId];
-  if (opts.name) root.name = opts.name.trim();
-  if (opts.size) root.rectTransform.sizeDelta = { ...opts.size };
 
   if (
     opts.index !== undefined &&
@@ -254,6 +327,18 @@ export function dropSpriteNodeOp(
     },
     [img]
   );
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    addSubtreeInLinkedAlternative(
+      container.screen,
+      container.alternative,
+      { [node.id]: node },
+      node.id,
+      parent.id
+    );
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return container.nodes[node.id] ?? node;
+  }
   container.nodes[node.id] = node;
   parent.childrenIds.push(node.id);
   assertValidProject(project);
@@ -272,6 +357,56 @@ export function updateNodeOp(
   }
 ): UINode {
   const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    const alt = container.alternative;
+    if (alt.kind === 'visual' && alt.extraNodes?.[node.id]) {
+      const ex = alt.extraNodes[node.id];
+      if (partial.name !== undefined) ex.name = partial.name.trim() || ex.name;
+      if (partial.active !== undefined) ex.active = partial.active;
+      if (partial.locked !== undefined) ex.locked = partial.locked;
+      if (partial.rectTransform) {
+        ex.rectTransform = { ...ex.rectTransform, ...partial.rectTransform };
+      }
+    } else {
+      if (partial.locked !== undefined && container.screen.nodes[node.id]) {
+        container.screen.nodes[node.id].locked = partial.locked;
+      }
+      if (partial.name !== undefined) {
+        upsertAlternativeOverride(
+          container.screen,
+          alt,
+          project.prefabs,
+          node.id,
+          'name',
+          partial.name.trim() || node.name
+        );
+      }
+      if (partial.active !== undefined) {
+        upsertAlternativeOverride(
+          container.screen,
+          alt,
+          project.prefabs,
+          node.id,
+          'active',
+          partial.active
+        );
+      }
+      if (partial.rectTransform) {
+        const nextRt = { ...node.rectTransform, ...partial.rectTransform };
+        recordRectTransformOverrides(
+          container.screen,
+          alt,
+          project.prefabs,
+          node.id,
+          nextRt
+        );
+      }
+    }
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return container.nodes[node.id] ?? node;
+  }
+
   if (partial.name !== undefined) node.name = partial.name.trim() || node.name;
   if (partial.active !== undefined) node.active = partial.active;
   if (partial.locked !== undefined) node.locked = partial.locked;
@@ -285,6 +420,34 @@ export function updateNodeOp(
   return node;
 }
 
+function writeNodeRectTransformInContainer(
+  project: UIStudioProject,
+  container: EditableContainerRef,
+  nodeId: string,
+  nextRt: RectTransformData
+): UINode {
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    const alt = container.alternative;
+    if (alt.kind === 'visual' && alt.extraNodes?.[nodeId]) {
+      alt.extraNodes[nodeId].rectTransform = nextRt;
+    } else {
+      recordRectTransformOverrides(
+        container.screen,
+        alt,
+        project.prefabs,
+        nodeId,
+        nextRt
+      );
+    }
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return container.nodes[nodeId];
+  }
+  container.nodes[nodeId].rectTransform = nextRt;
+  assertValidProject(project);
+  return container.nodes[nodeId];
+}
+
 export function applyNodeAnchorPresetOp(
   project: UIStudioProject,
   container: EditableContainerRef,
@@ -295,15 +458,14 @@ export function applyNodeAnchorPresetOp(
   const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
   const preset = findAnchorPreset(presetId);
   const parentSize = getParentSizeForNode(project, container, node.id);
-  node.rectTransform = applyAnchorPreset(
+  const nextRt = applyAnchorPreset(
     node.rectTransform,
     preset,
     parentSize.width,
     parentSize.height,
     opts
   );
-  assertValidProject(project);
-  return node;
+  return writeNodeRectTransformInContainer(project, container, node.id, nextRt);
 }
 
 export function applyNodeStretchOffsetsOp(
@@ -313,9 +475,8 @@ export function applyNodeStretchOffsetsOp(
   partial: Partial<StretchOffsets>
 ): UINode {
   const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
-  node.rectTransform = applyStretchOffsets(node.rectTransform, partial);
-  assertValidProject(project);
-  return node;
+  const nextRt = applyStretchOffsets(node.rectTransform, partial);
+  return writeNodeRectTransformInContainer(project, container, node.id, nextRt);
 }
 
 export function reanchorNodeOp(
@@ -327,15 +488,14 @@ export function reanchorNodeOp(
 ): UINode {
   const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
   const parentSize = getParentSizeForNode(project, container, node.id);
-  node.rectTransform = reanchorPreservingVisualRect(
+  const nextRt = reanchorPreservingVisualRect(
     node.rectTransform,
     anchorMin,
     anchorMax,
     parentSize.width,
     parentSize.height
   );
-  assertValidProject(project);
-  return node;
+  return writeNodeRectTransformInContainer(project, container, node.id, nextRt);
 }
 
 export function repivotNodeOp(
@@ -346,14 +506,13 @@ export function repivotNodeOp(
 ): UINode {
   const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
   const parentSize = getParentSizeForNode(project, container, node.id);
-  node.rectTransform = repivotPreservingVisualRect(
+  const nextRt = repivotPreservingVisualRect(
     node.rectTransform,
     pivot,
     parentSize.width,
     parentSize.height
   );
-  assertValidProject(project);
-  return node;
+  return writeNodeRectTransformInContainer(project, container, node.id, nextRt);
 }
 
 export function reparentNodeOp(
@@ -385,6 +544,7 @@ export function reparentNodeOp(
     cursor = cursor.parentId ? container.nodes[cursor.parentId] : undefined;
   }
 
+  let nextRectTransform: RectTransformData | null = null;
   if (opts?.keepVisual !== false && node.parentId !== newParent.id) {
     const device = resolveDevicePresetRef(project);
     const metrics = computeCanvasMetrics(
@@ -410,7 +570,7 @@ export function reparentNodeOp(
     const oldRect = layout[node.id];
     const newParentRect = layout[newParent.id];
     if (oldRect && newParentRect) {
-      node.rectTransform = reparentPreservingVisualRect(
+      nextRectTransform = reparentPreservingVisualRect(
         node.rectTransform,
         oldRect,
         newParentRect
@@ -418,6 +578,82 @@ export function reparentNodeOp(
     }
   }
 
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    if (container.alternative.kind === 'visual') {
+      const extraNodes = container.alternative.extraNodes;
+      if (!extraNodes?.[node.id]) {
+        throw validationError(
+          `Cannot reparent inherited base GameObject "${node.name}" inside Visual Option "${container.alternative.name}" (Unity Prefab Variant). Switch to Default or reparent an extra decorative node.`
+        );
+      }
+      const targetExtra = extraNodes[node.id];
+      if (nextRectTransform) {
+        targetExtra.rectTransform = nextRectTransform;
+      }
+      if (targetExtra.parentId && extraNodes[targetExtra.parentId]) {
+        extraNodes[targetExtra.parentId].childrenIds = extraNodes[
+          targetExtra.parentId
+        ].childrenIds.filter((id) => id !== node.id);
+      }
+      targetExtra.parentId = newParent.id;
+      if (extraNodes[newParent.id]) {
+        if (container.alternative.extraNodeInsertionOrder) {
+          delete container.alternative.extraNodeInsertionOrder[node.id];
+        }
+        const dstKids = extraNodes[newParent.id].childrenIds;
+        if (opts?.index !== undefined && opts.index >= 0 && opts.index <= dstKids.length) {
+          dstKids.splice(opts.index, 0, node.id);
+        } else {
+          dstKids.push(node.id);
+        }
+      } else {
+        const idx =
+          opts?.index !== undefined && opts.index >= 0
+            ? Math.trunc(opts.index)
+            : newParent.childrenIds.length;
+        container.alternative.extraNodeInsertionOrder = {
+          ...(container.alternative.extraNodeInsertionOrder ?? {}),
+          [node.id]: idx,
+        };
+      }
+      refreshContainerNodes(container);
+      assertValidProject(project);
+      return container.nodes[node.id] ?? targetExtra;
+    }
+
+    // Linked UI State: reparent on shared base hierarchy
+    const baseNodes = container.screen.nodes;
+    const baseNode = baseNodes[node.id];
+    const baseNewParent = baseNodes[newParent.id];
+    if (!baseNode || !baseNewParent) {
+      throw validationError(`Node "${node.name}" or parent "${newParent.name}" not found in shared hierarchy.`);
+    }
+    if (nextRectTransform) {
+      baseNode.rectTransform = nextRectTransform;
+    }
+    if (baseNode.parentId && baseNodes[baseNode.parentId]) {
+      baseNodes[baseNode.parentId].childrenIds = baseNodes[
+        baseNode.parentId
+      ].childrenIds.filter((id) => id !== node.id);
+    }
+    baseNode.parentId = baseNewParent.id;
+    if (
+      opts?.index !== undefined &&
+      opts.index >= 0 &&
+      opts.index <= baseNewParent.childrenIds.length
+    ) {
+      baseNewParent.childrenIds.splice(opts.index, 0, node.id);
+    } else {
+      baseNewParent.childrenIds.push(node.id);
+    }
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return container.nodes[node.id] ?? baseNode;
+  }
+
+  if (nextRectTransform) {
+    node.rectTransform = nextRectTransform;
+  }
   if (node.parentId && container.nodes[node.parentId]) {
     container.nodes[node.parentId].childrenIds = container.nodes[
       node.parentId
@@ -459,6 +695,7 @@ export function duplicateNodeOp(
   collectIds(source.id);
 
   const createdIds: string[] = [];
+  const dupMap: Record<string, UINode> = {};
   for (const [oldId, newId] of idMap.entries()) {
     const copy = cloneProject(container.nodes[oldId]);
     copy.id = newId;
@@ -479,11 +716,28 @@ export function duplicateNodeOp(
       remapped = remapped.split(`"${o}"`).join(`"${n}"`);
     }
     copy.components = JSON.parse(remapped);
-    container.nodes[newId] = copy;
+    dupMap[newId] = copy;
     createdIds.push(newId);
   }
 
   const newRootId = idMap.get(source.id)!;
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    addSubtreeInLinkedAlternative(
+      container.screen,
+      container.alternative,
+      dupMap,
+      newRootId,
+      source.parentId
+    );
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return { duplicatedRoot: container.nodes[newRootId], createdIds };
+  }
+
+  for (const [newId, copy] of Object.entries(dupMap)) {
+    container.nodes[newId] = copy;
+  }
+
   const parent = container.nodes[source.parentId];
   if (parent) {
     const idx = parent.childrenIds.indexOf(source.id);
@@ -498,11 +752,72 @@ export function duplicateNodeOp(
 export function deleteNodesOp(
   project: UIStudioProject,
   container: EditableContainerRef,
-  nodeRefs: string[]
+  nodeRefs: string[],
+  opts?: { forceShared?: boolean }
 ): { deletedIds: string[] } {
   const rootsToDelete = nodeRefs.map((r) =>
     resolveNodeRef(container.rootNodeId, container.nodes, r)
   );
+
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    const alt = container.alternative;
+    const deletedIds: string[] = [];
+    const baseTargets: UINode[] = [];
+
+    for (const r of rootsToDelete) {
+      if (r.id === container.rootNodeId) {
+        throw validationError('Cannot delete the root node.');
+      }
+      if (alt.kind === 'visual' && alt.extraNodes?.[r.id]) {
+        deletedIds.push(...deleteExtraNodeSubtree(alt, r.id));
+      } else {
+        baseTargets.push(r);
+      }
+    }
+
+    if (baseTargets.length > 0) {
+      if (alt.kind === 'visual' || !opts?.forceShared) {
+        const names = baseTargets.map((n) => n.name).join(', ');
+        throw validationError(
+          `Node(s) "${names}" belong to the shared Default hierarchy. To hide them only in "${alt.name}" (${alt.kind}), run \`uistudio node set <screen> <node> --alt "${alt.name}" --active false\`.` +
+            (alt.kind === 'state'
+              ? ' Pass --force-shared to delete from Default and all linked states.'
+              : '')
+        );
+      }
+      // Confirmed shared delete from Default + prune all linked alternatives
+      const toDelete = new Set<string>();
+      const collectBase = (id: string) => {
+        if (toDelete.has(id)) return;
+        toDelete.add(id);
+        const n = container.screen!.nodes[id];
+        if (!n) return;
+        for (const cid of n.childrenIds) collectBase(cid);
+      };
+      for (const b of baseTargets) collectBase(b.id);
+      for (const id of toDelete) {
+        const n = container.screen.nodes[id];
+        if (n?.parentId && container.screen.nodes[n.parentId]) {
+          container.screen.nodes[n.parentId].childrenIds = container.screen.nodes[
+            n.parentId
+          ].childrenIds.filter((cid) => cid !== id);
+        }
+        delete container.screen.nodes[id];
+        deletedIds.push(id);
+      }
+      pruneOrphanedAlternativeDeltas(container.screen);
+      for (const [tid, tr] of Object.entries(project.transitions)) {
+        if (tr.sourceScreenId === container.screen.id && toDelete.has(tr.sourceButtonNodeId)) {
+          delete project.transitions[tid];
+        }
+      }
+    }
+
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return { deletedIds };
+  }
+
   const toDelete = new Set<string>();
   const collectSubtree = (id: string) => {
     if (id === container.rootNodeId) {
@@ -525,6 +840,10 @@ export function deleteNodesOp(
       ].childrenIds.filter((cid) => cid !== id);
     }
     delete container.nodes[id];
+  }
+
+  if (container.kind === 'screen' && container.screen && !container.alternativeId) {
+    pruneOrphanedAlternativeDeltas(container.screen);
   }
 
   // Clean up orphaned transitions pointing from deleted button nodes in this screen/variant
@@ -571,6 +890,60 @@ export function reorderNodeOp(
   else if (target === 'up') newIndex = Math.min(maxIdx, oldIndex + 1);
   else if (target === 'down') newIndex = Math.max(0, oldIndex - 1);
   else newIndex = Math.max(0, Math.min(maxIdx, Math.trunc(target)));
+
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    if (container.alternative.kind === 'visual') {
+      const extraNodes = container.alternative.extraNodes;
+      if (!extraNodes?.[node.id]) {
+        throw validationError(
+          `Cannot reorder inherited base GameObject "${node.name}" inside Visual Option "${container.alternative.name}" (Unity Prefab Variant). Switch to Default or reorder an extra decorative node.`
+        );
+      }
+      if (extraNodes[parent.id]) {
+        const extraParent = extraNodes[parent.id];
+        const exOldIdx = extraParent.childrenIds.indexOf(node.id);
+        if (exOldIdx >= 0) {
+          const exMax = extraParent.childrenIds.length - 1;
+          const exNew = Math.max(0, Math.min(exMax, newIndex));
+          extraParent.childrenIds.splice(exOldIdx, 1);
+          extraParent.childrenIds.splice(exNew, 0, node.id);
+        }
+      } else {
+        container.alternative.extraNodeInsertionOrder = {
+          ...(container.alternative.extraNodeInsertionOrder ?? {}),
+          [node.id]: newIndex,
+        };
+      }
+      refreshContainerNodes(container);
+      assertValidProject(project);
+      return {
+        nodeId: node.id,
+        oldIndex,
+        newIndex,
+        siblingCount: container.nodes[parent.id]?.childrenIds.length ?? parent.childrenIds.length,
+      };
+    }
+
+    // Linked UI State: reorder in shared base hierarchy
+    const baseParent = container.screen.nodes[parent.id];
+    if (!baseParent) {
+      throw validationError(`Parent node "${parent.id}" not found in shared hierarchy.`);
+    }
+    const baseOldIdx = baseParent.childrenIds.indexOf(node.id);
+    if (baseOldIdx >= 0) {
+      const clampedNew = Math.max(0, Math.min(baseParent.childrenIds.length - 1, newIndex));
+      baseParent.childrenIds.splice(baseOldIdx, 1);
+      baseParent.childrenIds.splice(clampedNew, 0, node.id);
+    }
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return {
+      nodeId: node.id,
+      oldIndex,
+      newIndex,
+      siblingCount: baseParent.childrenIds.length,
+    };
+  }
 
   parent.childrenIds.splice(oldIndex, 1);
   parent.childrenIds.splice(newIndex, 0, node.id);

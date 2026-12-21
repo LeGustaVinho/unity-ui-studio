@@ -231,11 +231,11 @@ describe('Unity Prefab screen/popup import (Direct & Variant)', () => {
     });
     expect(screenId).toBeTruthy();
 
-    // Edit default view and create an alternative
+    // Edit default view and create a standalone alternative
     useStudioStore.getState().updateNodeMeta('up_header', { name: 'DefaultEditedTitle' });
     const altId = useStudioStore
       .getState()
-      .addScreenAlternative(screenId!, 'Alt State', 'state', 'current');
+      .addScreenAlternative(screenId!, 'Alt Standalone', 'standalone', 'current');
     expect(altId).toBeTruthy();
 
     // Edit inside the alternative
@@ -249,8 +249,8 @@ describe('Unity Prefab screen/popup import (Direct & Variant)', () => {
 
     const sc = useStudioStore.getState().project.screens[screenId!];
     // Alternative is reset back to original Unity prefab
-    expect(sc.alternatives?.[altId!]?.nodes['up_btn'].name).toBe('ActionButton');
-    expect(sc.alternatives?.[altId!]?.nodes['up_header'].name).toBe('Title');
+    expect(sc.alternatives?.[altId!]?.nodes?.['up_btn'].name).toBe('ActionButton');
+    expect(sc.alternatives?.[altId!]?.nodes?.['up_header'].name).toBe('Title');
     // Default view preserved its own edit
     expect(sc.nodes['up_header'].name).toBe('DefaultEditedTitle');
     expect(sc.unityPrefabLink?.mode).toBe('variant');

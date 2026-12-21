@@ -4,6 +4,7 @@ import { ScreenDocument, ScreenKind } from '@unity-ui-studio/schema';
 import {
   Activity,
   GitBranch,
+  Layers,
   Monitor,
   Palette,
   Pencil,
@@ -200,13 +201,17 @@ export const ScreenPickerField: React.FC<ScreenPickerFieldProps> = React.memo(({
                 className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-semibold shrink-0 max-w-[100px] ${
                   selectedAlternative.kind === 'state'
                     ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
-                    : 'bg-purple-500/20 text-purple-200 border border-purple-500/40'
+                    : selectedAlternative.kind === 'visual'
+                      ? 'bg-purple-500/20 text-purple-200 border border-purple-500/40'
+                      : 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
                 }`}
               >
                 {selectedAlternative.kind === 'state' ? (
                   <Activity className="w-2.5 h-2.5 shrink-0 text-cyan-300" />
-                ) : (
+                ) : selectedAlternative.kind === 'visual' ? (
                   <Palette className="w-2.5 h-2.5 shrink-0 text-purple-300" />
+                ) : (
+                  <Layers className="w-2.5 h-2.5 shrink-0 text-amber-300" />
                 )}
                 <span className="truncate">{selectedAlternative.name}</span>
               </span>
@@ -526,15 +531,19 @@ const ScreenPickerPopoverBody: React.FC<ScreenPickerPopoverBodyProps> = ({
                             row.screen.id === value && alternativeValue === row.alt.id
                               ? row.alt.kind === 'state'
                                 ? 'bg-cyan-500/20 border-cyan-400/80 text-cyan-100'
-                                : 'bg-purple-500/20 border-purple-400/80 text-purple-100'
+                                : row.alt.kind === 'visual'
+                                  ? 'bg-purple-500/20 border-purple-400/80 text-purple-100'
+                                  : 'bg-amber-500/20 border-amber-400/80 text-amber-100'
                               : 'bg-zinc-900/40 border-zinc-800/60 text-zinc-300 hover:bg-zinc-800/80 hover:border-zinc-600'
                           }`}
                         >
                           <span className="flex items-center gap-1.5 min-w-0">
                             {row.alt.kind === 'state' ? (
                               <Activity className="w-3 h-3 text-cyan-400 shrink-0" />
-                            ) : (
+                            ) : row.alt.kind === 'visual' ? (
                               <Palette className="w-3 h-3 text-purple-400 shrink-0" />
+                            ) : (
+                              <Layers className="w-3 h-3 text-amber-400 shrink-0" />
                             )}
                             <span className="truncate">{row.alt.name}</span>
                           </span>
@@ -542,12 +551,16 @@ const ScreenPickerPopoverBody: React.FC<ScreenPickerPopoverBodyProps> = ({
                             className={`text-[9px] px-1.5 py-0.2 rounded uppercase font-semibold shrink-0 ${
                               row.alt.kind === 'state'
                                 ? 'bg-cyan-500/15 text-cyan-300'
-                                : 'bg-purple-500/15 text-purple-300'
+                                : row.alt.kind === 'visual'
+                                  ? 'bg-purple-500/15 text-purple-300'
+                                  : 'bg-amber-500/15 text-amber-300'
                             }`}
                           >
                             {row.alt.kind === 'state'
                               ? t('common.state')
-                              : t('common.visual')}
+                              : row.alt.kind === 'visual'
+                                ? t('common.visual')
+                                : t('common.standalone')}
                           </span>
                         </button>
                       </div>

@@ -213,17 +213,77 @@ describe('sharded-v2 compactCodec', () => {
     const restoredScreen = hydrateScreenPayload(compact.header, compact.nodes);
     expect(restoredScreen).toEqual(JSON.parse(JSON.stringify(screen)));
 
-    // Alternative & Prefab round-trip
-    const alt: ScreenAlternative = {
+    // Alternative & Prefab round-trip: standalone, linked state, linked visual, and legacy migration
+    const standaloneAlt: ScreenAlternative = {
+      id: 'alt_standalone',
+      name: 'Concept V2',
+      kind: 'standalone',
+      description: 'Independent layout',
+      rootNodeId: screen.rootNodeId,
+      nodes: JSON.parse(JSON.stringify(screen.nodes)),
+    };
+    const cStandalone = compactAlternativePayload(standaloneAlt);
+    expect(hydrateAlternativePayload(cStandalone.header, cStandalone.nodes)).toEqual(
+      standaloneAlt
+    );
+
+    const stateAlt: ScreenAlternative = {
       id: 'alt_loading',
       name: 'Loading',
       kind: 'state',
       description: 'Loading spinner state',
-      rootNodeId: screen.rootNodeId,
-      nodes: JSON.parse(JSON.stringify(screen.nodes)),
+      overrides: [
+        { targetNodeId: screen.rootNodeId, propertyPath: 'active', value: true },
+        {
+          targetNodeId: 'node_btn_0',
+          propertyPath: 'component:Image.color',
+          value: { r: 0.2, g: 0.4, b: 0.8, a: 1 },
+        },
+      ],
     };
-    const cAlt = compactAlternativePayload(alt);
-    expect(hydrateAlternativePayload(cAlt.header, cAlt.nodes)).toEqual(alt);
+    const cState = compactAlternativePayload(stateAlt);
+    expect(Object.keys(cState.nodes)).toHaveLength(0);
+    expect(hydrateAlternativePayload(cState.header, cState.nodes)).toEqual(stateAlt);
+
+    const extraNode = createNode('DecorBadge', screen.rootNodeId, {}, [
+      createDefaultComponent('Image'),
+    ], 'node_decor_1');
+    const visualAlt: ScreenAlternative = {
+      id: 'alt_dark',
+      name: 'Dark Theme',
+      kind: 'visual',
+      overrides: [
+        {
+          targetNodeId: 'node_btn_0',
+          propertyPath: 'component:Image.spriteId',
+          value: 'spr_dark_btn',
+        },
+      ],
+      addedComponents: {
+        node_btn_0: [createDefaultComponent('CanvasGroup')],
+      },
+      removedComponents: {
+        node_btn_0: ['Image'],
+      },
+      extraNodes: { [extraNode.id]: extraNode },
+      extraNodeInsertionOrder: { [extraNode.id]: 0 },
+    };
+    const cVisual = compactAlternativePayload(visualAlt);
+    expect(Object.keys(cVisual.nodes)).toEqual([extraNode.id]);
+    expect(hydrateAlternativePayload(cVisual.header, cVisual.nodes)).toEqual(
+      JSON.parse(JSON.stringify(visualAlt))
+    );
+
+    // Legacy full-tree state/visual auto-migrates to 'standalone' on hydration
+    const legacyHydrated = hydrateAlternativePayload(
+      { id: 'alt_legacy', name: 'Old State', kind: 'state', rootNodeId: screen.rootNodeId },
+      cStandalone.nodes
+    );
+    expect(legacyHydrated.kind).toBe('standalone');
+    expect(legacyHydrated.rootNodeId).toBe(screen.rootNodeId);
+    expect(Object.keys(legacyHydrated.nodes ?? {}).sort()).toEqual(
+      Object.keys(screen.nodes).sort()
+    );
 
     const prefab: PrefabAsset = {
       id: 'tpl_card',
@@ -238,8 +298,12 @@ describe('sharded-v2 compactCodec', () => {
 
     project.screens[screen.id] = {
       ...restoredScreen,
-      alternatives: { [alt.id]: alt },
-      alternativeOrder: [alt.id],
+      alternatives: {
+        [standaloneAlt.id]: standaloneAlt,
+        [stateAlt.id]: stateAlt,
+        [visualAlt.id]: visualAlt,
+      },
+      alternativeOrder: [standaloneAlt.id, stateAlt.id, visualAlt.id],
     };
     project.prefabs[prefab.id] = prefab;
     expect(validateProject(project).success).toBe(true);

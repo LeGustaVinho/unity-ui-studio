@@ -84,9 +84,16 @@ uistudio screen prefab-link <screenRef> --mode variant|direct [--confirm-direct]
 uistudio screen prefab-unlink <screenRef>
 
 uistudio alt list <screenRef>
-uistudio alt create <screenRef> "<name>" [--kind state|visual] [--from default|blank|<altRef>] [--description "..."]
+uistudio alt inspect <screenRef> <altRef>
+uistudio alt create <screenRef> "<name>" [--kind state|visual|standalone] [--from default|blank|<altRef>] [--description "..."]
 uistudio alt rename <screenRef> <altRef> "<newName>"
-uistudio alt set-kind <screenRef> <altRef> state|visual
+uistudio alt convert <screenRef> <altRef> --to state|visual|standalone [--force]
+uistudio alt set-kind <screenRef> <altRef> state|visual|standalone [--force]
+uistudio alt overrides <screenRef> <altRef> [--node <nodeRef>]
+uistudio alt override-set <screenRef> <altRef> <nodeRef> <propertyPath> <value>
+uistudio alt revert <screenRef> <altRef> [--node <nodeRef>] [--prop <propertyPath>] [--all]
+uistudio alt apply <screenRef> <altRef> [--node <nodeRef>] [--all]
+uistudio alt reskin <screenRef> <altRef> [--replace-font <from=to>] [--replace-sprite <from=to>] [--replace-color <from=to>]
 uistudio alt duplicate <screenRef> <altRef> ["<newName>"]
 uistudio alt promote <screenRef> <altRef>
 uistudio alt delete <screenRef> <altRef>
@@ -170,7 +177,7 @@ uistudio render all --out-dir <dir> [--include-alternatives] [--include-template
 uistudio web export <screenRef> --out-dir <dir> | --single-file <file.html>
 uistudio web template --kind screen|popup [--name "..."] [--out <file.html>]
 uistudio web check <htmlFile> [--css-visuals rasterize|strict|approximate]
-uistudio web import <htmlFile> [--screen <ref> --merge | --feature <f> --name <n> --kind screen|popup | --as-alternative <alt>] [--css-visuals rasterize|strict|approximate] [--infer-anchors]
+uistudio web import <htmlFile> [--screen <ref> --merge | --feature <f> --name <n> --kind screen|popup | --as-alternative <alt> --alt-kind state|visual|standalone] [--css-visuals rasterize|strict|approximate] [--infer-anchors]
 
 uistudio batch --file <ops.json> [--dry-run]
 uistudio audit [screenRef] [--all] [--devices mobile-tall,iphone-se,hd-landscape]

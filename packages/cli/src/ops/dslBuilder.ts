@@ -1,4 +1,5 @@
 import {
+  AlternativeKind,
   createDefaultComponent,
   createId,
   createNode,
@@ -12,14 +13,18 @@ import {
   ScreenKind,
   TmpTextComponent,
   TransitionAction,
+  UIComponentType,
   UINode,
   UIStudioProject,
 } from '@unity-ui-studio/schema';
 import {
+  addComponentInLinkedAlternative,
+  addSubtreeInLinkedAlternative,
   applyAnchorPreset,
   applyStretchOffsets,
   computeCanvasMetrics,
   expandNodeTreeWithPrefabs,
+  pruneOrphanedAlternativeDeltas,
   resolveTreeLayout,
   StretchOffsets,
 } from '@unity-ui-studio/layout-engine';
@@ -36,9 +41,15 @@ import { upsertTransitionOp } from './flowOps.js';
 import {
   EditableContainerRef,
   findAnchorPreset,
+  refreshContainerNodes,
   WidgetKind,
 } from './nodeOps.js';
-import { assertValidProject, cloneProject } from './projectOps.js';
+import {
+  addScreenAlternativeOp,
+  assertValidProject,
+  cloneProject,
+  setAlternativeOverrideOp,
+} from './projectOps.js';
 
 export interface DslComponentSpec {
   type: string;
@@ -81,6 +92,23 @@ export interface DslNodeSpec {
   children?: DslNodeSpec[];
 }
 
+export interface DslAlternativeSpec {
+  name: string;
+  kind: AlternativeKind;
+  description?: string;
+  popupOptions?: DslScreenSpec['popupOptions'];
+  /** For 'state' and 'visual': property overrides (node accepts "@refName", path, name, ID, or "inst::src") */
+  overrides?: Array<{ node: string; propertyPath: string; value?: unknown }>;
+  /** Visual Option only: components added to base nodes (keyed by "@refName", path, name, or ID) */
+  addedComponents?: Record<string, DslComponentSpec[]>;
+  /** Visual Option only: component types removed from base nodes */
+  removedComponents?: Record<string, string[]>;
+  /** Visual Option only: extra decorative nodes attached under base parents */
+  extraNodes?: Array<{ parent: string; index?: number; node: DslNodeSpec }>;
+  /** Standalone Variant only: full child tree */
+  children?: DslNodeSpec[];
+}
+
 export interface DslScreenSpec {
   name: string;
   feature?: string;
@@ -93,6 +121,8 @@ export interface DslScreenSpec {
   flowPosition?: unknown;
   rootComponents?: DslComponentSpec[];
   children?: DslNodeSpec[];
+  /** Optional Screen/Popup alternatives (UI States, Visual Reskins, or Standalone Variants) */
+  alternatives?: DslAlternativeSpec[];
 }
 
 export interface DslBuildResult {
@@ -112,6 +142,7 @@ interface DeferredNodeRefFix {
 
 interface DeferredTransition {
   nodeId: string;
+  sourceAlternativeId?: string | null;
   action: TransitionAction;
   target?: string | null;
   targetAlternative?: string | null;
@@ -438,23 +469,71 @@ export function addTreeFromDslOp(
   const deferredTransitions: DeferredTransition[] = [];
   const rootIds: string[] = [];
 
-  for (const item of list) {
-    const built = buildDslNodeRecursive(
-      project,
-      container,
-      item,
-      parent.id,
-      refMap,
-      createdIds,
-      deferredRefs,
-      deferredTransitions,
-      parentW,
-      parentH
-    );
-    rootIds.push(built.id);
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    const stagingNodes: Record<string, UINode> = {
+      ...cloneProject(container.nodes),
+    };
+    const stagingContainer: EditableContainerRef = {
+      ...container,
+      nodes: stagingNodes,
+      isLinkedAlternative: false,
+    };
+    const stagedSubtrees: Array<{ rootId: string; nodeIds: string[] }> = [];
+    for (const item of list) {
+      const prevIds = new Set(Object.keys(stagingNodes));
+      const built = buildDslNodeRecursive(
+        project,
+        stagingContainer,
+        item,
+        parent.id,
+        refMap,
+        createdIds,
+        deferredRefs,
+        deferredTransitions,
+        parentW,
+        parentH
+      );
+      rootIds.push(built.id);
+      const nodeIds: string[] = [];
+      for (const id of Object.keys(stagingNodes)) {
+        if (!prevIds.has(id)) nodeIds.push(id);
+      }
+      stagedSubtrees.push({ rootId: built.id, nodeIds });
+    }
+    // Resolve internal @ref component links on stagingNodes BEFORE committing subtrees to screen.nodes / alt.extraNodes
+    resolveDeferredNodeRefs(stagingContainer, refMap, deferredRefs);
+    for (const { rootId, nodeIds } of stagedSubtrees) {
+      const subtree: Record<string, UINode> = {};
+      for (const id of nodeIds) {
+        subtree[id] = stagingNodes[id];
+      }
+      addSubtreeInLinkedAlternative(
+        container.screen,
+        container.alternative,
+        subtree,
+        rootId,
+        parent.id
+      );
+    }
+    refreshContainerNodes(container);
+  } else {
+    for (const item of list) {
+      const built = buildDslNodeRecursive(
+        project,
+        container,
+        item,
+        parent.id,
+        refMap,
+        createdIds,
+        deferredRefs,
+        deferredTransitions,
+        parentW,
+        parentH
+      );
+      rootIds.push(built.id);
+    }
+    resolveDeferredNodeRefs(container, refMap, deferredRefs);
   }
-
-  resolveDeferredNodeRefs(container, refMap, deferredRefs);
 
   if (container.kind === 'screen' && container.screenId) {
     for (const dt of deferredTransitions) {
@@ -616,10 +695,151 @@ export function buildScreenFromDslOp(
 
   resolveDeferredNodeRefs(container, refMap, deferredRefs);
 
+  if (existing && opts?.replace) {
+    pruneOrphanedAlternativeDeltas(fresh);
+  }
+
+  // Optional declarative alternatives inside DslScreenSpec
+  if (Array.isArray(spec.alternatives) && spec.alternatives.length > 0) {
+    const resolveDslNodeTarget = (rawTarget: string): string => {
+      if (rawTarget.startsWith('@')) {
+        const mapped = refMap.get(rawTarget.slice(1));
+        if (mapped) return mapped;
+      }
+      if (rawTarget.includes('::')) {
+        const sep = rawTarget.indexOf('::');
+        const head = rawTarget.slice(0, sep);
+        const tail = rawTarget.slice(sep + 2);
+        if (head.startsWith('@') && refMap.has(head.slice(1))) {
+          return `${refMap.get(head.slice(1))!}::${tail}`;
+        }
+        return rawTarget;
+      }
+      return resolveNodeRef(fresh.rootNodeId, fresh.nodes, rawTarget).id;
+    };
+
+    for (const altSpec of spec.alternatives) {
+      const alt = addScreenAlternativeOp(project, fresh.id, {
+        name: altSpec.name,
+        kind: altSpec.kind,
+        from: altSpec.kind === 'standalone' ? 'blank' : 'default',
+        description: altSpec.description,
+      });
+      if (altSpec.popupOptions && kind === 'popup') {
+        alt.popupOptions = {
+          backdropColor: altSpec.popupOptions.backdropColor
+            ? parseColor(altSpec.popupOptions.backdropColor)
+            : { r: 0, g: 0, b: 0, a: 0.65 },
+          closeOnBackdropClick: altSpec.popupOptions.closeOnBackdropClick ?? true,
+          previewBackdropScreenId: altSpec.popupOptions.previewBackdropScreen
+            ? resolveScreenRef(project, altSpec.popupOptions.previewBackdropScreen).id
+            : previewBackdropId,
+        };
+      }
+
+      if (alt.kind === 'standalone' && Array.isArray(altSpec.children)) {
+        const altRootId = alt.rootNodeId!;
+        const altNodes = alt.nodes!;
+        altNodes[altRootId].childrenIds = [];
+        for (const k of Object.keys(altNodes)) {
+          if (k !== altRootId) delete altNodes[k];
+        }
+        const altContainer: EditableContainerRef = {
+          kind: 'screen',
+          screenId: fresh.id,
+          alternativeId: alt.id,
+          rootNodeId: altRootId,
+          nodes: altNodes,
+          screen: fresh,
+          alternative: alt,
+          isLinkedAlternative: false,
+        };
+        const altRefMap = new Map<string, string>([['root', altRootId]]);
+        const altCreatedIds: string[] = [];
+        const altDeferredRefs: DeferredNodeRefFix[] = [];
+        const altDeferredTrs: DeferredTransition[] = [];
+        for (const childSpec of altSpec.children) {
+          buildDslNodeRecursive(
+            project,
+            altContainer,
+            childSpec,
+            altRootId,
+            altRefMap,
+            altCreatedIds,
+            altDeferredRefs,
+            altDeferredTrs,
+            metrics.canvasWidth,
+            metrics.canvasHeight
+          );
+        }
+        resolveDeferredNodeRefs(altContainer, altRefMap, altDeferredRefs);
+        for (const dt of altDeferredTrs) {
+          deferredTransitions.push({ ...dt, sourceAlternativeId: alt.id });
+        }
+      } else if (alt.kind === 'state' || alt.kind === 'visual') {
+        if (alt.kind === 'visual' && altSpec.removedComponents) {
+          for (const [nodeRef, types] of Object.entries(altSpec.removedComponents)) {
+            const nid = resolveDslNodeTarget(nodeRef);
+            if (!alt.removedComponents) alt.removedComponents = {};
+            alt.removedComponents[nid] = types.map((t) =>
+              resolveComponentType(t) as UIComponentType
+            );
+          }
+        }
+        if (alt.kind === 'visual' && altSpec.addedComponents) {
+          for (const [nodeRef, comps] of Object.entries(altSpec.addedComponents)) {
+            const nid = resolveDslNodeTarget(nodeRef);
+            for (const cSpec of comps) {
+              const ct = resolveComponentType(cSpec.type);
+              const comp = applyComponentPatch(
+                project,
+                container,
+                createDefaultComponent(ct),
+                cSpec
+              );
+              addComponentInLinkedAlternative(fresh, alt, nid, comp);
+            }
+          }
+        }
+        if (alt.kind === 'visual' && Array.isArray(altSpec.extraNodes)) {
+          const altContainer: EditableContainerRef = {
+            kind: 'screen',
+            screenId: fresh.id,
+            alternativeId: alt.id,
+            rootNodeId: fresh.rootNodeId,
+            nodes: fresh.nodes,
+            screen: fresh,
+            alternative: alt,
+            isLinkedAlternative: true,
+          };
+          for (const exSpec of altSpec.extraNodes) {
+            const pid = resolveDslNodeTarget(exSpec.parent);
+            const added = addTreeFromDslOp(project, altContainer, pid, exSpec.node);
+            if (exSpec.index !== undefined && added.rootIds[0]) {
+              if (!alt.extraNodeInsertionOrder) alt.extraNodeInsertionOrder = {};
+              alt.extraNodeInsertionOrder[added.rootIds[0]] = exSpec.index;
+            }
+          }
+        }
+        if (Array.isArray(altSpec.overrides)) {
+          for (const ov of altSpec.overrides) {
+            const targetId = resolveDslNodeTarget(ov.node);
+            setAlternativeOverrideOp(project, fresh.id, alt.id, {
+              nodeRef: targetId,
+              propertyPath: ov.propertyPath,
+              value: ov.value,
+            });
+          }
+        }
+      }
+    }
+  }
+
   const createdTransitionIds: string[] = [];
   for (const dt of deferredTransitions) {
     const tr = upsertTransitionOp(project, {
       sourceScreenRef: fresh.id,
+      sourceAlternativeRef: dt.sourceAlternativeId ?? null,
       sourceButtonNodeRef: dt.nodeId,
       action: dt.action,
       targetScreenRef: dt.target,

@@ -63,6 +63,7 @@ import {
 import { detectNodeSpecialFx } from '../../utils/specialFx';
 import { openConfirmDialog, openPromptDialog } from '../../store/useDialogStore';
 import { confirmAndDeleteScreens } from '../../utils/screenDeletion';
+import { requestDeleteNodesSafe } from '../../utils/deleteNodesGuard';
 import { bridgeApi, UnityPrefabSummary } from '../../services/bridgeApi';
 import { PrefabThumbnail } from '../canvas/PrefabThumbnail';
 import { SpriteThumbnail } from '../common/SpriteThumbnail';
@@ -692,6 +693,11 @@ export const LeftSidebar: React.FC = () => {
     });
   };
 
+  const activeAltKind = activeScreenView?.alternative?.kind ?? null;
+  const handleDeleteNodesSafe = (ids: string[]) => {
+    requestDeleteNodesSafe(ids);
+  };
+
   const renderHierarchyRow = (
     nodeId: string,
     depth: number,
@@ -715,6 +721,12 @@ export const LeftSidebar: React.FC = () => {
     const isEditorHiddenEffective = isEditorHiddenSelf || parentEditorHidden;
     const fxInfo = detectNodeSpecialFx(node);
     const nodeOpenComments = openCommentsByNodeId.get(nodeId) ?? 0;
+    const isAltOverridden = Boolean(
+      !editingPrefabId && activeScreenView?.overriddenNodeIds.has(nodeId)
+    );
+    const isAltExtra = Boolean(
+      !editingPrefabId && activeScreenView?.extraNodeIds.has(nodeId)
+    );
 
     return (
         <div
@@ -799,11 +811,52 @@ export const LeftSidebar: React.FC = () => {
                     }))
                 : undefined,
             });
+            if (isAltOverridden && activeScreen && activeAlternativeId) {
+              entries.push(
+                { type: 'separator' },
+                {
+                  type: 'item',
+                  id: `hier-revert-alt-${nodeId}`,
+                  label: t('contextMenu.revertNodeOverrides'),
+                  icon: <RotateCcw className="w-3.5 h-3.5" />,
+                  onSelect: () =>
+                    useStudioStore
+                      .getState()
+                      .revertAlternativeNodeOverrides(
+                        activeScreen.id,
+                        activeAlternativeId,
+                        nodeId
+                      ),
+                },
+                {
+                  type: 'item',
+                  id: `hier-apply-alt-${nodeId}`,
+                  label: t('contextMenu.applyNodeOverridesToDefault'),
+                  icon: <Upload className="w-3.5 h-3.5" />,
+                  onSelect: () =>
+                    useStudioStore
+                      .getState()
+                      .applyAlternativeOverridesToDefault(
+                        activeScreen.id,
+                        activeAlternativeId,
+                        nodeId
+                      ),
+                }
+              );
+            }
             openContextMenuFromEvent(e, entries, {
               testId: `ctx-hierarchy-node-${nodeId}`,
             });
           }}
           className={`group flex items-center gap-1 pr-2 py-1 text-xs cursor-pointer rounded mx-1 ${
+            isAltOverridden
+              ? activeAltKind === 'state'
+                ? 'border-l-2 border-cyan-400'
+                : 'border-l-2 border-purple-400'
+              : isAltExtra
+                ? 'border-l-2 border-purple-500/80'
+                : ''
+          } ${
             isSelected
               ? isPrefabRoot || isPrefabInnerChild
                 ? 'bg-purple-600/30 text-purple-100'
@@ -846,6 +899,12 @@ export const LeftSidebar: React.FC = () => {
           >
             {node.name}
           </span>
+
+          {isAltExtra && (
+            <span className="px-1 py-0.2 rounded bg-purple-500/20 border border-purple-500/40 text-purple-200 text-[9px] font-semibold shrink-0">
+              +Extra
+            </span>
+          )}
 
           {fxInfo.hasSpecialFx && (
             <span
@@ -3254,22 +3313,61 @@ export const LeftSidebar: React.FC = () => {
                                               st.duplicateScreenAlternative(sc.id, alt.id),
                                           },
                                           {
-                                            type: 'item',
+                                            type: 'submenu',
                                             id: 'sb-alt-kind',
-                                            label: isState
-                                              ? t('contextMenu.switchKindToVisual')
-                                              : t('contextMenu.switchKindToState'),
-                                            icon: isState ? (
-                                              <Palette className="w-3.5 h-3.5" />
-                                            ) : (
-                                              <Activity className="w-3.5 h-3.5" />
-                                            ),
-                                            onSelect: () =>
-                                              st.updateScreenAlternativeKind(
-                                                sc.id,
-                                                alt.id,
-                                                isState ? 'visual' : 'state'
-                                              ),
+                                            label: t('contextMenu.convertKind'),
+                                            icon: <GitBranch className="w-3.5 h-3.5" />,
+                                            items: [
+                                              ...(alt.kind !== 'state'
+                                                ? [
+                                                    {
+                                                      type: 'item' as const,
+                                                      id: 'sb-alt-to-state',
+                                                      label: t('contextMenu.switchKindToState'),
+                                                      icon: <Activity className="w-3.5 h-3.5 text-cyan-400" />,
+                                                      onSelect: () =>
+                                                        st.updateScreenAlternativeKind(
+                                                          sc.id,
+                                                          alt.id,
+                                                          'state',
+                                                          { force: true }
+                                                        ),
+                                                    },
+                                                  ]
+                                                : []),
+                                              ...(alt.kind !== 'visual'
+                                                ? [
+                                                    {
+                                                      type: 'item' as const,
+                                                      id: 'sb-alt-to-visual',
+                                                      label: t('contextMenu.switchKindToVisual'),
+                                                      icon: <Palette className="w-3.5 h-3.5 text-purple-400" />,
+                                                      onSelect: () =>
+                                                        st.updateScreenAlternativeKind(
+                                                          sc.id,
+                                                          alt.id,
+                                                          'visual'
+                                                        ),
+                                                    },
+                                                  ]
+                                                : []),
+                                              ...(alt.kind !== 'standalone'
+                                                ? [
+                                                    {
+                                                      type: 'item' as const,
+                                                      id: 'sb-alt-to-standalone',
+                                                      label: t('contextMenu.switchKindToStandalone'),
+                                                      icon: <Layers className="w-3.5 h-3.5 text-amber-400" />,
+                                                      onSelect: () =>
+                                                        st.updateScreenAlternativeKind(
+                                                          sc.id,
+                                                          alt.id,
+                                                          'standalone'
+                                                        ),
+                                                    },
+                                                  ]
+                                                : []),
+                                            ],
                                           },
                                           {
                                             type: 'item',
@@ -3323,15 +3421,19 @@ export const LeftSidebar: React.FC = () => {
                                       isAltActive
                                         ? isState
                                           ? 'bg-cyan-600/25 text-cyan-100 border border-cyan-500/40'
-                                          : 'bg-purple-600/25 text-purple-100 border border-purple-500/40'
+                                          : alt.kind === 'visual'
+                                            ? 'bg-purple-600/25 text-purple-100 border border-purple-500/40'
+                                            : 'bg-amber-600/25 text-amber-100 border border-amber-500/40'
                                         : 'hover:bg-zinc-800/80 text-zinc-400 hover:text-zinc-200'
                                     }`}
                                   >
                                     <div className="flex items-center gap-1.5 min-w-0">
                                       {isState ? (
                                         <Activity className="w-3 h-3 text-cyan-400 shrink-0" />
-                                      ) : (
+                                      ) : alt.kind === 'visual' ? (
                                         <Palette className="w-3 h-3 text-purple-400 shrink-0" />
+                                      ) : (
+                                        <Layers className="w-3 h-3 text-amber-400 shrink-0" />
                                       )}
                                       <span className="truncate">{alt.name}</span>
                                     </div>
@@ -3445,7 +3547,7 @@ export const LeftSidebar: React.FC = () => {
                 <Package className="w-3.5 h-3.5" />
               </button>
               <button
-                onClick={() => deleteNodes(selectedNodeIds)}
+                onClick={() => handleDeleteNodesSafe(selectedNodeIds)}
                 title={t('hierarchy.deleteSelectedTooltip')}
                 className="p-1 rounded hover:bg-zinc-700 text-zinc-400 hover:text-red-400 cursor-pointer"
               >

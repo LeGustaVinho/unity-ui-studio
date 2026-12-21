@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildOriginalNodeMapFromPrefab,
+  collectScreenDirectReferences,
   collectUnityPrefabExportImpact,
   createBlankProject,
   createDefaultComponent,
+  createNode,
   createRectTransform,
   createScreenDocument,
   createWidgetSubtree,
@@ -166,7 +168,7 @@ describe('@unity-ui-studio/schema', () => {
     expect(result.success).toBe(true);
   });
 
-  it('validates screens and popups with visual alternatives and UI states', () => {
+  it('validates screens and popups with linked states, visual options, standalone variants, and migrates legacy full-tree alternatives', () => {
     const project = createBlankProject('Alternatives Test');
     const firstScreenId = Object.keys(project.screens)[0];
     const shop = project.screens[firstScreenId];
@@ -175,20 +177,48 @@ describe('@unity-ui-studio/schema', () => {
         id: 'alt_empty',
         name: 'Empty State',
         kind: 'state',
-        rootNodeId: shop.rootNodeId,
-        nodes: JSON.parse(JSON.stringify(shop.nodes)),
+        overrides: [
+          { targetNodeId: shop.rootNodeId, propertyPath: 'active', value: true },
+        ],
       },
       alt_gold: {
         id: 'alt_gold',
         name: 'Gold Theme Option B',
         kind: 'visual',
+        overrides: [
+          {
+            targetNodeId: shop.rootNodeId,
+            propertyPath: 'component:Image.spriteId',
+            value: 'spr_gold_bg',
+          },
+        ],
+        removedComponents: { [shop.rootNodeId]: ['Image'] },
+      },
+      alt_v2: {
+        id: 'alt_v2',
+        name: 'Standalone V2',
+        kind: 'standalone',
+        rootNodeId: shop.rootNodeId,
+        nodes: JSON.parse(JSON.stringify(shop.nodes)),
+      },
+      // Legacy full-tree state auto-normalizes to standalone
+      alt_legacy: {
+        id: 'alt_legacy',
+        name: 'Legacy State',
+        kind: 'state',
         rootNodeId: shop.rootNodeId,
         nodes: JSON.parse(JSON.stringify(shop.nodes)),
       },
     };
-    shop.alternativeOrder = ['alt_empty', 'alt_gold'];
+    shop.alternativeOrder = ['alt_empty', 'alt_gold', 'alt_v2', 'alt_legacy'];
     const result = validateProject(project);
     expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.screens[firstScreenId].alternatives?.alt_empty.kind).toBe('state');
+      expect(result.data.screens[firstScreenId].alternatives?.alt_gold.kind).toBe('visual');
+      expect(result.data.screens[firstScreenId].alternatives?.alt_v2.kind).toBe('standalone');
+      expect(result.data.screens[firstScreenId].alternatives?.alt_legacy.kind).toBe('standalone');
+    }
   });
 
   it('filters a project by selected features with transitive template/sprite/font tree-shaking', () => {
@@ -490,5 +520,65 @@ describe('@unity-ui-studio/schema', () => {
     expect(stripped.screens[mainScreenId].comments).toBeUndefined();
     expect(project.screens[mainScreenId].comments).toHaveLength(2);
     expect(validateProject(stripped).success).toBe(true);
+  });
+
+  it('collectScreenDirectReferences collects sprite, font, atlas, and template refs across linked overrides, addedComponents, and extraNodes', () => {
+    const project = createBlankProject('Screen Direct Refs');
+    const screenId = Object.keys(project.screens)[0];
+    const screen = project.screens[screenId];
+    const baseImgNode = createNode('BaseImg', screen.rootNodeId, {}, [
+      createDefaultComponent('Image'),
+    ]);
+    screen.nodes[baseImgNode.id] = baseImgNode;
+    screen.nodes[screen.rootNodeId].childrenIds.push(baseImgNode.id);
+
+    const extraNode = createNode('ExtraText', screen.rootNodeId, {}, [
+      { ...(createDefaultComponent('TMP_Text') as any), fontId: 'fnt_extra' },
+    ]);
+
+    screen.alternatives = {
+      alt_state: {
+        id: 'alt_state',
+        name: 'HoverState',
+        kind: 'state',
+        overrides: [
+          {
+            targetNodeId: baseImgNode.id,
+            propertyPath: 'component:Image.spriteId',
+            value: 'spr_state_override',
+          },
+          {
+            targetNodeId: baseImgNode.id,
+            propertyPath: 'component:Image.spriteAtlasId',
+            value: 'atlas_state_override',
+          },
+        ],
+      },
+      alt_visual: {
+        id: 'alt_visual',
+        name: 'Festive',
+        kind: 'visual',
+        overrides: [
+          {
+            targetNodeId: baseImgNode.id,
+            propertyPath: 'prefabInstance.prefabId',
+            value: 'tpl_gold_card',
+          },
+        ],
+        addedComponents: {
+          [screen.rootNodeId]: [
+            { ...(createDefaultComponent('Image') as any), spriteId: 'spr_added_bg' },
+          ],
+        },
+        extraNodes: { [extraNode.id]: extraNode },
+      },
+    };
+
+    const refs = collectScreenDirectReferences(screen);
+    expect(refs.spriteIds.has('spr_state_override')).toBe(true);
+    expect(refs.spriteIds.has('spr_added_bg')).toBe(true);
+    expect(refs.atlasIds.has('atlas_state_override')).toBe(true);
+    expect(refs.fontIds.has('fnt_extra')).toBe(true);
+    expect(refs.prefabIds.has('tpl_gold_card')).toBe(true);
   });
 });

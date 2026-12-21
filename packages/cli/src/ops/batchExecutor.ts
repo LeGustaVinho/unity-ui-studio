@@ -36,21 +36,30 @@ import {
   addFeatureOp,
   addScreenAlternativeOp,
   addScreenOrPopupOp,
+  applyAlternativeOverridesOp,
   assertValidProject,
+  batchReskinAlternativeOp,
   cloneProject,
+  convertScreenAlternativeOp,
   deleteFeatureOp,
   deleteScreenAlternativeOp,
   deleteScreenOp,
+  duplicateScreenAlternativeOp,
   duplicateScreenOp,
+  promoteAlternativeToDefaultOp,
   renameScreenOp,
+  revertAlternativeOverridesOp,
+  setAlternativeOverrideOp,
   updateCanvasConfigOp,
   updatePopupOptionsOp,
+  updateScreenAlternativeOp,
 } from './projectOps.js';
 import {
   applyTemplateOverridesToSourceOp,
   groupNodeAsTemplateOp,
   instantiateTemplateOp,
   setTemplateOverrideOp,
+  swapTemplateInVisualAltOp,
   unpackTemplateInstanceOp,
 } from './templateOps.js';
 
@@ -177,7 +186,95 @@ function runSingleBatchStep(draft: UIStudioProject, step: BatchStep): unknown {
         name: String(step.name),
         kind: (step.kind as AlternativeKind) ?? 'state',
         from: typeof step.from === 'string' ? step.from : 'default',
+        description:
+          typeof step.description === 'string' ? step.description : undefined,
       });
+
+    case 'alt.rename':
+      return updateScreenAlternativeOp(
+        draft,
+        String(step.screen),
+        String(step.alternative),
+        { name: String(step.name) }
+      );
+
+    case 'alt.duplicate':
+      return duplicateScreenAlternativeOp(
+        draft,
+        String(step.screen),
+        String(step.alternative),
+        typeof step.name === 'string' ? step.name : undefined
+      );
+
+    case 'alt.convert':
+      return convertScreenAlternativeOp(
+        draft,
+        String(step.screen),
+        String(step.alternative),
+        String(step.to ?? step.kind) as AlternativeKind,
+        { force: Boolean(step.force) }
+      );
+
+    case 'alt.promote':
+      return promoteAlternativeToDefaultOp(
+        draft,
+        String(step.screen),
+        String(step.alternative)
+      );
+
+    case 'alt.override.set':
+      return setAlternativeOverrideOp(
+        draft,
+        String(step.screen),
+        String(step.alternative),
+        {
+          nodeRef: String(step.node),
+          propertyPath: String(step.propertyPath),
+          value: step.value,
+        }
+      );
+
+    case 'alt.override.revert':
+      return revertAlternativeOverridesOp(
+        draft,
+        String(step.screen),
+        String(step.alternative),
+        {
+          nodeRef: typeof step.node === 'string' ? step.node : undefined,
+          propertyPath:
+            typeof step.propertyPath === 'string'
+              ? step.propertyPath
+              : undefined,
+        }
+      );
+
+    case 'alt.apply':
+      return applyAlternativeOverridesOp(
+        draft,
+        String(step.screen),
+        String(step.alternative),
+        {
+          nodeRef: typeof step.node === 'string' ? step.node : undefined,
+        }
+      );
+
+    case 'alt.reskin':
+      return batchReskinAlternativeOp(
+        draft,
+        String(step.screen),
+        String(step.alternative),
+        {
+          replaceFonts: Array.isArray(step.replaceFonts)
+            ? (step.replaceFonts as Array<{ from: string | null; to: string | null }>)
+            : undefined,
+          replaceSprites: Array.isArray(step.replaceSprites)
+            ? (step.replaceSprites as Array<{ from: string | null; to: string | null }>)
+            : undefined,
+          replaceColors: Array.isArray(step.replaceColors)
+            ? (step.replaceColors as Array<{ from: unknown; to: unknown; tolerance?: number }>)
+            : undefined,
+        }
+      );
 
     case 'alt.delete':
       return deleteScreenAlternativeOp(
@@ -325,7 +422,9 @@ function runSingleBatchStep(draft: UIStudioProject, step: BatchStep): unknown {
       const nodes = Array.isArray(step.nodes)
         ? step.nodes.map(String)
         : [String(step.node)];
-      return deleteNodesOp(draft, c, nodes);
+      return deleteNodesOp(draft, c, nodes, {
+        forceShared: Boolean(step.forceShared),
+      });
     }
 
     case 'comp.add': {
@@ -352,7 +451,9 @@ function runSingleBatchStep(draft: UIStudioProject, step: BatchStep): unknown {
 
     case 'comp.remove': {
       const c = getContainer(draft, step);
-      return removeComponentOp(draft, c, String(step.node), String(step.type));
+      return removeComponentOp(draft, c, String(step.node), String(step.type), {
+        forceShared: Boolean(step.forceShared),
+      });
     }
 
     case 'template.group': {
@@ -369,6 +470,16 @@ function runSingleBatchStep(draft: UIStudioProject, step: BatchStep): unknown {
         position: step.pos !== undefined ? parseVec2(step.pos, 'pos') : undefined,
         name: typeof step.name === 'string' ? step.name : undefined,
       });
+    }
+
+    case 'template.swap': {
+      const c = getContainer(draft, step);
+      return swapTemplateInVisualAltOp(
+        draft,
+        c,
+        String(step.node),
+        step.revert ? null : String(step.prefab ?? step.sourceTemplate ?? 'default')
+      );
     }
 
     case 'template.override': {

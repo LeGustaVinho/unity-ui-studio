@@ -5,6 +5,7 @@ import {
   getSmoothStepPath,
   Position,
 } from '@xyflow/react';
+import type { AlternativeKind } from '@unity-ui-studio/schema';
 import type { FlowViewMode } from '../../store/useStudioStore';
 
 export interface FlowObstacleBox {
@@ -37,7 +38,7 @@ export interface FlowTransitionEdgeData extends Record<string, unknown> {
   customLabel: string | null;
   defaultLabel: string;
   variantBadge: string | null;
-  variantKind: 'state' | 'visual' | null;
+  variantKind: AlternativeKind | null;
   buttonName: string | null;
   targetSummary: string;
   /** Whether the line originates directly on a button inside the miniature canvas preview */
@@ -522,7 +523,9 @@ export const FlowTransitionEdge: React.FC<EdgeProps> = React.memo(({
                   ? 'bg-cyan-950/90 text-cyan-200 border-cyan-500/50'
                   : edgeData.variantKind === 'visual' && !customLabel && flowViewMode === 'view'
                     ? 'bg-purple-950/90 text-purple-200 border-purple-500/50'
-                    : 'bg-[#18181b]/92 text-zinc-100 border-zinc-700/80'
+                    : edgeData.variantKind === 'standalone' && !customLabel && flowViewMode === 'view'
+                      ? 'bg-amber-950/90 text-amber-200 border-amber-500/50'
+                      : 'bg-[#18181b]/92 text-zinc-100 border-zinc-700/80'
             }`}
           >
             <span

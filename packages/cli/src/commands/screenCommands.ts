@@ -19,21 +19,29 @@ import { buildScreenFromDslOp, DslScreenSpec } from '../ops/dslBuilder.js';
 import {
   addScreenAlternativeOp,
   addScreenOrPopupOp,
+  applyAlternativeOverridesOp,
+  batchReskinAlternativeOp,
   computeScreenLayout,
+  convertScreenAlternativeOp,
   deleteScreenAlternativeOp,
   deleteScreenOp,
   duplicateScreenAlternativeOp,
   duplicateScreenOp,
   importUnityPrefabAsScreenOp,
+  inspectScreenAlternativeOp,
+  listAlternativeOverridesOp,
   moveScreenToFeatureOp,
   promoteAlternativeToDefaultOp,
   renameScreenOp,
+  revertAlternativeOverridesOp,
+  setAlternativeOverrideOp,
   setScreenPrefabLinkModeOp,
   unlinkScreenPrefabOp,
   updatePopupOptionsOp,
   updateScreenAlternativeOp,
   updateScreenFlowPositionOp,
 } from '../ops/projectOps.js';
+import { parseCliFieldValue } from '../ops/componentOps.js';
 import { connectBackend, loadActiveProject, withCliAction } from './context.js';
 
 function summarizeNodeLine(
@@ -634,7 +642,18 @@ export function registerScreenAndAlternativeCommands(program: Command): void {
   // alt (Screen Alternatives / States)
   const alt = program
     .command('alt')
-    .description('Manage Screen/Popup Alternatives and UI States (Loading, Empty, Error, etc.)');
+    .description(
+      'Manage Screen/Popup Alternatives: UI States (shared prefab), Visual Options (Prefab Variant reskin), and Standalone Variants'
+    );
+
+  const collectPairs = (val: string, prev: Array<{ from: string; to: string }>) => {
+    const eqIdx = val.indexOf('=');
+    if (eqIdx === -1) return prev;
+    return [
+      ...prev,
+      { from: val.slice(0, eqIdx).trim(), to: val.slice(eqIdx + 1).trim() },
+    ];
+  };
 
   alt
     .command('list <screenRef>')
@@ -648,28 +667,89 @@ export function registerScreenAndAlternativeCommands(program: Command): void {
         const items = order
           .map((id) => scr.alternatives?.[id])
           .filter(Boolean)
-          .map((a) => ({
-            id: a!.id,
-            name: a!.name,
-            kind: a!.kind,
-            nodeCount: Object.keys(a!.nodes).length,
-          }));
+          .map((a) => {
+            const isLinked = a!.kind === 'state' || a!.kind === 'visual';
+            const addedCount = Object.values(a!.addedComponents ?? {}).reduce(
+              (s, list) => s + list.length,
+              0
+            );
+            const removedCount = Object.values(a!.removedComponents ?? {}).reduce(
+              (s, list) => s + list.length,
+              0
+            );
+            const extraNodeCount = Object.keys(a!.extraNodes ?? {}).length;
+            return {
+              id: a!.id,
+              name: a!.name,
+              kind: a!.kind,
+              mode: isLinked ? 'linked' : 'standalone',
+              overrideCount: a!.overrides?.length ?? 0,
+              addedComponentCount: addedCount,
+              removedComponentCount: removedCount,
+              extraNodeCount,
+              nodeCount: isLinked
+                ? Object.keys(scr.nodes).length + extraNodeCount
+                : Object.keys(a!.nodes ?? {}).length,
+            };
+          });
         return {
           data: items,
           text: () =>
             formatTable(
-              ['ID', 'NAME', 'KIND', 'NODES'],
-              items.map((i) => [i.id, i.name, i.kind, String(i.nodeCount)])
+              ['ID', 'NAME', 'KIND', 'MODE', 'OVERRIDES', 'NODES'],
+              items.map((i) => [
+                i.id,
+                i.name,
+                i.kind,
+                i.mode,
+                i.mode === 'linked'
+                  ? `${i.overrideCount} (+${i.extraNodeCount} extra)`
+                  : '-',
+                String(i.nodeCount),
+              ])
             ),
         };
       })
     );
 
   alt
+    .command('inspect <screenRef> <altRef>')
+    .description('Inspect an alternative/state (mode, overrides, added/removed components, extra nodes)')
+    .action(
+      withCliAction(
+        'alt.inspect',
+        async ({ globalOpts }, screenRef: string, altRef: string) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const info = inspectScreenAlternativeOp(proj, screenRef, altRef);
+          return {
+            data: info,
+            text: () =>
+              [
+                `${info.name} [${info.id}] (${info.kind} / ${info.mode}) — ${info.nodeCount} resolved nodes`,
+                ...(info.mode === 'linked'
+                  ? [
+                      `  Overrides: ${info.overrideCount}`,
+                      ...info.overrides.map(
+                        (o) =>
+                          `    - ${o.nodeName} [${o.targetNodeId}].${o.propertyPath}: ${JSON.stringify(o.baseValue)} -> ${JSON.stringify(o.value)}`
+                      ),
+                      ...(info.extraNodeIds.length > 0
+                        ? [`  Extra Nodes: ${info.extraNodeIds.join(', ')}`]
+                        : []),
+                    ]
+                  : []),
+              ].join('\n'),
+          };
+        }
+      )
+    );
+
+  alt
     .command('create <screenRef> <name>')
-    .description('Create a new screen alternative or UI state')
-    .option('--kind <state|visual>', 'state or visual', 'state')
-    .option('--from <default|blank|altRef>', 'Source layout to clone from', 'default')
+    .description('Create a new screen alternative (state | visual | standalone)')
+    .option('--kind <state|visual|standalone>', 'state, visual, or standalone', 'state')
+    .option('--from <default|blank|altRef>', 'Source layout/overrides to copy from', 'default')
     .option('--description <text>', 'Optional description')
     .action(
       withCliAction(
@@ -692,7 +772,8 @@ export function registerScreenAndAlternativeCommands(program: Command): void {
           if (!globalOpts.dryRun) await backend.saveScreen(proj.id, scr);
           return {
             data: { id: created.id, name: created.name, kind: created.kind },
-            text: () => `Created ${created.kind} alternative "${created.name}" [${created.id}] on "${scr.name}"`,
+            text: () =>
+              `Created ${created.kind} alternative "${created.name}" [${created.id}] on "${scr.name}"`,
           };
         }
       )
@@ -713,17 +794,228 @@ export function registerScreenAndAlternativeCommands(program: Command): void {
     );
 
   alt
-    .command('set-kind <screenRef> <altRef> <kind>')
-    .description('Set alternative kind (state | visual)')
+    .command('convert <screenRef> <altRef>')
+    .description('Convert an alternative between state, visual, and standalone')
+    .requiredOption('--to <state|visual|standalone>', 'Target alternative kind')
+    .option('--force', 'Discard visual-only deltas when converting visual -> state')
     .action(
-      withCliAction('alt.setKind', async ({ globalOpts }, screenRef: string, altRef: string, kind: AlternativeKind) => {
-        const backend = await connectBackend(globalOpts);
-        const proj = await loadActiveProject(backend, globalOpts);
-        const scr = resolveScreenRef(proj, screenRef);
-        const updated = updateScreenAlternativeOp(proj, scr.id, altRef, { kind });
-        if (!globalOpts.dryRun) await backend.saveScreen(proj.id, scr);
-        return { data: { id: updated.id, kind: updated.kind } };
-      })
+      withCliAction(
+        'alt.convert',
+        async (
+          { globalOpts },
+          screenRef: string,
+          altRef: string,
+          opts: { to: AlternativeKind; force?: boolean }
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const scr = resolveScreenRef(proj, screenRef);
+          const res = convertScreenAlternativeOp(proj, scr.id, altRef, opts.to, {
+            force: opts.force,
+          });
+          if (!globalOpts.dryRun) await backend.saveScreen(proj.id, scr);
+          return {
+            data: {
+              id: res.alternative.id,
+              name: res.alternative.name,
+              ...res.conversion,
+            },
+            text: () =>
+              `Converted "${res.alternative.name}" from ${res.conversion.fromKind} -> ${res.conversion.toKind}`,
+          };
+        }
+      )
+    );
+
+  alt
+    .command('set-kind <screenRef> <altRef> <kind>')
+    .description('Convert/set alternative kind (state | visual | standalone)')
+    .option('--force', 'Discard visual-only deltas when converting visual -> state')
+    .action(
+      withCliAction(
+        'alt.setKind',
+        async (
+          { globalOpts },
+          screenRef: string,
+          altRef: string,
+          kind: AlternativeKind,
+          opts: { force?: boolean }
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const scr = resolveScreenRef(proj, screenRef);
+          const updated = updateScreenAlternativeOp(proj, scr.id, altRef, {
+            kind,
+            force: opts.force,
+          });
+          if (!globalOpts.dryRun) await backend.saveScreen(proj.id, scr);
+          return { data: { id: updated.id, kind: updated.kind } };
+        }
+      )
+    );
+
+  alt
+    .command('overrides <screenRef> <altRef>')
+    .description('List all property overrides, added/removed components, and extra nodes on a linked alternative')
+    .option('--node <nodeRef>', 'Filter by node ID, name, or hierarchy path')
+    .action(
+      withCliAction(
+        'alt.overrides',
+        async (
+          { globalOpts },
+          screenRef: string,
+          altRef: string,
+          opts: { node?: string }
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const res = listAlternativeOverridesOp(proj, screenRef, altRef, opts.node);
+          return {
+            data: res,
+            text: () =>
+              res.overrides.length === 0 && res.extraNodeIds.length === 0
+                ? `No overrides on "${res.alternativeName}" (${res.kind}).`
+                : formatTable(
+                    ['NODE', 'PROPERTY', 'BASE', 'OVERRIDE'],
+                    res.overrides.map((o) => [
+                      `${o.nodeName} [${o.targetNodeId}]`,
+                      o.propertyPath,
+                      JSON.stringify(o.baseValue),
+                      JSON.stringify(o.value),
+                    ])
+                  ),
+          };
+        }
+      )
+    );
+
+  alt
+    .command('override-set <screenRef> <altRef> <nodeRef> <propertyPath> <value>')
+    .description('Directly set a property override on a linked UI State or Visual Option')
+    .action(
+      withCliAction(
+        'alt.overrideSet',
+        async (
+          { globalOpts },
+          screenRef: string,
+          altRef: string,
+          nodeRef: string,
+          propertyPath: string,
+          rawValue: string
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const scr = resolveScreenRef(proj, screenRef);
+          const res = setAlternativeOverrideOp(proj, scr.id, altRef, {
+            nodeRef,
+            propertyPath,
+            value: parseCliFieldValue(rawValue),
+          });
+          if (!globalOpts.dryRun) await backend.saveScreen(proj.id, scr);
+          return {
+            data: res,
+            text: () =>
+              `${res.status}: ${res.targetNodeId}.${res.propertyPath} = ${JSON.stringify(res.value)}`,
+          };
+        }
+      )
+    );
+
+  alt
+    .command('revert <screenRef> <altRef>')
+    .description('Revert one property override, one node, or all overrides on a linked alternative')
+    .option('--node <nodeRef>', 'Target node ID, name, or path')
+    .option('--prop <propertyPath>', 'Specific property path to revert (requires --node)')
+    .option('--all', 'Revert all overrides and visual deltas')
+    .action(
+      withCliAction(
+        'alt.revert',
+        async (
+          { globalOpts },
+          screenRef: string,
+          altRef: string,
+          opts: { node?: string; prop?: string; all?: boolean }
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const scr = resolveScreenRef(proj, screenRef);
+          const res = revertAlternativeOverridesOp(proj, scr.id, altRef, {
+            nodeRef: opts.all ? undefined : opts.node,
+            propertyPath: opts.all ? undefined : opts.prop,
+          });
+          if (!globalOpts.dryRun) await backend.saveScreen(proj.id, scr);
+          return {
+            data: res,
+            text: () => `Reverted ${res.revertedCount} override(s) on "${altRef}"`,
+          };
+        }
+      )
+    );
+
+  alt
+    .command('apply <screenRef> <altRef>')
+    .description('Apply overrides from a linked UI State or Visual Option into the Default screen')
+    .option('--node <nodeRef>', 'Apply only overrides on a specific node')
+    .option('--all', 'Apply all overrides and visual deltas into Default')
+    .action(
+      withCliAction(
+        'alt.apply',
+        async (
+          { globalOpts },
+          screenRef: string,
+          altRef: string,
+          opts: { node?: string; all?: boolean }
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const scr = resolveScreenRef(proj, screenRef);
+          const res = applyAlternativeOverridesOp(proj, scr.id, altRef, {
+            nodeRef: opts.all ? undefined : opts.node,
+          });
+          if (!globalOpts.dryRun) await backend.saveScreen(proj.id, scr);
+          return {
+            data: res,
+            text: () => `Applied ${res.appliedCount} override(s) from "${altRef}" to Default`,
+          };
+        }
+      )
+    );
+
+  alt
+    .command('reskin <screenRef> <altRef>')
+    .description('Batch-replace fonts, sprites, or colors across a Visual Option via overrides')
+    .option('--replace-font <from=to>', 'Replace font across TMP_Text nodes (repeatable; use "default" for null)', collectPairs, [])
+    .option('--replace-sprite <from=to>', 'Replace sprite across Image nodes (repeatable; use "none" for null)', collectPairs, [])
+    .option('--replace-color <from=to>', 'Replace hex/rgba color across Image & TMP_Text nodes (repeatable)', collectPairs, [])
+    .action(
+      withCliAction(
+        'alt.reskin',
+        async (
+          { globalOpts },
+          screenRef: string,
+          altRef: string,
+          opts: {
+            replaceFont: Array<{ from: string; to: string }>;
+            replaceSprite: Array<{ from: string; to: string }>;
+            replaceColor: Array<{ from: string; to: string }>;
+          }
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const scr = resolveScreenRef(proj, screenRef);
+          const res = batchReskinAlternativeOp(proj, scr.id, altRef, {
+            replaceFonts: opts.replaceFont,
+            replaceSprites: opts.replaceSprite,
+            replaceColors: opts.replaceColor,
+          });
+          if (!globalOpts.dryRun) await backend.saveScreen(proj.id, scr);
+          return {
+            data: res,
+            text: () =>
+              `Batch reskin on "${res.alternativeName}" updated ${res.updatedOverrides} override(s) across ${res.affectedNodeIds.length} node(s)`,
+          };
+        }
+      )
     );
 
   alt
@@ -736,13 +1028,13 @@ export function registerScreenAndAlternativeCommands(program: Command): void {
         const scr = resolveScreenRef(proj, screenRef);
         const copy = duplicateScreenAlternativeOp(proj, scr.id, altRef, newName);
         if (!globalOpts.dryRun) await backend.saveScreen(proj.id, scr);
-        return { data: { id: copy.id, name: copy.name } };
+        return { data: { id: copy.id, name: copy.name, kind: copy.kind } };
       })
     );
 
   alt
     .command('promote <screenRef> <altRef>')
-    .description('Promote an alternative to be the default layout (swapping previous default)')
+    .description('Promote an alternative to be the default layout (preserving previous default)')
     .action(
       withCliAction('alt.promote', async ({ globalOpts }, screenRef: string, altRef: string) => {
         const backend = await connectBackend(globalOpts);

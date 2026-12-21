@@ -1,12 +1,18 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type { CommentCategory, ScreenComment, ScreenDocument } from '@unity-ui-studio/schema';
+import type {
+  AlternativeKind,
+  CommentCategory,
+  ScreenComment,
+  ScreenDocument,
+} from '@unity-ui-studio/schema';
 import {
   Activity,
   Box,
   CheckCircle2,
   Eye,
   EyeOff,
+  Layers,
   MessageCircle,
   MessageSquarePlus,
   Palette,
@@ -39,7 +45,7 @@ interface CommentListItem {
   featureName: string;
   comment: ScreenComment;
   alternativeName: string | null;
-  alternativeKind: 'visual' | 'state' | null;
+  alternativeKind: AlternativeKind | null;
   targetNodeName: string | null;
 }
 
@@ -123,7 +129,7 @@ export const CommentsPanel: React.FC = React.memo(() => {
           comment.alternativeId && sc.alternatives?.[comment.alternativeId]
             ? sc.alternatives[comment.alternativeId]
             : null;
-        const viewNodes = alt ? alt.nodes : sc.nodes;
+        const viewNodes = getScreenVariantView(sc, alt?.id ?? null)?.nodes ?? sc.nodes;
         let resolvedNodeName: string | null = null;
         if (comment.nodeId) {
           if (viewNodes[comment.nodeId]) {
@@ -633,8 +639,10 @@ export const CommentsPanel: React.FC = React.memo(() => {
                     <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-300">
                       {alternativeKind === 'state' ? (
                         <Activity className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
-                      ) : (
+                      ) : alternativeKind === 'visual' ? (
                         <Palette className="w-2.5 h-2.5 text-purple-400 shrink-0" />
+                      ) : (
+                        <Layers className="w-2.5 h-2.5 text-amber-400 shrink-0" />
                       )}
                       <span className="truncate max-w-[90px]">
                         {alternativeName}

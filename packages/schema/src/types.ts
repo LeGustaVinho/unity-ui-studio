@@ -819,7 +819,7 @@ export interface PrefabAsset {
 // ---------------------------------------------------------------------------
 
 export type ScreenKind = 'screen' | 'popup';
-export type AlternativeKind = 'visual' | 'state';
+export type AlternativeKind = 'state' | 'visual' | 'standalone';
 export type UnityPrefabImportMode = 'direct' | 'variant';
 
 export interface UnityPrefabNodeBinding {
@@ -859,15 +859,58 @@ export interface PopupOptions {
   previewBackdropScreenId: string | null;
 }
 
+export interface AlternativePropertyOverride {
+  /**
+   * Target node ID inside the base screen (`screen.nodes`),
+   * OR expanded template child ID (`"<instanceNodeId>::<sourceNodeId>"`).
+   */
+  targetNodeId: string;
+  /**
+   * Supported paths:
+   * - "active", "name"
+   * - "rectTransform.<field>" (anchorMin, anchorMax, anchoredPosition, sizeDelta, pivot, rotationZ, scale)
+   * - "component:<ComponentType>.<fieldPath>" (including "enabled" and nested paths)
+   * - "prefabInstance.prefabId" (Visual Option template swap)
+   */
+  propertyPath: string;
+  value?: unknown;
+}
+
 export interface ScreenAlternative {
   id: string;
   name: string;
-  /** 'visual' = alternative look/design direction, 'state' = UI state (Empty, Loading, Error, etc.) */
+  /**
+   * 'state'      = Shared-hierarchy UI State (same Unity prefab; property & active overrides only)
+   * 'visual'     = Shared-hierarchy Visual Option / Reskin (Unity Prefab Variant; overrides + components + template swap + extra decorative nodes)
+   * 'standalone' = Independent full screen/popup tree (separate Unity prefab; full freeform editing)
+   */
   kind: AlternativeKind;
   description?: string;
   popupOptions?: PopupOptions;
-  rootNodeId: string;
-  nodes: Record<string, UINode>;
+
+  // --- Shared-hierarchy delta fields (used by 'state' and 'visual') ---
+  overrides?: AlternativePropertyOverride[];
+  /** Visual Option only: components added onto existing base nodes */
+  addedComponents?: Record<string, UIComponent[]>;
+  /** Visual Option only: component types removed from existing base nodes */
+  removedComponents?: Record<string, UIComponentType[]>;
+  /** Visual Option only: extra decorative GameObjects added on top of base hierarchy */
+  extraNodes?: Record<string, UINode>;
+  /** Visual Option only: optional sibling insertion index for root extra nodes under base parents */
+  extraNodeInsertionOrder?: Record<string, number>;
+
+  // --- Independent full-tree fields (required on 'standalone', omitted on 'state'/'visual') ---
+  rootNodeId?: string;
+  nodes?: Record<string, UINode>;
+}
+
+/**
+ * Returns true if the alternative inherits the base screen hierarchy via deltas ('state' or 'visual').
+ */
+export function isLinkedAlternative(
+  alt: Pick<ScreenAlternative, 'kind'> | null | undefined
+): boolean {
+  return alt?.kind === 'state' || alt?.kind === 'visual';
 }
 
 export type CommentCategory = 'note' | 'spec' | 'fix' | 'question';

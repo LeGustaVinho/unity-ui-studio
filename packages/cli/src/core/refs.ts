@@ -12,6 +12,10 @@ import type {
   UINode,
   UIStudioProject,
 } from '@unity-ui-studio/schema';
+import {
+  resolveScreenAlternativeTree,
+  type ResolvedAlternativeView,
+} from '@unity-ui-studio/layout-engine';
 import { ambiguousRefError, refNotFoundError } from './errors.js';
 
 export function resolveFeatureRef(
@@ -118,24 +122,12 @@ export function resolveAlternativeRef(
 export function getScreenTargetNodes(
   screen: ScreenDocument,
   alternativeRef?: string | null
-): {
-  rootNodeId: string;
-  nodes: Record<string, UINode>;
-  alternative: ScreenAlternative | null;
-} {
+): ResolvedAlternativeView {
   if (!alternativeRef || alternativeRef.toLowerCase() === 'default') {
-    return {
-      rootNodeId: screen.rootNodeId,
-      nodes: screen.nodes,
-      alternative: null,
-    };
+    return resolveScreenAlternativeTree(screen, null);
   }
   const alt = resolveAlternativeRef(screen, alternativeRef);
-  return {
-    rootNodeId: alt.rootNodeId,
-    nodes: alt.nodes,
-    alternative: alt,
-  };
+  return resolveScreenAlternativeTree(screen, alt.id);
 }
 
 /**

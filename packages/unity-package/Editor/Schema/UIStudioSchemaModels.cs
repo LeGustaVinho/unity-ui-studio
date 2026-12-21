@@ -338,15 +338,37 @@ namespace UnityUIStudio.Editor.Schema
     }
 
     [Serializable]
+    public class AlternativePropertyOverrideDto
+    {
+        public string targetNodeId;
+        public string propertyPath;
+        public JToken value;
+    }
+
+    [Serializable]
     public class ScreenAlternativeDto
     {
         public string id;
         public string name;
-        public string kind = "state";
+        public string kind = "state"; // "state" | "visual" | "standalone"
         public string description;
         public PopupOptionsDto popupOptions;
+
+        // Shared-hierarchy delta fields ("state" and "visual")
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<AlternativePropertyOverrideDto> overrides;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, List<JObject>> addedComponents;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, List<string>> removedComponents;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, UINodeDto> extraNodes;
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, int> extraNodeInsertionOrder;
+
+        // Independent full-tree fields ("standalone" or legacy)
         public string rootNodeId;
-        public Dictionary<string, UINodeDto> nodes = new Dictionary<string, UINodeDto>();
+        public Dictionary<string, UINodeDto> nodes;
     }
 
     [Serializable]

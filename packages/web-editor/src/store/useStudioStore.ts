@@ -25,6 +25,7 @@ import {
   HorizontalLayoutGroupComponent,
   ImageComponent,
   isLayoutGroupComponent,
+  isLinkedAlternative,
   LayoutPadding,
   makeAssetFavoriteKey,
   NineSliceBorder,
@@ -53,19 +54,36 @@ import {
   VerticalLayoutGroupComponent,
 } from '@unity-ui-studio/schema';
 import {
+  addComponentInLinkedAlternative,
+  addSubtreeInLinkedAlternative,
+  AnchorPreset,
+  applyAlternativeOverridesToDefault,
   applyAnchorPreset,
   applyOverrideToNode,
   applyStretchOffsets,
-  AnchorPreset,
+  BatchReskinOperation,
+  batchReskinAlternative,
   computeCanvasMetrics,
+  ConvertAlternativeResult,
+  convertAlternativeKind,
+  deleteExtraNodeSubtree,
   expandNodeTreeWithPrefabs,
+  getCachedResolvedAlternativeTree,
+  promoteLinkedAlternativeToDefault,
+  pruneOrphanedAlternativeDeltas,
   reanchorPreservingVisualRect,
+  recordRectTransformOverrides,
+  removeComponentInLinkedAlternative,
   reparentPreservingVisualRect,
   repivotPreservingVisualRect,
   resizeRectFromHandle,
   ResizeHandle,
+  resolveScreenAlternativeTree,
   resolveTreeLayout,
+  revertAlternativeOverrides,
   StretchOffsets,
+  swapTemplateInVisualAlternative,
+  upsertAlternativeOverride,
 } from '@unity-ui-studio/layout-engine';
 import {
   BRIDGE_CLIENT_ID,
@@ -313,41 +331,27 @@ export function getEditorVisibilityViewKey(state: {
 export function getScreenVariantView(
   screen: ScreenDocument | null | undefined,
   alternativeId: string | null | undefined
-): {
+) {
+  return getCachedResolvedAlternativeTree(screen, alternativeId);
+}
+
+interface ActiveEditableContainer {
+  kind: 'screen' | 'prefab';
   rootNodeId: string;
   nodes: Record<string, UINode>;
-  popupOptions?: PopupOptions;
-  alternative: ScreenAlternative | null;
-} | null {
-  if (!screen) return null;
-  if (alternativeId && screen.alternatives?.[alternativeId]) {
-    const alt = screen.alternatives[alternativeId];
-    return {
-      rootNodeId: alt.rootNodeId,
-      nodes: alt.nodes,
-      popupOptions: alt.popupOptions ?? screen.popupOptions,
-      alternative: alt,
-    };
-  }
-  return {
-    rootNodeId: screen.rootNodeId,
-    nodes: screen.nodes,
-    popupOptions: screen.popupOptions,
-    alternative: null,
-  };
+  isFullScreenLocked: boolean;
+  screen?: ScreenDocument;
+  alternative?: ScreenAlternative | null;
+  isLinkedAlternative: boolean;
 }
 
 function getActiveEditableContainer(
   project: UIStudioProject,
   activeScreenId: string | null,
   activeAlternativeId: string | null,
-  editingPrefabId: string | null
-): {
-  kind: 'screen' | 'prefab';
-  rootNodeId: string;
-  nodes: Record<string, UINode>;
-  isFullScreenLocked: boolean;
-} | null {
+  editingPrefabId: string | null,
+  isDraft = false
+): ActiveEditableContainer | null {
   if (editingPrefabId && project.prefabs[editingPrefabId]) {
     const p = project.prefabs[editingPrefabId];
     return {
@@ -355,6 +359,7 @@ function getActiveEditableContainer(
       rootNodeId: p.rootNodeId,
       nodes: p.nodes,
       isFullScreenLocked: false,
+      isLinkedAlternative: false,
     };
   }
   if (activeScreenId && project.screens[activeScreenId]) {
@@ -363,11 +368,28 @@ function getActiveEditableContainer(
       activeAlternativeId && s.alternatives?.[activeAlternativeId]
         ? s.alternatives[activeAlternativeId]
         : null;
+    if (alt && isLinkedAlternative(alt)) {
+      const resolved = isDraft
+        ? resolveScreenAlternativeTree(s, alt.id)
+        : getCachedResolvedAlternativeTree(s, alt.id)!;
+      return {
+        kind: 'screen',
+        rootNodeId: resolved.rootNodeId,
+        nodes: resolved.nodes,
+        isFullScreenLocked: s.kind === 'screen',
+        screen: s,
+        alternative: alt,
+        isLinkedAlternative: true,
+      };
+    }
     return {
       kind: 'screen',
-      rootNodeId: alt ? alt.rootNodeId : s.rootNodeId,
-      nodes: alt ? alt.nodes : s.nodes,
+      rootNodeId: alt?.rootNodeId ?? s.rootNodeId,
+      nodes: alt?.nodes ?? s.nodes,
       isFullScreenLocked: s.kind === 'screen',
+      screen: s,
+      alternative: alt,
+      isLinkedAlternative: false,
     };
   }
   return null;
@@ -748,8 +770,43 @@ export interface StudioState {
   updateScreenAlternativeKind: (
     screenId: string,
     alternativeId: string,
-    kind: AlternativeKind
+    kind: AlternativeKind,
+    opts?: { force?: boolean }
+  ) => ConvertAlternativeResult | null;
+  convertScreenAlternativeKind: (
+    screenId: string,
+    alternativeId: string,
+    kind: AlternativeKind,
+    opts?: { force?: boolean }
+  ) => ConvertAlternativeResult | null;
+  revertAlternativeOverride: (
+    screenId: string,
+    alternativeId: string,
+    targetNodeId: string,
+    propertyPath: string
   ) => void;
+  revertAlternativeNodeOverrides: (
+    screenId: string,
+    alternativeId: string,
+    targetNodeId: string
+  ) => void;
+  revertAllAlternativeOverrides: (
+    screenId: string,
+    alternativeId: string
+  ) => void;
+  applyAlternativeOverridesToDefault: (
+    screenId: string,
+    alternativeId: string,
+    targetNodeId?: string
+  ) => void;
+  swapNodePrefabInAlternative: (
+    nodeId: string,
+    newPrefabId: string | null
+  ) => boolean;
+  batchReskinActiveAlternative: (
+    op: BatchReskinOperation
+  ) => { updatedOverrides: number; affectedNodeIds: string[] } | null;
+  hideNodesInAlternative: (nodeIds: string[]) => void;
   duplicateScreenAlternative: (screenId: string, alternativeId: string) => void;
   promoteAlternativeToDefault: (screenId: string, alternativeId: string) => void;
   deleteScreenAlternative: (screenId: string, alternativeId: string) => void;
@@ -1171,13 +1228,14 @@ export const useStudioStore = create<StudioState>((set, get) => {
     }, 600);
   };
 
-  const resolveContainer = (proj: UIStudioProject) => {
+  const resolveContainer = (proj: UIStudioProject, isDraft = false) => {
     const { activeScreenId, activeAlternativeId, editingPrefabId } = get();
     return getActiveEditableContainer(
       proj,
       activeScreenId,
       activeAlternativeId,
-      editingPrefabId
+      editingPrefabId,
+      isDraft
     );
   };
 
@@ -2492,7 +2550,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
                 const referencedAssets = collectReferencedAssetsFromProject(project, [
                   incremental.screen.nodes,
                   ...Object.values(incremental.screen.alternatives ?? {}).map(
-                    (a) => a.nodes
+                    (a) => resolveScreenAlternativeTree(incremental.screen, a.id).nodes
                   ),
                 ]);
                 await bridgeApi.saveScreen(
@@ -3473,7 +3531,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const remapNodeTree = (
         srcRootId: string,
         srcNodes: Record<string, UINode>
-      ): { rootNodeId: string; nodes: Record<string, UINode> } => {
+      ): { rootNodeId: string; nodes: Record<string, UINode>; idMap: Map<string, string> } => {
         const idMap = new Map<string, string>();
         for (const oldId of Object.keys(srcNodes)) {
           idMap.set(oldId, createId('node'));
@@ -3514,6 +3572,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         return {
           rootNodeId: idMap.get(srcRootId) ?? Object.keys(remapped)[0],
           nodes: remapped,
+          idMap,
         };
       };
 
@@ -3524,21 +3583,100 @@ export const useStudioStore = create<StudioState>((set, get) => {
         mainTree.nodes[mainTree.rootNodeId].name = copyName;
       }
 
+      const remapTargetId = (tid: string) => {
+        const sep = tid.indexOf('::');
+        if (sep !== -1) {
+          const instId = tid.slice(0, sep);
+          const srcId = tid.slice(sep + 2);
+          return `${mainTree.idMap.get(instId) ?? instId}::${srcId}`;
+        }
+        return mainTree.idMap.get(tid) ?? tid;
+      };
+
       const newAlternatives: Record<string, ScreenAlternative> = {};
       const newAltOrder: string[] = [];
       for (const altId of orig.alternativeOrder ?? Object.keys(orig.alternatives ?? {})) {
         const origAlt = orig.alternatives?.[altId];
         if (!origAlt) continue;
         const newAltId = createId('alt');
-        const altTree = remapNodeTree(origAlt.rootNodeId, origAlt.nodes);
-        newAlternatives[newAltId] = {
-          id: newAltId,
-          name: origAlt.name,
-          kind: origAlt.kind,
-          rootNodeId: altTree.rootNodeId,
-          nodes: altTree.nodes,
-          ...(origAlt.popupOptions ? { popupOptions: clone(origAlt.popupOptions) } : {}),
-        };
+        if (isLinkedAlternative(origAlt)) {
+          const extraIdMap = new Map<string, string>();
+          let remappedExtraNodes: Record<string, UINode> | undefined;
+          let remappedExtraOrder: Record<string, number> | undefined;
+          if (origAlt.extraNodes && Object.keys(origAlt.extraNodes).length > 0) {
+            for (const oldExtraId of Object.keys(origAlt.extraNodes)) {
+              extraIdMap.set(oldExtraId, createId('node'));
+            }
+            remappedExtraNodes = {};
+            for (const [oldExtraId, rawExtra] of Object.entries(origAlt.extraNodes)) {
+              const newExtraId = extraIdMap.get(oldExtraId)!;
+              const copy = clone(rawExtra);
+              copy.id = newExtraId;
+              copy.parentId = copy.parentId
+                ? (extraIdMap.get(copy.parentId) ?? mainTree.idMap.get(copy.parentId) ?? null)
+                : null;
+              copy.childrenIds = copy.childrenIds
+                .map((cid) => extraIdMap.get(cid))
+                .filter((cid): cid is string => Boolean(cid));
+              remappedExtraNodes[newExtraId] = copy;
+            }
+            if (origAlt.extraNodeInsertionOrder) {
+              remappedExtraOrder = {};
+              for (const [oldExtraId, idx] of Object.entries(origAlt.extraNodeInsertionOrder)) {
+                const newExtraId = extraIdMap.get(oldExtraId);
+                if (newExtraId) remappedExtraOrder[newExtraId] = idx;
+              }
+            }
+          }
+          const remappedAdded: Record<string, UIComponent[]> | undefined =
+            origAlt.addedComponents
+              ? Object.fromEntries(
+                  Object.entries(origAlt.addedComponents).map(([nid, comps]) => [
+                    mainTree.idMap.get(nid) ?? nid,
+                    clone(comps),
+                  ])
+                )
+              : undefined;
+          const remappedRemoved: Record<string, UIComponentType[]> | undefined =
+            origAlt.removedComponents
+              ? Object.fromEntries(
+                  Object.entries(origAlt.removedComponents).map(([nid, types]) => [
+                    mainTree.idMap.get(nid) ?? nid,
+                    [...types],
+                  ])
+                )
+              : undefined;
+          newAlternatives[newAltId] = {
+            id: newAltId,
+            name: origAlt.name,
+            kind: origAlt.kind,
+            ...(origAlt.description ? { description: origAlt.description } : {}),
+            ...(origAlt.popupOptions ? { popupOptions: clone(origAlt.popupOptions) } : {}),
+            overrides: (origAlt.overrides ?? []).map((o) => ({
+              targetNodeId: remapTargetId(o.targetNodeId),
+              propertyPath: o.propertyPath,
+              value: clone(o.value),
+            })),
+            ...(remappedAdded ? { addedComponents: remappedAdded } : {}),
+            ...(remappedRemoved ? { removedComponents: remappedRemoved } : {}),
+            ...(remappedExtraNodes ? { extraNodes: remappedExtraNodes } : {}),
+            ...(remappedExtraOrder ? { extraNodeInsertionOrder: remappedExtraOrder } : {}),
+          };
+        } else {
+          const altTree = remapNodeTree(
+            origAlt.rootNodeId ?? orig.rootNodeId,
+            origAlt.nodes ?? orig.nodes
+          );
+          newAlternatives[newAltId] = {
+            id: newAltId,
+            name: origAlt.name,
+            kind: 'standalone',
+            ...(origAlt.description ? { description: origAlt.description } : {}),
+            rootNodeId: altTree.rootNodeId,
+            nodes: altTree.nodes,
+            ...(origAlt.popupOptions ? { popupOptions: clone(origAlt.popupOptions) } : {}),
+          };
+        }
         newAltOrder.push(newAltId);
       }
 
@@ -3771,42 +3909,84 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (!screen) return null;
 
       const altId = createId('alt');
-      let rootNodeId: string;
-      let nodes: Record<string, UINode>;
-      let popupOptions: PopupOptions | undefined;
+      let alt: ScreenAlternative;
 
-      if (sourceMode === 'blank') {
-        const blank = createScreenDocument(
-          screen.featureId,
-          `${screen.name} (${name.trim() || 'Alt'})`,
-          screen.kind
-        );
-        rootNodeId = blank.rootNodeId;
-        nodes = blank.nodes;
-        popupOptions = screen.popupOptions ? clone(screen.popupOptions) : blank.popupOptions;
-      } else {
-        const sourceAltId =
-          sourceMode === 'current' && activeScreenId === screenId
-            ? activeAlternativeId
+      if (kind === 'state' || kind === 'visual') {
+        const currentAlt =
+          sourceMode === 'current' &&
+          activeScreenId === screenId &&
+          activeAlternativeId
+            ? screen.alternatives?.[activeAlternativeId] ?? null
             : null;
-        const sourceView = getScreenVariantView(screen, sourceAltId)!;
-        rootNodeId = sourceView.rootNodeId;
-        nodes = clone(sourceView.nodes);
-        popupOptions = sourceView.popupOptions
-          ? clone(sourceView.popupOptions)
-          : undefined;
-      }
+        const canCopyDeltas =
+          currentAlt &&
+          (currentAlt.kind === kind ||
+            (kind === 'visual' && currentAlt.kind === 'state'));
 
-      const alt: ScreenAlternative = {
-        id: altId,
-        name:
-          name.trim() ||
-          (kind === 'state' ? 'New State' : 'Visual Option'),
-        kind,
-        popupOptions,
-        rootNodeId,
-        nodes,
-      };
+        alt = {
+          id: altId,
+          name:
+            name.trim() ||
+            (kind === 'state' ? 'New State' : 'Visual Option'),
+          kind,
+          overrides: canCopyDeltas ? clone(currentAlt!.overrides ?? []) : [],
+          ...(canCopyDeltas && currentAlt!.popupOptions
+            ? { popupOptions: clone(currentAlt!.popupOptions) }
+            : {}),
+        };
+        if (kind === 'visual' && canCopyDeltas && currentAlt!.kind === 'visual') {
+          if (currentAlt!.addedComponents) {
+            alt.addedComponents = clone(currentAlt!.addedComponents);
+          }
+          if (currentAlt!.removedComponents) {
+            alt.removedComponents = clone(currentAlt!.removedComponents);
+          }
+          if (currentAlt!.extraNodes) {
+            alt.extraNodes = clone(currentAlt!.extraNodes);
+          }
+          if (currentAlt!.extraNodeInsertionOrder) {
+            alt.extraNodeInsertionOrder = clone(currentAlt!.extraNodeInsertionOrder);
+          }
+        }
+      } else {
+        // Standalone Variant: independent full node tree
+        let rootNodeId: string;
+        let nodes: Record<string, UINode>;
+        let popupOptions: PopupOptions | undefined;
+
+        if (sourceMode === 'blank') {
+          const blank = createScreenDocument(
+            screen.featureId,
+            `${screen.name} (${name.trim() || 'Variant'})`,
+            screen.kind
+          );
+          rootNodeId = blank.rootNodeId;
+          nodes = blank.nodes;
+          popupOptions = screen.popupOptions
+            ? clone(screen.popupOptions)
+            : blank.popupOptions;
+        } else {
+          const sourceAltId =
+            sourceMode === 'current' && activeScreenId === screenId
+              ? activeAlternativeId
+              : null;
+          const sourceView = getScreenVariantView(screen, sourceAltId)!;
+          rootNodeId = sourceView.rootNodeId;
+          nodes = clone(sourceView.nodes);
+          popupOptions = sourceView.popupOptions
+            ? clone(sourceView.popupOptions)
+            : undefined;
+        }
+
+        alt = {
+          id: altId,
+          name: name.trim() || 'Standalone Variant',
+          kind: 'standalone',
+          ...(popupOptions ? { popupOptions } : {}),
+          rootNodeId,
+          nodes,
+        };
+      }
 
       get().commitProject((draft) => {
         const s = draft.screens[screenId];
@@ -3817,19 +3997,22 @@ export const useStudioStore = create<StudioState>((set, get) => {
         s.alternativeOrder.push(altId);
       });
 
+      const selectRootId = alt.rootNodeId ?? screen.rootNodeId;
       set({
         activeScreenId: screenId,
         activeAlternativeId: altId,
         activeFeatureId: screen.featureId,
         editingPrefabId: null,
-        selectedNodeIds: [rootNodeId],
+        selectedNodeIds: [selectRootId],
       });
       get().showToast(
         t('toast.createdAlternative', {
           kind:
             kind === 'state'
               ? t('common.state')
-              : t('toast.visualAlternative'),
+              : kind === 'visual'
+                ? t('toast.visualAlternative')
+                : t('common.standalone'),
           name: alt.name,
         })
       );
@@ -3844,10 +4027,178 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
     },
 
-    updateScreenAlternativeKind: (screenId, alternativeId, kind) => {
+    convertScreenAlternativeKind: (screenId, alternativeId, kind, opts) => {
+      let result: ConvertAlternativeResult | null = null;
+      let errMsg: string | null = null;
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        const alt = s?.alternatives?.[alternativeId];
+        if (!s || !alt) return;
+        try {
+          result = convertAlternativeKind(s, alt, draft.prefabs, kind, opts);
+        } catch (err) {
+          errMsg = err instanceof Error ? err.message : String(err);
+        }
+      });
+      if (errMsg) {
+        get().showToast(errMsg);
+        return null;
+      }
+      return result;
+    },
+
+    updateScreenAlternativeKind: (screenId, alternativeId, kind, opts) => {
+      return get().convertScreenAlternativeKind(
+        screenId,
+        alternativeId,
+        kind,
+        opts
+      );
+    },
+
+    revertAlternativeOverride: (
+      screenId,
+      alternativeId,
+      targetNodeId,
+      propertyPath
+    ) => {
       get().commitProject((draft) => {
         const alt = draft.screens[screenId]?.alternatives?.[alternativeId];
-        if (alt) alt.kind = kind;
+        if (!alt) return;
+        revertAlternativeOverrides(alt, { targetNodeId, propertyPath });
+      });
+    },
+
+    revertAlternativeNodeOverrides: (screenId, alternativeId, targetNodeId) => {
+      let count = 0;
+      get().commitProject((draft) => {
+        const alt = draft.screens[screenId]?.alternatives?.[alternativeId];
+        if (!alt) return;
+        count = revertAlternativeOverrides(alt, { targetNodeId }).revertedCount;
+      });
+      if (count > 0) {
+        get().showToast(t('toast.revertedAltOverrides', { count }));
+      }
+    },
+
+    revertAllAlternativeOverrides: (screenId, alternativeId) => {
+      let count = 0;
+      get().commitProject((draft) => {
+        const alt = draft.screens[screenId]?.alternatives?.[alternativeId];
+        if (!alt) return;
+        count = revertAlternativeOverrides(alt).revertedCount;
+      });
+      if (count > 0) {
+        get().showToast(t('toast.revertedAltOverrides', { count }));
+      }
+    },
+
+    applyAlternativeOverridesToDefault: (
+      screenId,
+      alternativeId,
+      targetNodeId
+    ) => {
+      let count = 0;
+      get().commitProject((draft) => {
+        const s = draft.screens[screenId];
+        const alt = s?.alternatives?.[alternativeId];
+        if (!s || !alt) return;
+        count = applyAlternativeOverridesToDefault(
+          s,
+          alt,
+          draft.prefabs,
+          targetNodeId
+        ).appliedCount;
+      });
+      if (count > 0) {
+        get().showToast(t('toast.appliedOverridesToDefault', { count }));
+      }
+    },
+
+    swapNodePrefabInAlternative: (nodeId, newPrefabId) => {
+      let ok = false;
+      let errMsg: string | null = null;
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container?.isLinkedAlternative || !container.screen || !container.alternative) {
+          return;
+        }
+        const res = swapTemplateInVisualAlternative(
+          container.screen,
+          container.alternative,
+          draft.prefabs,
+          nodeId,
+          newPrefabId
+        );
+        ok = res.ok;
+        if (!res.ok && res.reason) errMsg = res.reason;
+      });
+      if (errMsg) get().showToast(errMsg);
+      return ok;
+    },
+
+    batchReskinActiveAlternative: (op) => {
+      let res: { updatedOverrides: number; affectedNodeIds: string[] } | null = null;
+      let errMsg: string | null = null;
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (
+          !container?.isLinkedAlternative ||
+          !container.screen ||
+          container.alternative?.kind !== 'visual'
+        ) {
+          return;
+        }
+        try {
+          res = batchReskinAlternative(
+            container.screen,
+            container.alternative,
+            draft.prefabs,
+            op
+          );
+        } catch (err) {
+          errMsg = err instanceof Error ? err.message : String(err);
+        }
+      });
+      if (errMsg) {
+        get().showToast(errMsg);
+        return null;
+      }
+      if (res && (res as { updatedOverrides: number }).updatedOverrides > 0) {
+        get().showToast(
+          t('toast.batchReskinApplied', {
+            count: (res as { updatedOverrides: number }).updatedOverrides,
+          })
+        );
+      }
+      return res;
+    },
+
+    hideNodesInAlternative: (nodeIds) => {
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (
+          !container?.isLinkedAlternative ||
+          !container.screen ||
+          !container.alternative
+        ) {
+          return;
+        }
+        for (const id of nodeIds) {
+          if (id === container.rootNodeId) continue;
+          if (container.alternative.extraNodes?.[id]) {
+            container.alternative.extraNodes[id].active = false;
+          } else {
+            upsertAlternativeOverride(
+              container.screen,
+              container.alternative,
+              draft.prefabs,
+              id,
+              'active',
+              false
+            );
+          }
+        }
       });
     },
 
@@ -3873,7 +4224,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         activeScreenId: screenId,
         activeAlternativeId: newId,
         editingPrefabId: null,
-        selectedNodeIds: [copy.rootNodeId],
+        selectedNodeIds: [copy.rootNodeId ?? screen.rootNodeId],
       });
       get().showToast(t('toast.duplicatedAlternative', { name: orig.name }));
     },
@@ -3887,22 +4238,26 @@ export const useStudioStore = create<StudioState>((set, get) => {
         const targetAlt = s?.alternatives?.[alternativeId];
         if (!s || !targetAlt) return;
 
-        // Swap default and alternative so previous default is preserved safely
-        const prevDefaultRoot = s.rootNodeId;
-        const prevDefaultNodes = clone(s.nodes);
-        const prevPopupOpts = s.popupOptions ? clone(s.popupOptions) : undefined;
+        if (isLinkedAlternative(targetAlt)) {
+          promoteLinkedAlternativeToDefault(s, targetAlt, draft.prefabs);
+        } else {
+          // Standalone: swap default and alternative so previous default is preserved safely
+          const prevDefaultRoot = s.rootNodeId;
+          const prevDefaultNodes = clone(s.nodes);
+          const prevPopupOpts = s.popupOptions ? clone(s.popupOptions) : undefined;
 
-        s.rootNodeId = targetAlt.rootNodeId;
-        s.nodes = clone(targetAlt.nodes);
-        if (targetAlt.popupOptions) {
-          s.popupOptions = clone(targetAlt.popupOptions);
+          s.rootNodeId = targetAlt.rootNodeId ?? s.rootNodeId;
+          s.nodes = clone(targetAlt.nodes ?? s.nodes);
+          if (targetAlt.popupOptions) {
+            s.popupOptions = clone(targetAlt.popupOptions);
+          }
+
+          targetAlt.name = `Previous Default`;
+          targetAlt.kind = 'standalone';
+          targetAlt.rootNodeId = prevDefaultRoot;
+          targetAlt.nodes = prevDefaultNodes;
+          targetAlt.popupOptions = prevPopupOpts;
         }
-
-        targetAlt.name = `Previous Default`;
-        targetAlt.kind = 'visual';
-        targetAlt.rootNodeId = prevDefaultRoot;
-        targetAlt.nodes = prevDefaultNodes;
-        targetAlt.popupOptions = prevPopupOpts;
 
         // Keep comments attached to the layout they belonged to across the swap
         if (s.comments && s.comments.length > 0) {
@@ -4090,14 +4445,39 @@ export const useStudioStore = create<StudioState>((set, get) => {
         position
       );
 
+      let placedInState = false;
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container || !container.nodes[parentId!]) return;
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const map: Record<string, UINode> = {};
+          for (const n of newNodes) map[n.id] = n;
+          const res = addSubtreeInLinkedAlternative(
+            container.screen,
+            container.alternative,
+            map,
+            rootId,
+            parentId!
+          );
+          placedInState = res.placement === 'shared-inactive-default';
+          return;
+        }
         for (const n of newNodes) {
           container.nodes[n.id] = n;
         }
         container.nodes[parentId!].childrenIds.push(rootId);
       });
+
+      if (placedInState) {
+        const altName =
+          get().project.screens[activeScreenId ?? '']?.alternatives?.[
+            get().activeAlternativeId ?? ''
+          ]?.name ?? '';
+        const rootName = newNodes.find((n) => n.id === rootId)?.name ?? widget;
+        get().showToast(
+          t('toast.addedNodeInState', { name: rootName, state: altName })
+        );
+      }
 
       set({ selectedNodeIds: [rootId], activeTool: 'select' });
       return rootId;
@@ -4147,8 +4527,18 @@ export const useStudioStore = create<StudioState>((set, get) => {
       );
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container || !container.nodes[parentId]) return;
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          addSubtreeInLinkedAlternative(
+            container.screen,
+            container.alternative,
+            { [node.id]: node },
+            node.id,
+            parentId
+          );
+          return;
+        }
         container.nodes[node.id] = node;
         container.nodes[parentId].childrenIds.push(node.id);
       });
@@ -4282,8 +4672,18 @@ export const useStudioStore = create<StudioState>((set, get) => {
       };
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container || !container.nodes[parentId]) return;
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          addSubtreeInLinkedAlternative(
+            container.screen,
+            container.alternative,
+            { [instanceNode.id]: instanceNode },
+            instanceNode.id,
+            parentId
+          );
+          return;
+        }
         container.nodes[instanceNode.id] = instanceNode;
         container.nodes[parentId].childrenIds.push(instanceNode.id);
       });
@@ -4293,10 +4693,42 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     updateNodeMeta: (nodeId, partial) => {
-      const { activeScreenId, editingPrefabId } = get();
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
+
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const alt = container.alternative;
+          if (alt.kind === 'visual' && alt.extraNodes?.[nodeId]) {
+            Object.assign(alt.extraNodes[nodeId], partial);
+            return;
+          }
+          if (partial.locked !== undefined && container.screen.nodes[nodeId]) {
+            container.screen.nodes[nodeId].locked = partial.locked;
+          }
+          if (partial.name !== undefined) {
+            upsertAlternativeOverride(
+              container.screen,
+              alt,
+              draft.prefabs,
+              nodeId,
+              'name',
+              partial.name
+            );
+          }
+          if (partial.active !== undefined) {
+            upsertAlternativeOverride(
+              container.screen,
+              alt,
+              draft.prefabs,
+              nodeId,
+              'active',
+              partial.active
+            );
+          }
+          return;
+        }
+
         const parsed = parsePrefabNodeId(nodeId, container.nodes);
         if (parsed) {
           const inst = container.nodes[parsed.instanceRootId];
@@ -4343,8 +4775,25 @@ export const useStudioStore = create<StudioState>((set, get) => {
       );
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
+
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const alt = container.alternative;
+          if (alt.kind === 'visual' && alt.extraNodes?.[nodeId]) {
+            alt.extraNodes[nodeId].rectTransform = nextRt;
+            return;
+          }
+          recordRectTransformOverrides(
+            container.screen,
+            alt,
+            draft.prefabs,
+            nodeId,
+            nextRt
+          );
+          return;
+        }
+
         const parsed = parsePrefabNodeId(nodeId, container.nodes);
         if (parsed) {
           const inst = container.nodes[parsed.instanceRootId];
@@ -4436,8 +4885,61 @@ export const useStudioStore = create<StudioState>((set, get) => {
           : clone(node.rectTransform);
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const alt = container.alternative;
+          if (alt.kind === 'visual' && alt.extraNodes?.[nodeId]) {
+            const ex = alt.extraNodes[nodeId];
+            if (ex.parentId && alt.extraNodes[ex.parentId]) {
+              alt.extraNodes[ex.parentId].childrenIds = alt.extraNodes[
+                ex.parentId
+              ].childrenIds.filter((id) => id !== nodeId);
+            }
+            ex.parentId = newParentId;
+            ex.rectTransform = nextRt;
+            if (alt.extraNodes[newParentId]) {
+              const clean = alt.extraNodes[newParentId].childrenIds.filter(
+                (id) => id !== nodeId
+              );
+              if (insertIndex !== undefined && insertIndex >= 0 && insertIndex <= clean.length) {
+                clean.splice(insertIndex, 0, nodeId);
+              } else {
+                clean.push(nodeId);
+              }
+              alt.extraNodes[newParentId].childrenIds = clean;
+              if (alt.extraNodeInsertionOrder) delete alt.extraNodeInsertionOrder[nodeId];
+            } else if (container.screen.nodes[newParentId]) {
+              if (!alt.extraNodeInsertionOrder) alt.extraNodeInsertionOrder = {};
+              if (insertIndex !== undefined && insertIndex >= 0) {
+                alt.extraNodeInsertionOrder[nodeId] = insertIndex;
+              } else {
+                delete alt.extraNodeInsertionOrder[nodeId];
+              }
+            }
+            return;
+          }
+          // In 'state', reparenting updates shared hierarchy; in 'visual', base hierarchy is preserved (Unity Prefab Variant rule)
+          if (alt.kind === 'visual') return;
+          const targetNode = container.screen.nodes[nodeId];
+          const dstParent = container.screen.nodes[newParentId];
+          if (!targetNode || !dstParent) return;
+          if (targetNode.parentId && container.screen.nodes[targetNode.parentId]) {
+            container.screen.nodes[targetNode.parentId].childrenIds = container.screen.nodes[
+              targetNode.parentId
+            ].childrenIds.filter((id) => id !== nodeId);
+          }
+          targetNode.parentId = newParentId;
+          targetNode.rectTransform = nextRt;
+          const cleanChildren = dstParent.childrenIds.filter((id) => id !== nodeId);
+          if (insertIndex !== undefined && insertIndex >= 0 && insertIndex <= cleanChildren.length) {
+            cleanChildren.splice(insertIndex, 0, nodeId);
+          } else {
+            cleanChildren.push(nodeId);
+          }
+          dstParent.childrenIds = cleanChildren;
+          return;
+        }
         const targetNode = container.nodes[nodeId];
         const dstParent = container.nodes[newParentId];
         if (!targetNode || !dstParent) return;
@@ -4507,8 +5009,20 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container || !container.nodes[original.parentId!]) return;
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const map: Record<string, UINode> = {};
+          for (const n of collected) map[n.id] = n;
+          addSubtreeInLinkedAlternative(
+            container.screen,
+            container.alternative,
+            map,
+            clonedRootId,
+            original.parentId!
+          );
+          return;
+        }
         for (const n of collected) {
           container.nodes[n.id] = n;
         }
@@ -4532,32 +5046,37 @@ export const useStudioStore = create<StudioState>((set, get) => {
           : null;
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
 
         const removedIds = new Set<string>();
         const removedNames = new Map<string, string>();
+        const targetNodesMap =
+          container.isLinkedAlternative && container.screen
+            ? container.screen.nodes
+            : container.nodes;
 
         const removeRecursive = (id: string) => {
-          const n = container.nodes[id];
+          const n = targetNodesMap[id];
           if (!n) return;
           removedIds.add(id);
           removedNames.set(id, n.name);
           for (const cid of [...n.childrenIds]) removeRecursive(cid);
-          if (n.parentId && container.nodes[n.parentId]) {
-            container.nodes[n.parentId].childrenIds = container.nodes[
+          if (n.parentId && targetNodesMap[n.parentId]) {
+            targetNodesMap[n.parentId].childrenIds = targetNodesMap[
               n.parentId
             ].childrenIds.filter((c) => c !== id);
           }
-          delete container.nodes[id];
+          delete targetNodesMap[id];
           if (activeScreenId && !editingPrefabId) {
             const normActiveAlt = activeAlternativeId || null;
             for (const [tid, tr] of Object.entries(draft.transitions)) {
-              if (
-                tr.sourceScreenId === activeScreenId &&
-                (tr.sourceAlternativeId || null) === normActiveAlt &&
-                tr.sourceButtonNodeId === id
-              ) {
+              const matchesAlt = container.isLinkedAlternative
+                ? tr.sourceScreenId === activeScreenId && tr.sourceButtonNodeId === id
+                : tr.sourceScreenId === activeScreenId &&
+                  (tr.sourceAlternativeId || null) === normActiveAlt &&
+                  tr.sourceButtonNodeId === id;
+              if (matchesAlt) {
                 delete draft.transitions[tid];
               }
             }
@@ -4566,8 +5085,23 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
         for (const id of nodeIds) {
           if (id === container.rootNodeId) continue;
-          if (!container.nodes[id]) continue;
+          if (
+            container.isLinkedAlternative &&
+            container.alternative?.kind === 'visual' &&
+            container.alternative.extraNodes?.[id]
+          ) {
+            const deletedExtra = deleteExtraNodeSubtree(container.alternative, id);
+            for (const eid of deletedExtra) {
+              removedIds.add(eid);
+            }
+            continue;
+          }
+          if (!targetNodesMap[id]) continue;
           removeRecursive(id);
+        }
+
+        if (container.kind === 'screen' && container.screen && removedIds.size > 0) {
+          pruneOrphanedAlternativeDeltas(container.screen);
         }
 
         // Gracefully detach comments anchored to deleted nodes so feedback is never lost
@@ -4798,9 +5332,31 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         const parent = container?.nodes[targetParentId!];
         if (!container || !parent) return;
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const allMap: Record<string, UINode> = {};
+          for (const n of remappedNodes) allMap[n.id] = n;
+          for (const rid of newRootIds) {
+            const sub: Record<string, UINode> = {};
+            const collectSub = (id: string) => {
+              const cur = allMap[id];
+              if (!cur) return;
+              sub[id] = cur;
+              for (const cid of cur.childrenIds) collectSub(cid);
+            };
+            collectSub(rid);
+            addSubtreeInLinkedAlternative(
+              container.screen,
+              container.alternative,
+              sub,
+              rid,
+              targetParentId!
+            );
+          }
+          return;
+        }
         for (const n of remappedNodes) {
           container.nodes[n.id] = n;
         }
@@ -4872,11 +5428,45 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
       let appliedAny = false;
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
         for (const nid of targets) {
           const node = container.nodes[nid];
           if (!node) continue;
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            const alt = container.alternative;
+            const target = alt.kind === 'visual' ? alt.extraNodes?.[nid] : undefined;
+            if (target) {
+              if (style.image) {
+                const img = target.components.find((c): c is ImageComponent => c.type === 'Image');
+                if (img) {
+                  Object.assign(img, clone(style.image));
+                  appliedAny = true;
+                }
+              }
+              if (style.text) {
+                const txt = target.components.find((c): c is TmpTextComponent => c.type === 'TMP_Text');
+                if (txt) {
+                  Object.assign(txt, clone(style.text));
+                  appliedAny = true;
+                }
+              }
+            } else {
+              if (style.image && node.components.some((c) => c.type === 'Image')) {
+                for (const [k, v] of Object.entries(style.image)) {
+                  upsertAlternativeOverride(container.screen, alt, draft.prefabs, nid, `component:Image.${k}`, v);
+                }
+                appliedAny = true;
+              }
+              if (style.text && node.components.some((c) => c.type === 'TMP_Text')) {
+                for (const [k, v] of Object.entries(style.text)) {
+                  upsertAlternativeOverride(container.screen, alt, draft.prefabs, nid, `component:TMP_Text.${k}`, v);
+                }
+                appliedAny = true;
+              }
+            }
+            continue;
+          }
           if (style.image) {
             const img = node.components.find(
               (c): c is ImageComponent => c.type === 'Image'
@@ -4919,8 +5509,32 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
       if (targetIdx === idx) return;
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const p = container?.nodes[node.parentId!];
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const alt = container.alternative;
+          if (alt.kind === 'visual' && alt.extraNodes?.[nodeId]) {
+            const ex = alt.extraNodes[nodeId];
+            if (ex.parentId && alt.extraNodes[ex.parentId]) {
+              const p = alt.extraNodes[ex.parentId];
+              const next = p.childrenIds.filter((id) => id !== nodeId);
+              next.splice(targetIdx, 0, nodeId);
+              p.childrenIds = next;
+            } else {
+              if (!alt.extraNodeInsertionOrder) alt.extraNodeInsertionOrder = {};
+              alt.extraNodeInsertionOrder[nodeId] = targetIdx;
+            }
+            return;
+          }
+          if (alt.kind === 'visual') return;
+          const p = container.screen.nodes[node.parentId!];
+          if (!p) return;
+          const next = p.childrenIds.filter((id) => id !== nodeId);
+          next.splice(targetIdx, 0, nodeId);
+          p.childrenIds = next;
+          return;
+        }
+        const p = container.nodes[node.parentId!];
         if (!p) return;
         const next = p.childrenIds.filter((id) => id !== nodeId);
         next.splice(targetIdx, 0, nodeId);
@@ -4959,7 +5573,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const midY = (minY + maxY) / 2;
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
         for (const id of validIds) {
           const n = container.nodes[id];
@@ -4973,10 +5587,26 @@ export const useStudioStore = create<StudioState>((set, get) => {
           else if (alignment === 'top') dy = maxY - b.maxY;
           else if (alignment === 'centerV') dy = midY - (b.minY + b.maxY) / 2;
           else if (alignment === 'bottom') dy = minY - b.minY;
-          n.rectTransform.anchoredPosition = {
+          const nextPos = {
             x: Math.round(n.rectTransform.anchoredPosition.x + dx),
             y: Math.round(n.rectTransform.anchoredPosition.y + dy),
           };
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform.anchoredPosition = nextPos;
+            } else {
+              upsertAlternativeOverride(
+                container.screen,
+                container.alternative,
+                draft.prefabs,
+                id,
+                'rectTransform.anchoredPosition',
+                nextPos
+              );
+            }
+          } else {
+            n.rectTransform.anchoredPosition = nextPos;
+          }
         }
       });
     },
@@ -5003,8 +5633,26 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }));
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
+        const setPos = (id: string, nextPos: Vec2) => {
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform.anchoredPosition = nextPos;
+            } else {
+              upsertAlternativeOverride(
+                container.screen,
+                container.alternative,
+                draft.prefabs,
+                id,
+                'rectTransform.anchoredPosition',
+                nextPos
+              );
+            }
+          } else if (container.nodes[id]) {
+            container.nodes[id].rectTransform.anchoredPosition = nextPos;
+          }
+        };
         if (axis === 'horizontal') {
           items.sort((a, b) => a.b.minX - b.b.minX);
           const first = items[0].b;
@@ -5018,10 +5666,10 @@ export const useStudioStore = create<StudioState>((set, get) => {
             const n = container.nodes[it.id];
             if (n) {
               const dx = cursor - it.b.minX;
-              n.rectTransform.anchoredPosition = {
+              setPos(it.id, {
                 ...n.rectTransform.anchoredPosition,
                 x: Math.round(n.rectTransform.anchoredPosition.x + dx),
-              };
+              });
             }
             cursor += it.b.width + gap;
           }
@@ -5039,10 +5687,10 @@ export const useStudioStore = create<StudioState>((set, get) => {
             const n = container.nodes[it.id];
             if (n) {
               const dy = cursorTop - it.b.maxY;
-              n.rectTransform.anchoredPosition = {
+              setPos(it.id, {
                 ...n.rectTransform.anchoredPosition,
                 y: Math.round(n.rectTransform.anchoredPosition.y + dy),
-              };
+              });
             }
             cursorTop -= it.b.height + gap;
           }
@@ -5068,7 +5716,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
       const refRect = layout[validIds[0]];
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
         for (let i = 1; i < validIds.length; i++) {
           const id = validIds[i];
@@ -5077,11 +5725,31 @@ export const useStudioStore = create<StudioState>((set, get) => {
           if (!n || !cur) continue;
           const dw = refRect.width - cur.width;
           const dh = refRect.height - cur.height;
-          if (axis === 'width' || axis === 'both') {
-            n.rectTransform.sizeDelta.x = Math.round(n.rectTransform.sizeDelta.x + dw);
-          }
-          if (axis === 'height' || axis === 'both') {
-            n.rectTransform.sizeDelta.y = Math.round(n.rectTransform.sizeDelta.y + dh);
+          const nextSize = {
+            x:
+              axis === 'width' || axis === 'both'
+                ? Math.round(n.rectTransform.sizeDelta.x + dw)
+                : n.rectTransform.sizeDelta.x,
+            y:
+              axis === 'height' || axis === 'both'
+                ? Math.round(n.rectTransform.sizeDelta.y + dh)
+                : n.rectTransform.sizeDelta.y,
+          };
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform.sizeDelta = nextSize;
+            } else {
+              upsertAlternativeOverride(
+                container.screen,
+                container.alternative,
+                draft.prefabs,
+                id,
+                'rectTransform.sizeDelta',
+                nextSize
+              );
+            }
+          } else {
+            n.rectTransform.sizeDelta = nextSize;
           }
         }
       });
@@ -5195,10 +5863,74 @@ export const useStudioStore = create<StudioState>((set, get) => {
         )
       );
 
+      if (
+        editable.isLinkedAlternative &&
+        editable.alternative?.kind === 'visual' &&
+        orderedTopIds.some((id) => !editable.alternative?.extraNodes?.[id])
+      ) {
+        get().showToast(t('toast.visualBaseHierarchyLocked'));
+        return null;
+      }
+
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const dstParent = container?.nodes[targetParentId];
-        if (!container || !dstParent) return;
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          if (container.alternative.kind === 'visual') {
+            const extraNodes = container.alternative.extraNodes ?? {};
+            container.alternative.extraNodes = extraNodes;
+            for (const id of orderedTopIds) {
+              const n = extraNodes[id];
+              if (!n) continue;
+              if (n.parentId && extraNodes[n.parentId]) {
+                extraNodes[n.parentId].childrenIds = extraNodes[
+                  n.parentId
+                ].childrenIds.filter((cid) => cid !== id);
+              }
+              if (container.alternative.extraNodeInsertionOrder) {
+                delete container.alternative.extraNodeInsertionOrder[id];
+              }
+              n.parentId = containerNode.id;
+              n.rectTransform = preservedRts[id];
+            }
+            containerNode.childrenIds = orderedTopIds;
+            extraNodes[containerNode.id] = containerNode;
+            if (extraNodes[targetParentId]) {
+              const clampedIdx = Math.min(insertAt, extraNodes[targetParentId].childrenIds.length);
+              extraNodes[targetParentId].childrenIds.splice(clampedIdx, 0, containerNode.id);
+            } else {
+              container.alternative.extraNodeInsertionOrder = {
+                ...(container.alternative.extraNodeInsertionOrder ?? {}),
+                [containerNode.id]: insertAt,
+              };
+            }
+            return;
+          }
+          // Linked UI State: restructure shared base screen hierarchy
+          const baseNodes = container.screen.nodes;
+          const baseParent = baseNodes[targetParentId];
+          if (!baseParent) return;
+          for (const id of orderedTopIds) {
+            const n = baseNodes[id];
+            if (!n) continue;
+            if (n.parentId && baseNodes[n.parentId]) {
+              baseNodes[n.parentId].childrenIds = baseNodes[
+                n.parentId
+              ].childrenIds.filter((cid) => cid !== id);
+            }
+            n.parentId = containerNode.id;
+            n.rectTransform = preservedRts[id];
+          }
+          containerNode.childrenIds = orderedTopIds;
+          baseNodes[containerNode.id] = containerNode;
+          const clampedIdx = Math.min(insertAt, baseParent.childrenIds.length);
+          baseParent.childrenIds.splice(clampedIdx, 0, containerNode.id);
+          return;
+        }
+
+        const dstParent = container.nodes[targetParentId];
+        if (!dstParent) return;
 
         for (const id of orderedTopIds) {
           const n = container.nodes[id];
@@ -5261,11 +5993,75 @@ export const useStudioStore = create<StudioState>((set, get) => {
         }
       }
 
+      if (
+        editable.isLinkedAlternative &&
+        editable.alternative?.kind === 'visual' &&
+        (!editable.alternative.extraNodes?.[nodeId] ||
+          childIds.some((cid) => !editable.alternative?.extraNodes?.[cid]))
+      ) {
+        get().showToast(t('toast.visualBaseHierarchyLocked'));
+        return false;
+      }
+
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const parent = container?.nodes[node.parentId!];
-        const target = container?.nodes[nodeId];
-        if (!container || !parent || !target) return;
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          if (container.alternative.kind === 'visual') {
+            const extraNodes = container.alternative.extraNodes;
+            if (!extraNodes || !extraNodes[nodeId]) return;
+            const parentExtra = extraNodes[node.parentId!];
+            const prevInsertIdx = container.alternative.extraNodeInsertionOrder?.[nodeId];
+            for (const cid of childIds) {
+              const child = extraNodes[cid];
+              if (!child) continue;
+              child.parentId = node.parentId!;
+              if (nextRts[cid]) child.rectTransform = nextRts[cid];
+              if (!parentExtra && prevInsertIdx !== undefined) {
+                container.alternative.extraNodeInsertionOrder = {
+                  ...(container.alternative.extraNodeInsertionOrder ?? {}),
+                  [cid]: prevInsertIdx,
+                };
+              }
+            }
+            if (parentExtra) {
+              const idx = parentExtra.childrenIds.indexOf(nodeId);
+              const nextChildren = parentExtra.childrenIds.filter((id) => id !== nodeId);
+              const insertIdx = idx >= 0 ? idx : nextChildren.length;
+              nextChildren.splice(insertIdx, 0, ...childIds);
+              parentExtra.childrenIds = nextChildren;
+            }
+            if (container.alternative.extraNodeInsertionOrder) {
+              delete container.alternative.extraNodeInsertionOrder[nodeId];
+            }
+            delete extraNodes[nodeId];
+            return;
+          }
+          // Linked UI State: unwrap in shared base screen hierarchy
+          const baseNodes = container.screen.nodes;
+          const parent = baseNodes[node.parentId!];
+          const target = baseNodes[nodeId];
+          if (!parent || !target) return;
+          const idx = parent.childrenIds.indexOf(nodeId);
+          for (const cid of childIds) {
+            const child = baseNodes[cid];
+            if (!child) continue;
+            child.parentId = parent.id;
+            if (nextRts[cid]) child.rectTransform = nextRts[cid];
+          }
+          const nextParentChildren = parent.childrenIds.filter((id) => id !== nodeId);
+          const insertIdx = idx >= 0 ? idx : nextParentChildren.length;
+          nextParentChildren.splice(insertIdx, 0, ...childIds);
+          parent.childrenIds = nextParentChildren;
+          delete baseNodes[nodeId];
+          pruneOrphanedAlternativeDeltas(container.screen);
+          return;
+        }
+
+        const parent = container.nodes[node.parentId!];
+        const target = container.nodes[nodeId];
+        if (!parent || !target) return;
 
         const idx = parent.childrenIds.indexOf(nodeId);
         for (const cid of childIds) {
@@ -5376,15 +6172,34 @@ export const useStudioStore = create<StudioState>((set, get) => {
           : 'HorizontalLayoutGroup';
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const target = container?.nodes[nodeId];
-        if (!target) return;
-        const idx = target.components.findIndex((c) => c.type === existing.type);
-        if (idx < 0) return;
-        target.components[idx] = {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        const converted = {
           ...clone(existing),
           type: targetType,
         } as HorizontalLayoutGroupComponent | VerticalLayoutGroupComponent;
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          if (container.alternative.kind === 'visual') {
+            addComponentInLinkedAlternative(
+              container.screen,
+              container.alternative,
+              nodeId,
+              converted
+            );
+            return;
+          }
+          // In 'state', convert on shared base node
+          const base = container.screen.nodes[nodeId];
+          if (!base) return;
+          const idx = base.components.findIndex((c) => c.type === existing.type);
+          if (idx >= 0) base.components[idx] = converted;
+          return;
+        }
+        const target = container.nodes[nodeId];
+        if (!target) return;
+        const idx = target.components.findIndex((c) => c.type === existing.type);
+        if (idx < 0) return;
+        target.components[idx] = converted;
       });
       return true;
     },
@@ -5395,7 +6210,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const existingNode = editable?.nodes[nodeId];
       if (!existingNode) return;
 
+      const isVisualLinked =
+        editable.isLinkedAlternative && editable.alternative?.kind === 'visual';
+
       if (
+        !isVisualLinked &&
         isLayoutGroupComponent(type) &&
         existingNode.components.some((c) => isLayoutGroupComponent(c.type))
       ) {
@@ -5406,6 +6225,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const isGraphic = (ct: UIComponentType) =>
         ct === 'Image' || ct === 'RawImage' || ct === 'TMP_Text';
       if (
+        !isVisualLinked &&
         isGraphic(type) &&
         existingNode.components.some((c) => isGraphic(c.type) && c.type !== type)
       ) {
@@ -5413,11 +6233,10 @@ export const useStudioStore = create<StudioState>((set, get) => {
         return;
       }
 
+      let errMsg: string | null = null;
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const node = container?.nodes[nodeId];
-        if (!node) return;
-        if (node.components.some((c) => c.type === type)) return;
+        const container = resolveContainer(draft, true);
+        if (!container) return;
         const comp = createDefaultComponent(type);
         if (
           comp.type === 'Button' ||
@@ -5426,18 +6245,49 @@ export const useStudioStore = create<StudioState>((set, get) => {
         ) {
           comp.targetGraphicNodeId = nodeId;
         }
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const res = addComponentInLinkedAlternative(
+            container.screen,
+            container.alternative,
+            nodeId,
+            comp
+          );
+          if (!res.ok && res.reason) errMsg = res.reason;
+          return;
+        }
+        const node = container.nodes[nodeId];
+        if (!node) return;
+        if (node.components.some((c) => c.type === type)) return;
         node.components.push(comp);
       });
+      if (errMsg) get().showToast(errMsg);
     },
 
     removeComponentFromNode: (nodeId, type) => {
-      const { activeScreenId, editingPrefabId } = get();
+      let stateDisabled = false;
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const node = container?.nodes[nodeId];
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const res = removeComponentInLinkedAlternative(
+            container.screen,
+            container.alternative,
+            nodeId,
+            type
+          );
+          stateDisabled = res.mode === 'shared-state-disabled';
+          return;
+        }
+        const node = container.nodes[nodeId];
         if (!node) return;
         node.components = node.components.filter((c) => c.type !== type);
+        if (container.kind === 'screen' && container.screen) {
+          pruneOrphanedAlternativeDeltas(container.screen);
+        }
       });
+      if (stateDisabled) {
+        get().showToast(t('toast.componentDisabledInState', { type }));
+      }
     },
 
     copyComponentValues: (nodeId, compType) => {
@@ -5464,8 +6314,29 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (!existingNode.components.some((c) => c.type === compType)) return false;
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const node = container?.nodes[nodeId];
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const alt = container.alternative;
+          if (alt.kind === 'visual' && alt.extraNodes?.[nodeId]) {
+            const idx = alt.extraNodes[nodeId].components.findIndex((c) => c.type === compType);
+            if (idx >= 0) alt.extraNodes[nodeId].components[idx] = clone(clip);
+            return;
+          }
+          for (const [k, v] of Object.entries(clip as unknown as Record<string, unknown>)) {
+            if (k === 'type') continue;
+            upsertAlternativeOverride(
+              container.screen,
+              alt,
+              draft.prefabs,
+              nodeId,
+              `component:${compType}.${k}`,
+              v
+            );
+          }
+          return;
+        }
+        const node = container.nodes[nodeId];
         if (!node) return;
         const idx = node.components.findIndex((c) => c.type === compType);
         if (idx < 0) return;
@@ -5481,7 +6352,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const existingNode = editable?.nodes[nodeId];
       if (!existingNode) return false;
 
+      const isVisualLinked =
+        editable.isLinkedAlternative && editable.alternative?.kind === 'visual';
+
       if (
+        !isVisualLinked &&
         isLayoutGroupComponent(clip.type) &&
         existingNode.components.some(
           (c) => isLayoutGroupComponent(c.type) && c.type !== clip.type
@@ -5494,6 +6369,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const isGraphic = (ct: UIComponentType) =>
         ct === 'Image' || ct === 'RawImage' || ct === 'TMP_Text';
       if (
+        !isVisualLinked &&
         isGraphic(clip.type) &&
         existingNode.components.some(
           (c) => isGraphic(c.type) && c.type !== clip.type
@@ -5504,11 +6380,21 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const node = container?.nodes[nodeId];
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        const copied = clone(clip);
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          addComponentInLinkedAlternative(
+            container.screen,
+            container.alternative,
+            nodeId,
+            copied
+          );
+          return;
+        }
+        const node = container.nodes[nodeId];
         if (!node) return;
         const idx = node.components.findIndex((c) => c.type === clip.type);
-        const copied = clone(clip);
         if (idx >= 0) {
           node.components[idx] = copied;
         } else {
@@ -5525,11 +6411,8 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (!existingNode.components.some((c) => c.type === compType)) return false;
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const node = container?.nodes[nodeId];
-        if (!node) return;
-        const idx = node.components.findIndex((c) => c.type === compType);
-        if (idx < 0) return;
+        const container = resolveContainer(draft, true);
+        if (!container) return;
         const fresh = createDefaultComponent(compType);
         if (
           fresh.type === 'Button' ||
@@ -5538,6 +6421,30 @@ export const useStudioStore = create<StudioState>((set, get) => {
         ) {
           fresh.targetGraphicNodeId = nodeId;
         }
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const alt = container.alternative;
+          if (alt.kind === 'visual' && alt.extraNodes?.[nodeId]) {
+            const idx = alt.extraNodes[nodeId].components.findIndex((c) => c.type === compType);
+            if (idx >= 0) alt.extraNodes[nodeId].components[idx] = fresh;
+            return;
+          }
+          for (const [k, v] of Object.entries(fresh as unknown as Record<string, unknown>)) {
+            if (k === 'type') continue;
+            upsertAlternativeOverride(
+              container.screen,
+              alt,
+              draft.prefabs,
+              nodeId,
+              `component:${compType}.${k}`,
+              v
+            );
+          }
+          return;
+        }
+        const node = container.nodes[nodeId];
+        if (!node) return;
+        const idx = node.components.findIndex((c) => c.type === compType);
+        if (idx < 0) return;
         node.components[idx] = fresh;
       });
       return true;
@@ -5578,10 +6485,55 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     updateNodeComponent: (nodeId, compType, fieldPath, value) => {
-      const { activeScreenId, editingPrefabId } = get();
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
+
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          const alt = container.alternative;
+          // Extra node inside a Visual Option -> mutate directly
+          if (alt.kind === 'visual' && alt.extraNodes?.[nodeId]) {
+            const comp = alt.extraNodes[nodeId].components.find(
+              (c) => c.type === compType
+            );
+            if (!comp) return;
+            const parts = fieldPath.split('.');
+            let cursor = comp as unknown as Record<string, unknown>;
+            for (let i = 0; i < parts.length - 1; i++) {
+              const p = parts[i];
+              if (typeof cursor[p] !== 'object' || cursor[p] === null) {
+                cursor[p] = {};
+              }
+              cursor = cursor[p] as Record<string, unknown>;
+            }
+            cursor[parts[parts.length - 1]] = clone(value);
+            return;
+          }
+
+          // Expanded template child ("inst::src") or direct base node
+          let effectiveTargetId = nodeId;
+          const resolvedNode = container.nodes[nodeId];
+          if (
+            !nodeId.includes('::') &&
+            resolvedNode?.prefabInstance &&
+            !resolvedNode.components.some((c) => c.type === compType)
+          ) {
+            const prefab = draft.prefabs[resolvedNode.prefabInstance.prefabId];
+            if (prefab) {
+              effectiveTargetId = `${nodeId}::${prefab.rootNodeId}`;
+            }
+          }
+
+          upsertAlternativeOverride(
+            container.screen,
+            alt,
+            draft.prefabs,
+            effectiveTargetId,
+            `component:${compType}.${fieldPath}`,
+            value
+          );
+          return;
+        }
 
         // Case 1: Editing an expanded child inside a Prefab Instance -> record override!
         const parsed = parsePrefabNodeId(nodeId, container.nodes);
@@ -5648,6 +6600,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
         return;
       }
 
+      if (
+        editable.isLinkedAlternative &&
+        editable.alternative?.kind === 'visual' &&
+        !editable.alternative.extraNodes?.[nodeId]
+      ) {
+        get().showToast(t('toast.visualBaseHierarchyLocked'));
+        return;
+      }
+
       const prefabId = createId('prefab');
       const finalName = prefabName?.trim() || target.name;
 
@@ -5679,14 +6640,21 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
       get().commitProject((draft) => {
         draft.prefabs[prefabId] = newPrefab;
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
-        const orig = container.nodes[nodeId];
+        const targetMap =
+          container.isLinkedAlternative && container.alternative?.kind === 'visual'
+            ? container.alternative.extraNodes
+            : container.isLinkedAlternative && container.screen
+              ? container.screen.nodes
+              : container.nodes;
+        if (!targetMap) return;
+        const orig = targetMap[nodeId];
         if (!orig) return;
 
         // Remove internal children from scene node map (now owned by PrefabAsset)
         for (const id of subtreeIds) {
-          if (id !== nodeId) delete container.nodes[id];
+          if (id !== nodeId) delete targetMap[id];
         }
         orig.childrenIds = [];
         orig.components = [];
@@ -5694,6 +6662,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
           prefabId,
           overrides: [],
         };
+        if (container.isLinkedAlternative && container.screen && container.alternative?.kind === 'state') {
+          pruneOrphanedAlternativeDeltas(container.screen);
+        }
       });
 
       get().showToast(t('toast.createdTemplate', { name: finalName }));
@@ -5705,6 +6676,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
       if (!editable) return;
       const inst = editable.nodes[instanceNodeId];
       if (!inst?.prefabInstance) return;
+
+      if (
+        editable.isLinkedAlternative &&
+        editable.alternative?.kind === 'visual' &&
+        !editable.alternative.extraNodes?.[instanceNodeId]
+      ) {
+        get().showToast(t('toast.visualBaseHierarchyLocked'));
+        return;
+      }
 
       const expanded = expandNodeTreeWithPrefabs(
         editable.rootNodeId,
@@ -5726,8 +6706,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
       walk(instanceNodeId);
 
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
+        const container = resolveContainer(draft, true);
         if (!container) return;
+        const targetMap =
+          container.isLinkedAlternative && container.alternative?.kind === 'visual'
+            ? container.alternative.extraNodes
+            : container.isLinkedAlternative && container.screen
+              ? container.screen.nodes
+              : container.nodes;
+        if (!targetMap) return;
         for (const n of unpackedNodes) {
           const oldId = n.id;
           n.id = oldToNew.get(oldId)!;
@@ -5738,7 +6725,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
           }
           n.childrenIds = n.childrenIds
             .map((cid) => oldToNew.get(cid) ?? cid);
-          container.nodes[n.id] = n;
+          targetMap[n.id] = n;
         }
 
         // Remap any comments anchored to expanded template children ("inst::src") to their new unpacked node IDs
@@ -5760,10 +6747,25 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     revertPrefabOverride: (instanceNodeId, targetSourceNodeId, propertyPath) => {
-      const { activeScreenId, editingPrefabId } = get();
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const inst = container?.nodes[instanceNodeId];
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        if (
+          container.isLinkedAlternative &&
+          container.alternative &&
+          !container.alternative.extraNodes?.[instanceNodeId]
+        ) {
+          revertAlternativeOverrides(container.alternative, {
+            targetNodeId: `${instanceNodeId}::${targetSourceNodeId}`,
+            propertyPath,
+          });
+          return;
+        }
+        const targetMap =
+          container.isLinkedAlternative && container.alternative?.extraNodes?.[instanceNodeId]
+            ? container.alternative.extraNodes
+            : container.nodes;
+        const inst = targetMap[instanceNodeId];
         if (!inst?.prefabInstance) return;
         inst.prefabInstance.overrides = inst.prefabInstance.overrides.filter(
           (o) =>
@@ -5776,10 +6778,25 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     revertAllPrefabOverrides: (instanceNodeId) => {
-      const { activeScreenId, editingPrefabId } = get();
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const inst = container?.nodes[instanceNodeId];
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        if (
+          container.isLinkedAlternative &&
+          container.alternative &&
+          !container.alternative.extraNodes?.[instanceNodeId]
+        ) {
+          const prefix = `${instanceNodeId}::`;
+          container.alternative.overrides = (container.alternative.overrides ?? []).filter(
+            (o) => o.targetNodeId !== instanceNodeId && !o.targetNodeId.startsWith(prefix)
+          );
+          return;
+        }
+        const targetMap =
+          container.isLinkedAlternative && container.alternative?.extraNodes?.[instanceNodeId]
+            ? container.alternative.extraNodes
+            : container.nodes;
+        const inst = targetMap[instanceNodeId];
         if (!inst?.prefabInstance) return;
         inst.prefabInstance.overrides = [];
       });
@@ -5787,10 +6804,42 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     applyPrefabOverridesToSource: (instanceNodeId) => {
-      const { activeScreenId, editingPrefabId } = get();
       get().commitProject((draft) => {
-        const container = resolveContainer(draft);
-        const inst = container?.nodes[instanceNodeId];
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        if (
+          container.isLinkedAlternative &&
+          container.alternative &&
+          !container.alternative.extraNodes?.[instanceNodeId]
+        ) {
+          const resolvedInst = container.nodes[instanceNodeId];
+          if (!resolvedInst?.prefabInstance) return;
+          const prefab = draft.prefabs[resolvedInst.prefabInstance.prefabId];
+          if (!prefab) return;
+          const prefix = `${instanceNodeId}::`;
+          const altOverrides = container.alternative.overrides ?? [];
+          for (const ov of altOverrides) {
+            if (!ov.targetNodeId.startsWith(prefix)) continue;
+            const srcId = ov.targetNodeId.slice(prefix.length);
+            const targetNode = prefab.nodes[srcId];
+            if (targetNode) {
+              applyOverrideToNode(targetNode, {
+                targetSourceNodeId: srcId,
+                propertyPath: ov.propertyPath,
+                value: ov.value,
+              });
+            }
+          }
+          container.alternative.overrides = altOverrides.filter(
+            (o) => !o.targetNodeId.startsWith(prefix)
+          );
+          return;
+        }
+        const targetMap =
+          container.isLinkedAlternative && container.alternative?.extraNodes?.[instanceNodeId]
+            ? container.alternative.extraNodes
+            : container.nodes;
+        const inst = targetMap[instanceNodeId];
         if (!inst?.prefabInstance) return;
         const prefab = draft.prefabs[inst.prefabInstance.prefabId];
         if (!prefab) return;
@@ -6156,11 +7205,17 @@ export const useStudioStore = create<StudioState>((set, get) => {
         const sc = draft.screens[screenId];
         if (!sc) return;
         if (alternativeId && sc.alternatives?.[alternativeId]) {
-          sc.alternatives[alternativeId].rootNodeId = sourcePrefab.rootNodeId;
-          sc.alternatives[alternativeId].nodes = clonedNodes;
+          const alt = sc.alternatives[alternativeId];
+          if (isLinkedAlternative(alt)) {
+            revertAlternativeOverrides(alt);
+          } else {
+            alt.rootNodeId = sourcePrefab.rootNodeId;
+            alt.nodes = clonedNodes;
+          }
         } else {
           sc.rootNodeId = sourcePrefab.rootNodeId;
           sc.nodes = clonedNodes;
+          pruneOrphanedAlternativeDeltas(sc);
           if (sc.unityPrefabLink) {
             sc.unityPrefabLink.sourcePrefabId = sourcePrefab.id;
             sc.unityPrefabLink.originalNodeMap = nextNodeMap;

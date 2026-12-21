@@ -697,15 +697,108 @@ export const popupOptionsSchema = z.object({
   previewBackdropScreenId: z.string().nullable(),
 });
 
-export const screenAlternativeSchema = z.object({
+export const uiComponentTypeSchema = z.enum([
+  'Image',
+  'RawImage',
+  'TMP_Text',
+  'Button',
+  'Toggle',
+  'ToggleGroup',
+  'Slider',
+  'TMP_InputField',
+  'TMP_Dropdown',
+  'Scrollbar',
+  'ScrollRect',
+  'RectMask2D',
+  'Mask',
+  'SoftMask',
+  'SoftMaskable',
+  'MaskingShape',
+  'CanvasGroup',
+  'CanvasRenderer',
+  'Canvas',
+  'GraphicRaycaster',
+  'HorizontalLayoutGroup',
+  'VerticalLayoutGroup',
+  'GridLayoutGroup',
+  'LayoutElement',
+  'ContentSizeFitter',
+  'AspectRatioFitter',
+]);
+
+export const alternativeKindSchema = z.enum(['state', 'visual', 'standalone']);
+
+export const alternativePropertyOverrideSchema = z.object({
+  targetNodeId: z.string().min(1),
+  propertyPath: z.string().min(1),
+  value: z.unknown(),
+});
+
+const screenAlternativeRawSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
-  kind: z.enum(['visual', 'state']),
+  kind: alternativeKindSchema,
   description: z.string().optional(),
   popupOptions: popupOptionsSchema.optional(),
-  rootNodeId: z.string().min(1),
-  nodes: z.record(z.string(), uiNodeSchema),
+  overrides: z.array(alternativePropertyOverrideSchema).optional(),
+  addedComponents: z.record(z.string(), z.array(uiComponentSchema)).optional(),
+  removedComponents: z
+    .record(z.string(), z.array(uiComponentTypeSchema))
+    .optional(),
+  extraNodes: z.record(z.string(), uiNodeSchema).optional(),
+  extraNodeInsertionOrder: z.record(z.string(), z.number().int().min(0)).optional(),
+  rootNodeId: z.string().min(1).optional(),
+  nodes: z.record(z.string(), uiNodeSchema).optional(),
 });
+
+function normalizeLegacyAlternative(val: unknown): unknown {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
+  const rec = val as Record<string, unknown>;
+  const kind = rec.kind;
+  const hasLegacyNodes =
+    typeof rec.rootNodeId === 'string' &&
+    rec.rootNodeId.length > 0 &&
+    rec.nodes !== null &&
+    typeof rec.nodes === 'object' &&
+    !Array.isArray(rec.nodes) &&
+    Object.keys(rec.nodes as Record<string, unknown>).length > 0;
+  const hasDeltaFields =
+    rec.overrides !== undefined ||
+    rec.addedComponents !== undefined ||
+    rec.removedComponents !== undefined ||
+    rec.extraNodes !== undefined ||
+    rec.extraNodeInsertionOrder !== undefined;
+
+  if ((kind === 'state' || kind === 'visual') && hasLegacyNodes && !hasDeltaFields) {
+    return {
+      ...rec,
+      kind: 'standalone',
+    };
+  }
+  return val;
+}
+
+export const screenAlternativeSchema = z.preprocess(
+  normalizeLegacyAlternative,
+  screenAlternativeRawSchema.superRefine((alt, ctx) => {
+    if (alt.kind === 'standalone') {
+      if (!alt.rootNodeId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['rootNodeId'],
+          message: 'Standalone alternative requires a non-empty rootNodeId.',
+        });
+      }
+      if (!alt.nodes) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['nodes'],
+          message: 'Standalone alternative requires a nodes dictionary.',
+        });
+      }
+    }
+  })
+);
 
 export const unityPrefabImportModeSchema = z.enum(['direct', 'variant']);
 

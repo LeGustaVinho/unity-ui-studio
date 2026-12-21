@@ -7,7 +7,7 @@ import {
   useUpdateNodeInternals,
 } from '@xyflow/react';
 import { computeCanvasMetrics } from '@unity-ui-studio/layout-engine';
-import { ScreenDocument, ScreenTransition } from '@unity-ui-studio/schema';
+import { AlternativeKind, ScreenDocument, ScreenTransition } from '@unity-ui-studio/schema';
 import {
   FlowViewMode,
   getScreenVariantView,
@@ -38,6 +38,7 @@ import {
   CornerDownLeft,
   Eye,
   GitBranch,
+  Layers,
   Palette,
   Pencil,
   Plus,
@@ -54,7 +55,7 @@ export interface FlowTargetSummary {
   targetName: string;
   targetX: number;
   targetAltName?: string;
-  targetAltKind?: 'state' | 'visual';
+  targetAltKind?: AlternativeKind;
 }
 
 export interface ScreenFlowNodeData extends Record<string, unknown> {
@@ -273,7 +274,9 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
       const color = targetAlt
         ? targetAlt.kind === 'state'
           ? '#06b6d4'
-          : '#a855f7'
+          : targetAlt.kind === 'visual'
+            ? '#a855f7'
+            : '#f59e0b'
         : tr?.action === 'openPopup'
           ? '#f59e0b'
           : tr?.action === 'openScreen'
@@ -601,7 +604,9 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                 className={`inline-flex items-center gap-0.5 px-1 py-0 rounded text-[8px] font-semibold truncate max-w-[74px] border shrink-0 ${
                   activeAlt.kind === 'state'
                     ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40'
-                    : 'bg-purple-500/20 text-purple-200 border-purple-500/40'
+                    : activeAlt.kind === 'visual'
+                      ? 'bg-purple-500/20 text-purple-200 border-purple-500/40'
+                      : 'bg-amber-500/20 text-amber-200 border-amber-500/40'
                 }`}
                 title={activeAlt.name}
               >
@@ -668,6 +673,8 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
           {!viewAltsExpanded &&
             alternatives.map((alt, idx) => {
               const isState = alt.kind === 'state';
+              const isVisual = alt.kind === 'visual';
+              const altAccentHex = isState ? '#06b6d4' : isVisual ? '#a855f7' : '#f59e0b';
               const hasAltIncoming = transitions.some(
                 (trItem) =>
                   trItem.targetScreenId === screen.id &&
@@ -694,7 +701,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                       width: 7,
                       height: 7,
                       left: -6,
-                      background: isState ? '#06b6d4' : '#a855f7',
+                      background: altAccentHex,
                       border: '1.5px solid #121316',
                       opacity: hasAltIncoming ? 0.9 : 0,
                       pointerEvents: 'none',
@@ -710,7 +717,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                       width: 6,
                       height: 6,
                       right: -6,
-                      background: isState ? '#06b6d4' : '#a855f7',
+                      background: altAccentHex,
                       border: '1px solid #121316',
                       opacity:
                         effectiveAltId !== alt.id && hasAltOutgoing ? 0.85 : 0,
@@ -743,6 +750,8 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
             {alternatives.map((alt) => {
               const isSel = effectiveAltId === alt.id;
               const isState = alt.kind === 'state';
+              const isVisual = alt.kind === 'visual';
+              const altAccentHex = isState ? '#06b6d4' : isVisual ? '#a855f7' : '#f59e0b';
               const hasAltOutgoing = transitions.some(
                 (trItem) =>
                   trItem.sourceScreenId === screen.id &&
@@ -760,7 +769,9 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                     isSel
                       ? isState
                         ? 'bg-cyan-600/25 text-cyan-100 border-cyan-500/50'
-                        : 'bg-purple-600/25 text-purple-100 border-purple-500/50'
+                        : isVisual
+                          ? 'bg-purple-600/25 text-purple-100 border-purple-500/50'
+                          : 'bg-amber-600/25 text-amber-100 border-amber-500/50'
                       : 'bg-zinc-900/90 text-zinc-300 border-zinc-800 hover:border-zinc-600'
                   }`}
                 >
@@ -773,7 +784,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                       width: 7,
                       height: 7,
                       left: -10,
-                      background: isState ? '#06b6d4' : '#a855f7',
+                      background: altAccentHex,
                       border: '1.5px solid #121316',
                     }}
                   />
@@ -784,17 +795,27 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                   >
                     {isState ? (
                       <Activity className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
-                    ) : (
+                    ) : isVisual ? (
                       <Palette className="w-2.5 h-2.5 text-purple-400 shrink-0" />
+                    ) : (
+                      <Layers className="w-2.5 h-2.5 text-amber-400 shrink-0" />
                     )}
                     <span className="truncate">{alt.name}</span>
                   </button>
                   <span
                     className={`text-[8px] uppercase font-semibold shrink-0 ${
-                      isState ? 'text-cyan-300/80' : 'text-purple-300/80'
+                      isState
+                        ? 'text-cyan-300/80'
+                        : isVisual
+                          ? 'text-purple-300/80'
+                          : 'text-amber-300/80'
                     }`}
                   >
-                    {isState ? t('common.state') : t('common.visual')}
+                    {isState
+                      ? t('common.state')
+                      : isVisual
+                        ? t('common.visual')
+                        : t('common.standalone')}
                   </span>
                   <Handle
                     type="source"
@@ -806,7 +827,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                       height: 6,
                       right: -9,
                       opacity: !isSel && hasAltOutgoing ? 0.85 : 0,
-                      background: isState ? '#06b6d4' : '#a855f7',
+                      background: altAccentHex,
                       border: '1px solid #121316',
                       pointerEvents: 'none',
                     }}
@@ -1151,6 +1172,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
             {alternatives.map((alt) => {
               const isSel = effectiveAltId === alt.id;
               const isState = alt.kind === 'state';
+              const isVisual = alt.kind === 'visual';
               const hasAltOutgoing = transitions.some(
                 (trItem) =>
                   trItem.sourceScreenId === screen.id &&
@@ -1164,7 +1186,9 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                     isSel
                       ? isState
                         ? 'bg-cyan-600/25 text-cyan-100 border-cyan-500/50'
-                        : 'bg-purple-600/25 text-purple-100 border-purple-500/50'
+                        : isVisual
+                          ? 'bg-purple-600/25 text-purple-100 border-purple-500/50'
+                          : 'bg-amber-600/25 text-amber-100 border-amber-500/50'
                       : 'bg-zinc-900/90 text-zinc-300 border-zinc-800 hover:border-zinc-600'
                   }`}
                 >
@@ -1175,13 +1199,17 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                     isConnectable={true}
                     title={t('flow.node.dropTargetAltTooltip', {
                       name: alt.name,
-                      kind: isState ? t('common.state') : t('common.visual'),
+                      kind: isState
+                        ? t('common.state')
+                        : isVisual
+                          ? t('common.visual')
+                          : t('common.standalone'),
                     })}
                     style={{
                       width: 11,
                       height: 11,
                       left: -13,
-                      background: isState ? '#06b6d4' : '#a855f7',
+                      background: isState ? '#06b6d4' : isVisual ? '#a855f7' : '#f59e0b',
                       border: '2px solid #18181b',
                     }}
                   />
@@ -1192,17 +1220,27 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                   >
                     {isState ? (
                       <Activity className="w-2.5 h-2.5 text-cyan-400 shrink-0" />
-                    ) : (
+                    ) : isVisual ? (
                       <Palette className="w-2.5 h-2.5 text-purple-400 shrink-0" />
+                    ) : (
+                      <Layers className="w-2.5 h-2.5 text-amber-400 shrink-0" />
                     )}
                     <span className="truncate">{alt.name}</span>
                   </button>
                   <span
                     className={`text-[8px] uppercase font-semibold shrink-0 ${
-                      isState ? 'text-cyan-300/80' : 'text-purple-300/80'
+                      isState
+                        ? 'text-cyan-300/80'
+                        : isVisual
+                          ? 'text-purple-300/80'
+                          : 'text-amber-300/80'
                     }`}
                   >
-                    {isState ? t('common.state') : t('common.visual')}
+                    {isState
+                      ? t('common.state')
+                      : isVisual
+                        ? t('common.visual')
+                        : t('common.standalone')}
                   </span>
                   <Handle
                     type="source"
@@ -1214,7 +1252,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                       height: 6,
                       right: -11,
                       opacity: !isSel && hasAltOutgoing ? 0.85 : 0,
-                      background: isState ? '#06b6d4' : '#a855f7',
+                      background: isState ? '#06b6d4' : isVisual ? '#a855f7' : '#f59e0b',
                       border: '1px solid #18181b',
                       pointerEvents: 'none',
                     }}
@@ -1317,7 +1355,9 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
                       className={`truncate max-w-[96px] px-1 rounded text-[9px] font-semibold shrink-0 ${
                         targetAlt.kind === 'state'
                           ? 'bg-cyan-500/20 text-cyan-200'
-                          : 'bg-purple-500/20 text-purple-200'
+                          : targetAlt.kind === 'visual'
+                            ? 'bg-purple-500/20 text-purple-200'
+                            : 'bg-amber-500/20 text-amber-200'
                       }`}
                       title={targetTitle}
                     >

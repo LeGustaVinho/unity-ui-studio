@@ -7,6 +7,7 @@ import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   collectNodesDirectReferences,
+  collectScreenDirectReferences,
   createBlankProject,
   createId,
   detectLocaleFromAcceptLanguage,
@@ -1231,15 +1232,14 @@ export function createBridgeServer(options: BridgeServerOptions) {
     return cached;
   };
 
-  const collectExtraAssetsForNodes = (
-    nodesMaps: Array<ScreenDocument['nodes']>,
+  const collectExtraAssetsForRefs = (
+    refsList: Array<{ spriteIds: Set<string>; fontIds: Set<string>; atlasIds: Set<string> }>,
     clientExtra?: ExtraReferencedAssetsInput
   ): ExtraReferencedAssetsInput | undefined => {
     const spriteIds = new Set<string>();
     const fontIds = new Set<string>();
     const atlasIds = new Set<string>();
-    for (const nodes of nodesMaps) {
-      const refs = collectNodesDirectReferences(nodes ?? {});
+    for (const refs of refsList) {
       for (const id of refs.spriteIds) spriteIds.add(id);
       for (const id of refs.fontIds) fontIds.add(id);
       for (const id of refs.atlasIds) atlasIds.add(id);
@@ -1324,11 +1324,10 @@ export function createBridgeServer(options: BridgeServerOptions) {
       const clientExtra = req.body?.referencedAssets as
         | ExtraReferencedAssetsInput
         | undefined;
-      const nodeMaps = [
-        screen?.nodes ?? {},
-        ...Object.values(screen?.alternatives ?? {}).map((a) => a.nodes ?? {}),
-      ];
-      const extraAssets = collectExtraAssetsForNodes(nodeMaps, clientExtra);
+      const extraAssets = collectExtraAssetsForRefs(
+        screen ? [collectScreenDirectReferences(screen)] : [],
+        clientExtra
+      );
       const result = await store.saveScreen(
         req.params.id,
         { ...screen, id: req.params.screenId },
@@ -1366,8 +1365,8 @@ export function createBridgeServer(options: BridgeServerOptions) {
       const clientExtra = req.body?.referencedAssets as
         | ExtraReferencedAssetsInput
         | undefined;
-      const extraAssets = collectExtraAssetsForNodes(
-        [prefab?.nodes ?? {}],
+      const extraAssets = collectExtraAssetsForRefs(
+        [collectNodesDirectReferences(prefab?.nodes ?? {})],
         clientExtra
       );
       const result = await store.saveTemplate(

@@ -5,6 +5,12 @@ import {
   uiComponentSchema,
   UIStudioProject,
 } from '@unity-ui-studio/schema';
+import {
+  addComponentInLinkedAlternative,
+  pruneOrphanedAlternativeDeltas,
+  removeComponentInLinkedAlternative,
+  upsertAlternativeOverride,
+} from '@unity-ui-studio/layout-engine';
 import { parseColor, parsePadding, parseVec2 } from '../core/color.js';
 import { validationError } from '../core/errors.js';
 import {
@@ -14,7 +20,10 @@ import {
   resolveSpriteRef,
 } from '../core/refs.js';
 import { assertValidProject } from './projectOps.js';
-import type { EditableContainerRef } from './nodeOps.js';
+import {
+  type EditableContainerRef,
+  refreshContainerNodes,
+} from './nodeOps.js';
 
 export const ALL_COMPONENT_TYPES: readonly UIComponentType[] = [
   'Image',
@@ -99,7 +108,7 @@ export function parseCliFieldValue(raw: string): unknown {
   return raw;
 }
 
-function coerceComponentFieldValue(
+export function coerceComponentFieldValue(
   project: UIStudioProject,
   container: EditableContainerRef,
   fieldPath: string,
@@ -249,15 +258,18 @@ export function addComponentOp(
 ): UIComponent {
   const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
   const compType = resolveComponentType(rawType);
+  const isVisualLinked =
+    Boolean(container.isLinkedAlternative && container.alternative?.kind === 'visual');
+
   const existing = node.components.find((c) => c.type === compType);
   if (existing) {
     throw validationError(
       `Node "${node.name}" already has a ${compType} component. Use \`comp set\` to modify it.`
     );
   }
-  // Enforce Unity rule: max 1 MaskableGraphic (Image / RawImage / TMP_Text) per GameObject
+  // Enforce Unity rule: max 1 MaskableGraphic per GameObject (Visual Option auto-swaps conflicting base graphic/layout)
   const GRAPHIC_TYPES: UIComponentType[] = ['Image', 'RawImage', 'TMP_Text'];
-  if (GRAPHIC_TYPES.includes(compType)) {
+  if (!isVisualLinked && GRAPHIC_TYPES.includes(compType)) {
     const existingGraphic = node.components.find((c) =>
       GRAPHIC_TYPES.includes(c.type)
     );
@@ -272,6 +284,24 @@ export function addComponentOp(
   if (patch && Object.keys(patch).length > 0) {
     comp = applyComponentPatch(project, container, comp, patch);
   }
+
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    const res = addComponentInLinkedAlternative(
+      container.screen,
+      container.alternative,
+      node.id,
+      comp
+    );
+    if (!res.ok) {
+      throw validationError(res.reason ?? `Could not add ${compType} to "${node.name}".`);
+    }
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return (
+      container.nodes[node.id]?.components.find((c) => c.type === compType) ?? comp
+    );
+  }
+
   node.components.push(comp);
   assertValidProject(project);
   return comp;
@@ -292,6 +322,45 @@ export function setComponentOp(
       `Node "${node.name}" does not have a ${compType} component. Use \`comp add\` first.`
     );
   }
+
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    const alt = container.alternative;
+    // Validate patched component shape first on a clone
+    const cloned = JSON.parse(JSON.stringify(node.components[idx])) as UIComponent;
+    const validated = applyComponentPatch(project, container, cloned, patch);
+
+    if (alt.kind === 'visual' && alt.extraNodes?.[node.id]) {
+      const exIdx = alt.extraNodes[node.id].components.findIndex(
+        (c) => c.type === compType
+      );
+      if (exIdx >= 0) alt.extraNodes[node.id].components[exIdx] = validated;
+    } else {
+      for (const [key, rawVal] of Object.entries(patch)) {
+        if (key === 'type') continue;
+        const { normalizedPath, normalizedValue } = coerceComponentFieldValue(
+          project,
+          container,
+          key,
+          rawVal
+        );
+        upsertAlternativeOverride(
+          container.screen,
+          alt,
+          project.prefabs,
+          node.id,
+          `component:${compType}.${normalizedPath}`,
+          normalizedValue
+        );
+      }
+    }
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return (
+      container.nodes[node.id]?.components.find((c) => c.type === compType) ??
+      validated
+    );
+  }
+
   const updated = applyComponentPatch(project, container, node.components[idx], patch);
   node.components[idx] = updated;
   assertValidProject(project);
@@ -302,16 +371,49 @@ export function removeComponentOp(
   project: UIStudioProject,
   container: EditableContainerRef,
   nodeRef: string,
-  rawType: string
-): { removedType: UIComponentType } {
+  rawType: string,
+  opts?: { forceShared?: boolean }
+): { removedType: UIComponentType; mode?: string } {
   const node = resolveNodeRef(container.rootNodeId, container.nodes, nodeRef);
   const compType = resolveComponentType(rawType);
+
+  if (container.isLinkedAlternative && container.screen && container.alternative) {
+    if (container.alternative.kind === 'state' && opts?.forceShared) {
+      const base = container.screen.nodes[node.id];
+      if (!base || !base.components.some((c) => c.type === compType)) {
+        throw validationError(`Node "${node.name}" does not have a ${compType} component.`);
+      }
+      base.components = base.components.filter((c) => c.type !== compType);
+      pruneOrphanedAlternativeDeltas(container.screen);
+      refreshContainerNodes(container);
+      assertValidProject(project);
+      return { removedType: compType, mode: 'removed-from-shared' };
+    }
+    const res = removeComponentInLinkedAlternative(
+      container.screen,
+      container.alternative,
+      node.id,
+      compType
+    );
+    if (!res.ok) {
+      throw validationError(
+        res.reason ?? `Node "${node.name}" does not have a ${compType} component.`
+      );
+    }
+    refreshContainerNodes(container);
+    assertValidProject(project);
+    return { removedType: compType, mode: res.mode };
+  }
+
   const before = node.components.length;
   node.components = node.components.filter((c) => c.type !== compType);
   if (node.components.length === before) {
     throw validationError(
       `Node "${node.name}" does not have a ${compType} component.`
     );
+  }
+  if (container.kind === 'screen' && container.screen && !container.alternativeId) {
+    pruneOrphanedAlternativeDeltas(container.screen);
   }
   assertValidProject(project);
   return { removedType: compType };

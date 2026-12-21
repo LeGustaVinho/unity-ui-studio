@@ -1404,7 +1404,9 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
                               [
                               {alt.kind === 'state'
                                 ? t('common.state')
-                                : t('common.visual')}
+                                : alt.kind === 'visual'
+                                  ? t('common.visual')
+                                  : t('common.standalone')}
                               ] {alt.name}
                             </option>
                           ))}

@@ -255,10 +255,10 @@ describe('Multi-selection and atomic batch deletion of screens & popups', () => 
       .getState()
       .upsertButtonTransition(lobbyId, sharedBtnId, 'openScreen', shopId);
 
-    // Clone Lobby Default into an alternative (which inherits the same sharedBtnId)
+    // Clone Lobby Default into a standalone alternative (which inherits the same sharedBtnId)
     const altId = useStudioStore
       .getState()
-      .addScreenAlternative(lobbyId, 'Empty', 'state', 'default')!;
+      .addScreenAlternative(lobbyId, 'Empty', 'standalone', 'default')!;
     // Give the alternative its own transition on sharedBtnId
     useStudioStore
       .getState()

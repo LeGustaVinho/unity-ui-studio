@@ -7,8 +7,10 @@ import { formatTable } from '../core/output.js';
 import { buildNodePathIndex, resolveNodeRef, resolveTemplateRef } from '../core/refs.js';
 import {
   addComponentOp,
+  coerceComponentFieldValue,
   parseCliFieldValue,
   removeComponentOp,
+  resolveComponentType,
   setComponentOp,
 } from '../ops/componentOps.js';
 import { addTreeFromDslOp, createTemplateFromDslOp, DslNodeSpec } from '../ops/dslBuilder.js';
@@ -37,6 +39,7 @@ import {
   listTemplateOverridesOp,
   revertTemplateOverrideOp,
   setTemplateOverrideOp,
+  swapTemplateInVisualAltOp,
   unpackTemplateInstanceOp,
   updateTemplateMetaOp,
 } from '../ops/templateOps.js';
@@ -93,24 +96,53 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
             templateRef: opts.template ? targetRef : undefined,
           });
           const { idToPath } = buildNodePathIndex(c.rootNodeId, c.nodes);
-          const rows = Object.values(c.nodes).map((n) => ({
-            id: n.id,
-            path: idToPath.get(n.id) ?? n.name,
-            active: n.active,
-            components: n.components.map((cp) => cp.type),
-            prefabId: n.prefabInstance?.prefabId ?? null,
-          }));
+          const linkedAlt = c.isLinkedAlternative ? c.alternative : undefined;
+          const rows = Object.values(c.nodes).map((n) => {
+            const overriddenPaths = linkedAlt
+              ? (linkedAlt.overrides ?? [])
+                  .filter((o) => o.targetNodeId === n.id)
+                  .map((o) => o.propertyPath)
+              : undefined;
+            const isExtraNode = linkedAlt
+              ? Boolean(linkedAlt.extraNodes?.[n.id])
+              : undefined;
+            return {
+              id: n.id,
+              path: idToPath.get(n.id) ?? n.name,
+              active: n.active,
+              components: n.components.map((cp) => cp.type),
+              prefabId: n.prefabInstance?.prefabId ?? null,
+              ...(linkedAlt
+                ? {
+                    overridden: (overriddenPaths?.length ?? 0) > 0,
+                    overriddenPaths,
+                    isExtraNode,
+                  }
+                : {}),
+            };
+          });
           return {
             data: rows,
             text: () =>
               formatTable(
-                ['ID', 'PATH', 'ACTIVE', 'COMPONENTS'],
-                rows.map((r) => [
-                  r.id,
-                  r.path,
-                  String(r.active),
-                  r.prefabId ? `<template:${r.prefabId}>` : r.components.join(', ') || '-',
-                ])
+                linkedAlt ? ['ID', 'PATH', 'ACTIVE', 'COMPONENTS', 'ALT'] : ['ID', 'PATH', 'ACTIVE', 'COMPONENTS'],
+                rows.map((r) => {
+                  const base = [
+                    r.id,
+                    r.path,
+                    String(r.active),
+                    r.prefabId ? `<template:${r.prefabId}>` : r.components.join(', ') || '-',
+                  ];
+                  if (linkedAlt) {
+                    const tag = r.isExtraNode
+                      ? 'extra'
+                      : r.overridden
+                        ? `${r.overriddenPaths?.length ?? 0} ov`
+                        : 'inherited';
+                    base.push(tag);
+                  }
+                  return base;
+                })
               ),
           };
         }
@@ -195,15 +227,34 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
             alternativeRef: opts.alt,
             templateRef: opts.template ? targetRef : undefined,
           });
+          const linkedAlt = c.isLinkedAlternative ? c.alternative : undefined;
+          const attachAltMeta = (nodeId: string) => {
+            if (!linkedAlt) return {};
+            const overriddenPaths = (linkedAlt.overrides ?? [])
+              .filter((o) => o.targetNodeId === nodeId)
+              .map((o) => o.propertyPath);
+            return {
+              overridden: overriddenPaths.length > 0,
+              overriddenPaths,
+              isExtraNode: Boolean(linkedAlt.extraNodes?.[nodeId]),
+              ...(linkedAlt.addedComponents?.[nodeId]?.length
+                ? { addedComponents: linkedAlt.addedComponents[nodeId].map((cp) => cp.type) }
+                : {}),
+              ...(linkedAlt.removedComponents?.[nodeId]?.length
+                ? { removedComponents: linkedAlt.removedComponents[nodeId] }
+                : {}),
+            };
+          };
           try {
             const found = resolveNodeRef(c.rootNodeId, c.nodes, nodeRef);
-            return { data: found };
+            return { data: { ...found, ...attachAltMeta(found.id) } };
           } catch {
             const expanded = expandNodeTreeWithPrefabs(c.rootNodeId, c.nodes, proj.prefabs);
             const found = resolveNodeRef(c.rootNodeId, expanded.nodes, nodeRef);
             return {
               data: {
                 ...found,
+                ...attachAltMeta(found.id),
                 instanceOwnership: expanded.instanceOwnership[found.id] ?? null,
               },
             };
@@ -657,6 +708,7 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
     .description('Delete one or more nodes (and their subtrees)')
     .option('--alt <altRef>', 'Alternative/state')
     .option('--template', 'Target a template')
+    .option('--force-shared', 'Allow deleting a shared base node while targeting a linked UI State (affects Default & all states)')
     .action(
       withCliAction(
         'node.delete',
@@ -664,7 +716,7 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
           { globalOpts },
           targetRef: string,
           nodeRefs: string[],
-          opts: { alt?: string; template?: boolean }
+          opts: { alt?: string; template?: boolean; forceShared?: boolean }
         ) => {
           const backend = await connectBackend(globalOpts);
           const proj = await loadActiveProject(backend, globalOpts);
@@ -673,7 +725,9 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
             alternativeRef: opts.alt,
             templateRef: opts.template ? targetRef : undefined,
           });
-          const res = deleteNodesOp(proj, c, nodeRefs);
+          const res = deleteNodesOp(proj, c, nodeRefs, {
+            forceShared: opts.forceShared,
+          });
           if (!globalOpts.dryRun) await backend.saveProject(proj);
           return { data: res, text: () => `Deleted ${res.deletedIds.length} node(s)` };
         }
@@ -792,12 +846,19 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
           if (sep !== -1 && c.nodes[nodeRef.slice(0, sep)]?.prefabInstance) {
             const instId = nodeRef.slice(0, sep);
             const srcId = nodeRef.slice(sep + 2);
+            const canonicalType = resolveComponentType(type);
             let lastOverrides;
             for (const [k, v] of Object.entries(patch)) {
+              const { normalizedPath, normalizedValue } = coerceComponentFieldValue(
+                proj,
+                c,
+                k,
+                v
+              );
               lastOverrides = setTemplateOverrideOp(proj, c, instId, {
                 targetSourceNodeId: srcId,
-                propertyPath: `component:${type}.${k}`,
-                value: v,
+                propertyPath: `component:${canonicalType}.${normalizedPath}`,
+                value: normalizedValue,
               });
             }
             await persistContainer(backend, proj, c, globalOpts.dryRun);
@@ -847,9 +908,10 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
 
   comp
     .command('remove <screenRef> <nodeRef> <type>')
-    .description('Remove a component from a node')
+    .description('Remove a component from a node (or disable in a linked UI State unless --force-shared)')
     .option('--alt <altRef>', 'Alternative/state')
     .option('--template', 'Target a template')
+    .option('--force-shared', 'Remove component from shared Default node when targeting a UI State')
     .action(
       withCliAction(
         'comp.remove',
@@ -858,7 +920,7 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
           targetRef: string,
           nodeRef: string,
           type: string,
-          opts: { alt?: string; template?: boolean }
+          opts: { alt?: string; template?: boolean; forceShared?: boolean }
         ) => {
           const backend = await connectBackend(globalOpts);
           const proj = await loadActiveProject(backend, globalOpts);
@@ -867,9 +929,17 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
             alternativeRef: opts.alt,
             templateRef: opts.template ? targetRef : undefined,
           });
-          const res = removeComponentOp(proj, c, nodeRef, type);
+          const res = removeComponentOp(proj, c, nodeRef, type, {
+            forceShared: opts.forceShared,
+          });
           await persistContainer(backend, proj, c, globalOpts.dryRun);
-          return { data: res, text: () => `Removed ${res.removedType} from "${nodeRef}"` };
+          return {
+            data: res,
+            text: () =>
+              res.mode === 'shared-state-disabled'
+                ? `Disabled ${res.removedType} on "${nodeRef}" in UI State`
+                : `Removed ${res.removedType} from "${nodeRef}"`,
+          };
         }
       )
     );
@@ -1100,6 +1170,43 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
       )
     );
 
+  template
+    .command('swap <screenRef> <instanceNodeRef> [newTemplateRef]')
+    .description('Swap the referenced Template on a Visual Option (reskinning a template instance)')
+    .requiredOption('--alt <visualAltRef>', 'Target Visual Option alternative')
+    .option('--revert', 'Revert swapped template back to the Default template')
+    .action(
+      withCliAction(
+        'template.swap',
+        async (
+          { globalOpts },
+          screenRef: string,
+          instanceNodeRef: string,
+          newTemplateRef: string | undefined,
+          opts: { alt: string; revert?: boolean }
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const c = resolveEditableContainer(proj, {
+            screenRef,
+            alternativeRef: opts.alt,
+          });
+          const res = swapTemplateInVisualAltOp(
+            proj,
+            c,
+            instanceNodeRef,
+            opts.revert ? null : (newTemplateRef ?? null)
+          );
+          await persistContainer(backend, proj, c, globalOpts.dryRun);
+          return {
+            data: res,
+            text: () =>
+              `Swapped template on [${res.instanceNodeId}] -> [${res.prefabId}]`,
+          };
+        }
+      )
+    );
+
   const tplOverride = template
     .command('override')
     .description('Manage property overrides on a template instance');
@@ -1143,6 +1250,7 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
     .command('set <screenRef> <instanceNodeRef> <propertyPath> <value>')
     .description('Set a property override (e.g. component:TMP_Text.text "Buy Now")')
     .option('--source-node <ref>', 'Child source node ID or path inside template')
+    .option('--alt <altRef>', 'Alternative/state')
     .action(
       withCliAction(
         'template.override.set',
@@ -1152,11 +1260,14 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
           instanceNodeRef: string,
           propertyPath: string,
           value: string,
-          opts: { sourceNode?: string }
+          opts: { sourceNode?: string; alt?: string }
         ) => {
           const backend = await connectBackend(globalOpts);
           const proj = await loadActiveProject(backend, globalOpts);
-          const c = resolveEditableContainer(proj, { screenRef });
+          const c = resolveEditableContainer(proj, {
+            screenRef,
+            alternativeRef: opts.alt,
+          });
           const overrides = setTemplateOverrideOp(proj, c, instanceNodeRef, {
             targetSourceNodeId: opts.sourceNode,
             propertyPath,
@@ -1171,6 +1282,7 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
   tplOverride
     .command('revert <screenRef> <instanceNodeRef> [propertyPath]')
     .description('Revert one override or all overrides on a template instance')
+    .option('--alt <altRef>', 'Alternative/state')
     .action(
       withCliAction(
         'template.override.revert',
@@ -1178,11 +1290,15 @@ export function registerNodeComponentTemplateCommands(program: Command): void {
           { globalOpts },
           screenRef: string,
           instanceNodeRef: string,
-          propertyPath?: string
+          propertyPath: string | undefined,
+          opts: { alt?: string }
         ) => {
           const backend = await connectBackend(globalOpts);
           const proj = await loadActiveProject(backend, globalOpts);
-          const c = resolveEditableContainer(proj, { screenRef });
+          const c = resolveEditableContainer(proj, {
+            screenRef,
+            alternativeRef: opts.alt,
+          });
           const remaining = revertTemplateOverrideOp(proj, c, instanceNodeRef, {
             propertyPath,
           });

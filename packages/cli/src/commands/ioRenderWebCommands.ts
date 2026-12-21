@@ -375,8 +375,15 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
         const impact = collectUnityPrefabExportImpact(proj);
         return {
           data: impact,
-          text: () =>
-            `Export Impact: ${impact.directScreens.length} Direct overwrite(s), ${impact.variantScreens.length} Variant(s), ${impact.duplicateDirectGuids.length} duplicate Direct GUID conflict(s)`,
+          text: () => {
+            const alt = impact.alternativeSummary;
+            const totalAlts = alt.stateCount + alt.visualVariantCount + alt.standaloneCount;
+            const altPart =
+              totalAlts > 0
+                ? ` | Alternatives: ${alt.stateCount} UI State(s) (shared prefab), ${alt.visualVariantCount} Visual Variant(s), ${alt.standaloneCount} Standalone`
+                : '';
+            return `Export Impact: ${impact.directScreens.length} Direct overwrite(s), ${impact.variantScreens.length} Variant(s), ${impact.duplicateDirectGuids.length} duplicate Direct GUID conflict(s)${altPart}`;
+          },
         };
       })
     );
@@ -931,6 +938,7 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
     .option('--name <name>', 'Name for a new screen/popup')
     .option('--kind <screen|popup>', 'screen or popup')
     .option('--as-alternative <altName>', 'Import as a new Alternative/State on --screen')
+    .option('--alt-kind <state|visual|standalone>', 'Kind for --as-alternative (state, visual, or standalone)')
     .option('--device <presetOrWxH>', 'Viewport size for layout computation')
     .option('--css-visuals <rasterize|strict|approximate>', 'Policy for CSS border-radius/gradients/shadows/svg', 'rasterize')
     .option('--no-infer-anchors', 'Disable dual-viewport responsive anchor inference')
@@ -950,6 +958,7 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
             name?: string;
             kind?: ScreenKind;
             asAlternative?: string;
+            altKind?: 'state' | 'visual' | 'standalone';
             device?: string;
             cssVisuals: CssVisualPolicy;
             inferAnchors: boolean;
@@ -970,6 +979,7 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
             name: opts.name,
             kind: opts.kind,
             asAlternative: opts.asAlternative,
+            alternativeKind: opts.altKind,
             deviceRef: opts.device,
             cssVisuals: opts.cssVisuals,
             inferAnchors: opts.inferAnchors,
@@ -1128,13 +1138,20 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
     .description('Run headless multi-device uGUI layout, reference, overlap, and Unity safety audit')
     .option('--all', 'Audit every screen/popup in the project')
     .option('--devices <csv>', 'Comma-separated device presets or WxH (e.g. mobile-tall,iphone-se,hd-landscape)')
+    .option('--alt <altRef>', 'Audit a specific alternative/state on the target screen')
+    .option('--include-alternatives', 'Also audit every alternative/state of audited screens')
     .action(
       withCliAction(
         'audit',
         async (
           { globalOpts },
           screenRef: string | undefined,
-          opts: { all?: boolean; devices?: string }
+          opts: {
+            all?: boolean;
+            devices?: string;
+            alt?: string;
+            includeAlternatives?: boolean;
+          }
         ) => {
           const backend = await connectBackend(globalOpts);
           const proj = await loadActiveProject(backend, globalOpts);
@@ -1143,6 +1160,8 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
             deviceRefs: opts.devices
               ? opts.devices.split(',').map((s) => s.trim()).filter(Boolean)
               : undefined,
+            alternativeRef: opts.alt,
+            includeAlternatives: opts.includeAlternatives,
           });
           return {
             data: report,

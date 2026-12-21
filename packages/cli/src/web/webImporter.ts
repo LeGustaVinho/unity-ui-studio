@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import {
+  AlternativeKind,
   ButtonComponent,
   CanvasComponent,
   CanvasGroupComponent,
@@ -35,6 +36,7 @@ import {
   UIStudioProject,
   VerticalLayoutGroupComponent,
 } from '@unity-ui-studio/schema';
+import { extractOverridesFromTrees } from '@unity-ui-studio/layout-engine';
 import { parseColor } from '../core/color.js';
 import { StudioBackend } from '../core/client.js';
 import { preconditionError, validationError } from '../core/errors.js';
@@ -81,6 +83,7 @@ export interface WebImportOptions {
   name?: string;
   kind?: ScreenKind;
   asAlternative?: string;
+  alternativeKind?: AlternativeKind;
   deviceRef?: string;
   cssVisuals?: CssVisualPolicy;
   inferAnchors?: boolean;
@@ -563,9 +566,19 @@ export async function importWebToStudio(
 
     const prevNodes = existingScreen ? cloneProject(existingScreen.nodes) : {};
     const newNodes: Record<string, UINode> = {};
+    const resolvedAltKind: AlternativeKind =
+      opts.alternativeKind ?? (opts.merge ? 'visual' : 'standalone');
+    const isLinkedAltImport = Boolean(
+      opts.asAlternative &&
+        existingScreen &&
+        (resolvedAltKind === 'state' || resolvedAltKind === 'visual')
+    );
+    const shouldReconcileBaseIds = Boolean(
+      existingScreen && (opts.merge || isLinkedAltImport)
+    );
     const rootNodeId =
-      existingScreen && opts.merge && !opts.asAlternative
-        ? existingScreen.rootNodeId
+      shouldReconcileBaseIds && (!opts.asAlternative || isLinkedAltImport)
+        ? existingScreen!.rootNodeId
         : createId('root');
 
     const rootNode = createNode(
@@ -741,9 +754,12 @@ export async function importWebToStudio(
       const nodeName = makeDefaultName(dom, siblingIndex);
       const wideMatch = wideIndex.get(parentPathKey);
 
-      // Determine node ID (reconcile existing ID on --merge)
+      // Determine node ID (reconcile existing ID on --merge or linked alternative import)
       const reusableId =
-        opts.merge && dom.uistudioId && prevNodes[dom.uistudioId] && !newNodes[dom.uistudioId]
+        shouldReconcileBaseIds &&
+        dom.uistudioId &&
+        prevNodes[dom.uistudioId] &&
+        !newNodes[dom.uistudioId]
           ? dom.uistudioId
           : createId('node');
 
@@ -1261,13 +1277,45 @@ export async function importWebToStudio(
       if (!targetScreen.alternatives) targetScreen.alternatives = {};
       if (!targetScreen.alternativeOrder) targetScreen.alternativeOrder = [];
       alternativeId = createId('alt');
-      targetScreen.alternatives[alternativeId] = {
-        id: alternativeId,
-        name: opts.asAlternative.trim(),
-        kind: 'state',
-        rootNodeId,
-        nodes: newNodes,
-      };
+      const altKind: AlternativeKind =
+        opts.alternativeKind ?? (opts.merge ? 'visual' : 'standalone');
+      if (altKind === 'state' || altKind === 'visual') {
+        const extracted = extractOverridesFromTrees(
+          targetScreen.nodes,
+          newNodes,
+          altKind
+        );
+        targetScreen.alternatives[alternativeId] = {
+          id: alternativeId,
+          name: opts.asAlternative.trim(),
+          kind: altKind,
+          overrides: extracted.overrides,
+          ...(altKind === 'visual' &&
+          Object.keys(extracted.addedComponents).length > 0
+            ? { addedComponents: extracted.addedComponents }
+            : {}),
+          ...(altKind === 'visual' &&
+          Object.keys(extracted.removedComponents).length > 0
+            ? { removedComponents: extracted.removedComponents }
+            : {}),
+          ...(altKind === 'visual' &&
+          Object.keys(extracted.extraNodes).length > 0
+            ? { extraNodes: extracted.extraNodes }
+            : {}),
+          ...(altKind === 'visual' &&
+          Object.keys(extracted.extraNodeInsertionOrder).length > 0
+            ? { extraNodeInsertionOrder: extracted.extraNodeInsertionOrder }
+            : {}),
+        };
+      } else {
+        targetScreen.alternatives[alternativeId] = {
+          id: alternativeId,
+          name: opts.asAlternative.trim(),
+          kind: 'standalone',
+          rootNodeId,
+          nodes: newNodes,
+        };
+      }
       targetScreen.alternativeOrder.push(alternativeId);
     } else {
       targetScreen.rootNodeId = rootNodeId;

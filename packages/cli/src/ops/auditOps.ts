@@ -1,15 +1,19 @@
 import {
   collectUnityPrefabExportImpact,
+  isLinkedAlternative,
+  ScreenAlternative,
   ScreenDocument,
   UIStudioProject,
 } from '@unity-ui-studio/schema';
 import {
   computeCanvasMetrics,
   expandNodeTreeWithPrefabs,
+  resolveScreenAlternativeTree,
   resolveTreeLayout,
 } from '@unity-ui-studio/layout-engine';
 import {
   buildNodePathIndex,
+  resolveAlternativeRef,
   resolveDevicePresetRef,
   resolveScreenRef,
 } from '../core/refs.js';
@@ -20,6 +24,8 @@ export interface AuditIssue {
   code: string;
   screenId?: string;
   screenName?: string;
+  alternativeId?: string;
+  alternativeName?: string;
   deviceId?: string;
   nodeId?: string;
   nodePath?: string;
@@ -68,7 +74,12 @@ function rectsOverlap(
 
 export function auditProjectOp(
   project: UIStudioProject,
-  opts?: { screenRefs?: string[]; deviceRefs?: string[] }
+  opts?: {
+    screenRefs?: string[];
+    deviceRefs?: string[];
+    alternativeRef?: string;
+    includeAlternatives?: boolean;
+  }
 ): AuditReport {
   const issues: AuditIssue[] = [];
   const screens: ScreenDocument[] =
@@ -102,37 +113,91 @@ export function auditProjectOp(
   }
 
   for (const screen of screens) {
-    const expanded = expandNodeTreeWithPrefabs(
-      screen.rootNodeId,
-      screen.nodes,
-      project.prefabs
-    );
-    const { idToPath } = buildNodePathIndex(screen.rootNodeId, expanded.nodes);
-
-    // Structural & reference checks (device-independent)
-    for (const node of Object.values(expanded.nodes)) {
-      const nodePath = idToPath.get(node.id) ?? node.name;
-
-      // Unity 1-Graphic rule
-      const graphics = node.components.filter((c) => GRAPHIC_TYPES.has(c.type));
-      if (graphics.length > 1) {
-        issues.push({
-          severity: 'error',
-          code: 'MULTIPLE_GRAPHICS_ON_NODE',
-          screenId: screen.id,
-          screenName: screen.name,
-          nodeId: node.id,
-          nodePath,
-          message: `Node "${nodePath}" has multiple MaskableGraphic components (${graphics.map((g) => g.type).join(', ')}). Unity uGUI only allows 1 per GameObject.`,
-        });
+    // Validate linked-alternative delta integrity on every screen
+    for (const alt of Object.values(screen.alternatives ?? {})) {
+      if (!isLinkedAlternative(alt)) continue;
+      for (const ov of alt.overrides ?? []) {
+        const ownerId = ov.targetNodeId.includes('::')
+          ? ov.targetNodeId.split('::')[0]
+          : ov.targetNodeId;
+        if (!screen.nodes[ownerId]) {
+          issues.push({
+            severity: 'warning',
+            code: 'ORPHANED_ALT_OVERRIDE',
+            screenId: screen.id,
+            screenName: screen.name,
+            alternativeId: alt.id,
+            alternativeName: alt.name,
+            nodeId: ov.targetNodeId,
+            message: `Alternative "${alt.name}" (${alt.kind}) has override "${ov.propertyPath}" targeting missing node "${ov.targetNodeId}".`,
+          });
+        }
       }
+    }
+
+    const targetsToAudit: Array<{ alt: ScreenAlternative | null }> = [];
+    if (opts?.alternativeRef) {
+      targetsToAudit.push({
+        alt: resolveAlternativeRef(screen, opts.alternativeRef),
+      });
+    } else {
+      targetsToAudit.push({ alt: null });
+      if (opts?.includeAlternatives && screen.alternatives) {
+        for (const altId of screen.alternativeOrder ?? Object.keys(screen.alternatives)) {
+          const alt = screen.alternatives[altId];
+          if (alt) targetsToAudit.push({ alt });
+        }
+      }
+    }
+
+    for (const target of targetsToAudit) {
+      const resolvedView = resolveScreenAlternativeTree(
+        screen,
+        target.alt?.id ?? null
+      );
+      const expanded = expandNodeTreeWithPrefabs(
+        resolvedView.rootNodeId,
+        resolvedView.nodes,
+        project.prefabs
+      );
+      const { idToPath } = buildNodePathIndex(
+        resolvedView.rootNodeId,
+        expanded.nodes
+      );
+      const targetScreenLabel = target.alt
+        ? `${screen.name} · ${target.alt.name}`
+        : screen.name;
+
+      const altFields = target.alt
+        ? { alternativeId: target.alt.id, alternativeName: target.alt.name }
+        : {};
+
+      // Structural & reference checks (device-independent)
+      for (const node of Object.values(expanded.nodes)) {
+        const nodePath = idToPath.get(node.id) ?? node.name;
+
+        // Unity 1-Graphic rule
+        const graphics = node.components.filter((c) => GRAPHIC_TYPES.has(c.type));
+        if (graphics.length > 1) {
+          issues.push({
+            severity: 'error',
+            code: 'MULTIPLE_GRAPHICS_ON_NODE',
+            screenId: screen.id,
+            screenName: targetScreenLabel,
+            ...altFields,
+            nodeId: node.id,
+            nodePath,
+            message: `Node "${nodePath}" has multiple MaskableGraphic components (${graphics.map((g) => g.type).join(', ')}). Unity uGUI only allows 1 per GameObject.`,
+          });
+        }
 
       if (node.prefabInstance && !project.prefabs[node.prefabInstance.prefabId]) {
         issues.push({
           severity: 'error',
           code: 'MISSING_TEMPLATE_REF',
           screenId: screen.id,
-          screenName: screen.name,
+          screenName: targetScreenLabel,
+          ...altFields,
           nodeId: node.id,
           nodePath,
           message: `Node "${nodePath}" references missing template "${node.prefabInstance.prefabId}".`,
@@ -145,7 +210,8 @@ export function auditProjectOp(
             severity: 'error',
             code: 'MISSING_SPRITE_REF',
             screenId: screen.id,
-            screenName: screen.name,
+            screenName: targetScreenLabel,
+            ...altFields,
             nodeId: node.id,
             nodePath,
             message: `Image on "${nodePath}" references missing sprite "${comp.spriteId}".`,
@@ -156,7 +222,8 @@ export function auditProjectOp(
             severity: 'error',
             code: 'MISSING_TEXTURE_REF',
             screenId: screen.id,
-            screenName: screen.name,
+            screenName: targetScreenLabel,
+            ...altFields,
             nodeId: node.id,
             nodePath,
             message: `RawImage on "${nodePath}" references missing texture "${comp.textureId}".`,
@@ -168,7 +235,8 @@ export function auditProjectOp(
               severity: 'error',
               code: 'MISSING_FONT_REF',
               screenId: screen.id,
-              screenName: screen.name,
+              screenName: targetScreenLabel,
+              ...altFields,
               nodeId: node.id,
               nodePath,
               message: `TMP_Text on "${nodePath}" references missing font "${comp.fontId}".`,
@@ -179,7 +247,8 @@ export function auditProjectOp(
               severity: 'info',
               code: 'SMALL_FONT_SIZE',
               screenId: screen.id,
-              screenName: screen.name,
+              screenName: targetScreenLabel,
+              ...altFields,
               nodeId: node.id,
               nodePath,
               message: `TMP_Text on "${nodePath}" uses a very small fontSize (${comp.fontSize}px).`,
@@ -195,7 +264,8 @@ export function auditProjectOp(
               severity: 'error',
               code: 'BROKEN_COMPONENT_NODE_REF',
               screenId: screen.id,
-              screenName: screen.name,
+              screenName: targetScreenLabel,
+              ...altFields,
               nodeId: node.id,
               nodePath,
               message: `${comp.type}.${field} on "${nodePath}" references missing node "${targetId}".`,
@@ -213,7 +283,7 @@ export function auditProjectOp(
         device.dpi
       );
       const layout = resolveTreeLayout(
-        screen.rootNodeId,
+        resolvedView.rootNodeId,
         expanded.nodes,
         { x: metrics.canvasWidth, y: metrics.canvasHeight },
         {
@@ -235,7 +305,7 @@ export function auditProjectOp(
         );
 
         if (
-          node.id !== screen.rootNodeId &&
+          node.id !== resolvedView.rootNodeId &&
           hasVisibleContent &&
           (rect.width <= 0.5 || rect.height <= 0.5)
         ) {
@@ -243,7 +313,8 @@ export function auditProjectOp(
             severity: 'warning',
             code: 'DEGENERATE_RECT',
             screenId: screen.id,
-            screenName: screen.name,
+            screenName: targetScreenLabel,
+            ...altFields,
             deviceId: device.id,
             nodeId: node.id,
             nodePath,
@@ -263,7 +334,7 @@ export function auditProjectOp(
           curParentId = p?.parentId ?? null;
         }
 
-        if (node.id !== screen.rootNodeId && !insideScroll && hasVisibleContent) {
+        if (node.id !== resolvedView.rootNodeId && !insideScroll && hasVisibleContent) {
           const b = rect.canvasBounds;
           const margin = 2;
           if (
@@ -276,7 +347,8 @@ export function auditProjectOp(
               severity: 'warning',
               code: 'OUT_OF_CANVAS_BOUNDS',
               screenId: screen.id,
-              screenName: screen.name,
+              screenName: targetScreenLabel,
+              ...altFields,
               deviceId: device.id,
               nodeId: node.id,
               nodePath,
@@ -308,7 +380,8 @@ export function auditProjectOp(
                 severity: 'warning',
                 code: 'OVERLAPPING_BUTTONS',
                 screenId: screen.id,
-                screenName: screen.name,
+                screenName: targetScreenLabel,
+                ...(target.alt ? { alternativeId: target.alt.id, alternativeName: target.alt.name } : {}),
                 deviceId: device.id,
                 nodeId: a.id,
                 nodePath: idToPath.get(a.id) ?? a.name,
@@ -318,6 +391,7 @@ export function auditProjectOp(
           }
         }
       }
+    }
     }
   }
 
