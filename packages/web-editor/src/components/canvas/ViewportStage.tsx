@@ -24,6 +24,15 @@ import {
 import { useFontLoadVersion } from '../../utils/fontLoader';
 import { resolvePointerTargetNodeId } from '../../utils/canvasSelection';
 import {
+  captureTransformSnapshots,
+  computeGroupCanvasBounds,
+  computeMultiMoveTransforms,
+  computeMultiResizeTransforms,
+  computeMultiRotateTransforms,
+  GroupCanvasBounds,
+  resolveTransformTargets,
+} from '../../utils/multiTransform';
+import {
   computePinPlacement,
   countOpenComments,
   getCommentsForScreenView,
@@ -54,6 +63,7 @@ import {
   MessageSquare,
   MessageSquarePlus,
   MousePointer2,
+  Move,
   Palette,
   Pencil,
   Play,
@@ -201,10 +211,9 @@ export const ViewportStage: React.FC = () => {
   const addWidgetNode = useStudioStore((s) => s.addWidgetNode);
   const dropSpriteAsNode = useStudioStore((s) => s.dropSpriteAsNode);
   const instantiatePrefab = useStudioStore((s) => s.instantiatePrefab);
-  const updateNodeRectTransform = useStudioStore(
-    (s) => s.updateNodeRectTransform
+  const applyBatchNodeRectTransforms = useStudioStore(
+    (s) => s.applyBatchNodeRectTransforms
   );
-  const resizeNodeFromHandle = useStudioStore((s) => s.resizeNodeFromHandle);
   const exitPrefabEditing = useStudioStore((s) => s.exitPrefabEditing);
   const updatePopupOptions = useStudioStore((s) => s.updatePopupOptions);
 
@@ -870,9 +879,14 @@ export const ViewportStage: React.FC = () => {
     if (activeCommentId) setActiveCommentId(null);
     if (draftPin) setDraftPin(null);
 
-    // Clicked empty background outside canvas
-    if (e.target === stageRef.current && editableRootId) {
-      selectNodes([editableRootId]);
+    // Clicked empty background outside canvas (or outside any UI node) -> deselect
+    const targetEl = e.target as Element | null;
+    const insideIgnoredOverlay = Boolean(
+      targetEl?.closest('[data-studio-wheel-ignore="true"]')
+    );
+    const insideNode = Boolean(targetEl?.closest('[data-node-id]'));
+    if (!insideIgnoredOverlay && !insideNode) {
+      selectNodes([]);
     }
   };
 
@@ -917,78 +931,65 @@ export const ViewportStage: React.FC = () => {
     });
   };
 
-  const handleNodePointerDown = (e: React.PointerEvent, clickedId: string) => {
-    if (e.button === 2) return;
+  const startMoveSelection = (
+    e: React.PointerEvent,
+    candidateIds: string[],
+    options?: { narrowOnClickId?: string }
+  ) => {
+    if (e.button === 2 || !expanded) return;
     e.stopPropagation();
     if (e.button === 1 || activeTool === 'hand' || spacePressed) {
       startPan(e);
       return;
     }
-    if (activeTool === 'comment') {
-      if (!editingPrefab && activeScreen && canvasFrameRef.current) {
-        placeDraftCommentAtClientPoint(e.clientX, e.clientY);
-      }
-      return;
-    }
-    if (activeTool !== 'select') {
-      const pos = clientToCanvasYUp(e.clientX, e.clientY);
-      addWidgetNode(activeTool, editableRootId, pos);
-      return;
-    }
-    if (activeCommentId) setActiveCommentId(null);
-    if (draftPin) setDraftPin(null);
 
-    if (!expanded) return;
-
-    // Preserve selected parent when dragging over its children (double-click or Ctrl/Cmd+Click drills into children),
-    // and select Prefab Instance roots first when clicking inside an unselected Prefab Instance.
-    const targetId = resolvePointerTargetNodeId({
-      clickedId,
-      selectedNodeIds,
-      nodes: expanded.nodes,
-      instanceOwnership: expanded.instanceOwnership,
-      editableRootId,
-      deepSelect: e.ctrlKey || e.metaKey,
-    });
-
-    if (e.shiftKey) {
-      selectNodes(
-        selectedNodeIds.includes(targetId)
-          ? selectedNodeIds.filter((id) => id !== targetId)
-          : [...selectedNodeIds, targetId]
-      );
-      return;
-    }
-
-    selectNodes([targetId]);
-
-    // Do not drag locked screen root or locked node
-    const node = expanded.nodes[targetId];
-    if (!node || node.locked) return;
-    if (
+    const isFullScreenLockedLocal =
       !editingPrefab &&
       activeScreen?.kind === 'screen' &&
-      targetId === editableRootId
-    ) {
+      !activeScreen?.unityPrefabLink;
+    const targetIds = resolveTransformTargets(
+      candidateIds,
+      expanded.nodes,
+      layout,
+      editableRootId,
+      isFullScreenLockedLocal
+    );
+    if (targetIds.length === 0) {
+      if (options?.narrowOnClickId) selectNodes([options.narrowOnClickId]);
       return;
     }
 
-    // Begin drag-to-move with smart snapping (respecting axes driven by parent LayoutGroup)
-    const startRect = layout[targetId];
-    if (!startRect) return;
-    if (startRect.drivenBy?.posX && startRect.drivenBy?.posY) {
+    const snapshots = captureTransformSnapshots(targetIds, expanded.nodes, layout);
+    const movableSnapshots = snapshots.filter(
+      (s) => !(s.initRect.drivenBy?.posX && s.initRect.drivenBy?.posY)
+    );
+    if (movableSnapshots.length === 0) {
+      if (options?.narrowOnClickId) selectNodes([options.narrowOnClickId]);
       return;
     }
+
+    const startGroupBounds = computeGroupCanvasBounds(
+      movableSnapshots.map((s) => s.nodeId),
+      layout
+    );
+    if (!startGroupBounds) return;
+
     const startClientX = e.clientX;
     const startClientY = e.clientY;
-    const initAnchoredPos = { ...node.rectTransform.anchoredPosition };
+    const movingIdSet = new Set(movableSnapshots.map((s) => s.nodeId));
 
     // Collect sibling & canvas snap targets in CSS top-left coordinates
     const snapXs: number[] = [0, metrics.canvasWidth / 2, metrics.canvasWidth];
     const snapYs: number[] = [0, metrics.canvasHeight / 2, metrics.canvasHeight];
-    if (node.parentId && expanded.nodes[node.parentId]) {
-      for (const sibId of expanded.nodes[node.parentId].childrenIds) {
-        if (sibId === targetId) continue;
+    const seenParents = new Set<string>();
+    for (const snap of movableSnapshots) {
+      const parentId = expanded.nodes[snap.nodeId]?.parentId;
+      if (!parentId || seenParents.has(parentId)) continue;
+      seenParents.add(parentId);
+      const parentNode = expanded.nodes[parentId];
+      if (!parentNode) continue;
+      for (const sibId of parentNode.childrenIds) {
+        if (movingIdSet.has(sibId)) continue;
         const sr = layout[sibId];
         if (!sr) continue;
         const cLeft = sr.canvasBounds.minX;
@@ -1003,7 +1004,11 @@ export const ViewportStage: React.FC = () => {
     let moved = false;
     const beforeDragProject = useStudioStore.getState().project;
     const SNAP_THRESHOLD = 8 / zoom;
-    const parentMat = node.parentId ? layout[node.parentId]?.localToCanvas : null;
+
+    // Fast transient DOM preview for a single simple un-transformed node
+    const singleSnap = movableSnapshots.length === 1 ? movableSnapshots[0] : null;
+    const singleNode = singleSnap ? expanded.nodes[singleSnap.nodeId] : null;
+    const parentMat = singleSnap?.parentMatrix ?? null;
     const hasNonIdentityParent =
       Boolean(parentMat) &&
       (Math.abs(parentMat!.a - 1) > 1e-3 ||
@@ -1011,17 +1016,21 @@ export const ViewportStage: React.FC = () => {
         Math.abs(parentMat!.c) > 1e-3 ||
         Math.abs(parentMat!.d - 1) > 1e-3);
     const hasMaskingShape = Boolean(
-      node.unityPreservedData?.customComponents?.some((cc) =>
+      singleNode?.unityPreservedData?.customComponents?.some((cc) =>
         /maskingshape/i.test(cc.shortName || cc.typeName)
       )
     );
     const useTransientDomPreview =
-      !startRect.drivenBy && !hasNonIdentityParent && !hasMaskingShape;
-    const draggedEl = useTransientDomPreview
-      ? ((activeTreeRef.current ?? canvasFrameRef.current)?.querySelector(
-          `[data-node-id="${CSS.escape(targetId)}"]`
-        ) as HTMLElement | null)
-      : null;
+      Boolean(singleSnap) &&
+      !singleSnap!.initRect.drivenBy &&
+      !hasNonIdentityParent &&
+      !hasMaskingShape;
+    const draggedEl =
+      useTransientDomPreview && singleSnap
+        ? ((activeTreeRef.current ?? canvasFrameRef.current)?.querySelector(
+            `[data-node-id="${CSS.escape(singleSnap.nodeId)}"]`
+          ) as HTMLElement | null)
+        : null;
     const origNodeTransform = draggedEl ? draggedEl.style.transform : '';
     const origSelBoxTransform = selectionBoxRef.current
       ? selectionBoxRef.current.style.transform
@@ -1030,8 +1039,8 @@ export const ViewportStage: React.FC = () => {
     let latestClientX = startClientX;
     let latestClientY = startClientY;
     let latestAltKey = e.altKey;
-    let lastCommittedX = initAnchoredPos.x;
-    let lastCommittedY = initAnchoredPos.y;
+    let lastCommittedDx = 0;
+    let lastCommittedDyUp = 0;
     let finalDx = 0;
     let finalDyDown = 0;
     let lastGuideSig = '';
@@ -1055,8 +1064,8 @@ export const ViewportStage: React.FC = () => {
       const guides: SnapGuide[] = [];
 
       if (!latestAltKey) {
-        const curLeft = startRect.canvasBounds.minX + dxCanvas;
-        const curW = startRect.canvasBounds.width;
+        const curLeft = startGroupBounds.minX + dxCanvas;
+        const curW = startGroupBounds.width;
         const curMidX = curLeft + curW / 2;
         const curRight = curLeft + curW;
 
@@ -1083,8 +1092,8 @@ export const ViewportStage: React.FC = () => {
         }
 
         const curTop =
-          metrics.canvasHeight - startRect.canvasBounds.maxY + dyCanvasYDown;
-        const curH = startRect.canvasBounds.height;
+          metrics.canvasHeight - startGroupBounds.maxY + dyCanvasYDown;
+        const curH = startGroupBounds.height;
         const curMidY = curTop + curH / 2;
         const curBot = curTop + curH;
 
@@ -1120,10 +1129,10 @@ export const ViewportStage: React.FC = () => {
         setSnapGuides(guides);
       }
 
-      const nextX = Math.round(initAnchoredPos.x + adjX);
-      const nextY = Math.round(initAnchoredPos.y - adjYDown);
-      finalDx = nextX - initAnchoredPos.x;
-      finalDyDown = -(nextY - initAnchoredPos.y);
+      const roundedDx = Math.round(adjX);
+      const roundedDyUp = Math.round(-adjYDown);
+      finalDx = roundedDx;
+      finalDyDown = -roundedDyUp;
 
       if (useTransientDomPreview && draggedEl) {
         const translate = `translate3d(${finalDx}px, ${finalDyDown}px, 0)`;
@@ -1138,17 +1147,16 @@ export const ViewportStage: React.FC = () => {
         return;
       }
 
-      if (nextX === lastCommittedX && nextY === lastCommittedY) return;
-      lastCommittedX = nextX;
-      lastCommittedY = nextY;
-      updateNodeRectTransform(
-        targetId,
-        (rt) => ({
-          ...rt,
-          anchoredPosition: { x: nextX, y: nextY },
-        }),
-        { skipHistory: true }
+      if (roundedDx === lastCommittedDx && roundedDyUp === lastCommittedDyUp) return;
+      lastCommittedDx = roundedDx;
+      lastCommittedDyUp = roundedDyUp;
+      const updates = computeMultiMoveTransforms(
+        movableSnapshots,
+        roundedDx,
+        roundedDyUp,
+        { roundToInt: true }
       );
+      applyBatchNodeRectTransforms(updates, { skipHistory: true });
     };
 
     const onMove = (ev: PointerEvent) => {
@@ -1173,18 +1181,22 @@ export const ViewportStage: React.FC = () => {
       if (selectionBoxRef.current) {
         selectionBoxRef.current.style.transform = origSelBoxTransform;
       }
-      if (commit && moved && useTransientDomPreview && (finalDx !== 0 || finalDyDown !== 0)) {
-        const nextX = Math.round(initAnchoredPos.x + finalDx);
-        const nextY = Math.round(initAnchoredPos.y - finalDyDown);
+      if (
+        commit &&
+        moved &&
+        useTransientDomPreview &&
+        (finalDx !== 0 || finalDyDown !== 0)
+      ) {
         useStudioStore.getState().pushHistorySnapshot(beforeDragProject);
-        updateNodeRectTransform(
-          targetId,
-          (rt) => ({
-            ...rt,
-            anchoredPosition: { x: nextX, y: nextY },
-          }),
-          { skipHistory: true }
+        const updates = computeMultiMoveTransforms(
+          movableSnapshots,
+          finalDx,
+          -finalDyDown,
+          { roundToInt: true }
         );
+        applyBatchNodeRectTransforms(updates, { skipHistory: true });
+      } else if (commit && !moved && options?.narrowOnClickId) {
+        selectNodes([options.narrowOnClickId]);
       }
       if (lastGuideSig !== '') setSnapGuides([]);
       window.removeEventListener('pointermove', onMove);
@@ -1203,6 +1215,61 @@ export const ViewportStage: React.FC = () => {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleNodePointerDown = (e: React.PointerEvent, clickedId: string) => {
+    if (e.button === 2) return;
+    e.stopPropagation();
+    if (e.button === 1 || activeTool === 'hand' || spacePressed) {
+      startPan(e);
+      return;
+    }
+    if (activeTool === 'comment') {
+      if (!editingPrefab && activeScreen && canvasFrameRef.current) {
+        placeDraftCommentAtClientPoint(e.clientX, e.clientY);
+      }
+      return;
+    }
+    if (activeTool !== 'select') {
+      const pos = clientToCanvasYUp(e.clientX, e.clientY);
+      addWidgetNode(activeTool, editableRootId, pos);
+      return;
+    }
+    if (activeCommentId) setActiveCommentId(null);
+    if (draftPin) setDraftPin(null);
+
+    if (!expanded) return;
+
+    // Preserve selected parent when dragging over its children (double-click or Ctrl/Cmd+Click drills into children),
+    // and select Prefab Instance roots first when clicking inside an unselected Prefab Instance.
+    const targetId = resolvePointerTargetNodeId({
+      clickedId,
+      selectedNodeIds,
+      nodes: expanded.nodes,
+      instanceOwnership: expanded.instanceOwnership,
+      editableRootId,
+      deepSelect: e.ctrlKey || e.metaKey,
+    });
+
+    if (e.shiftKey) {
+      const next = selectedNodeIds.includes(targetId)
+        ? selectedNodeIds.filter((id) => id !== targetId)
+        : [...selectedNodeIds, targetId];
+      selectNodes(next, {
+        anchorId: next.includes(targetId) ? targetId : next[0] ?? null,
+      });
+      return;
+    }
+
+    // Clicking an already-selected node in a multi-selection keeps the group selected for dragging
+    // (and narrows to just that node on pointerup if the user didn't drag).
+    if (selectedNodeIds.length > 1 && selectedNodeIds.includes(targetId)) {
+      startMoveSelection(e, selectedNodeIds, { narrowOnClickId: targetId });
+      return;
+    }
+
+    selectNodes([targetId]);
+    startMoveSelection(e, [targetId]);
   };
 
   const handleNodeDoubleClickImpl = (e: React.MouseEvent, clickedId: string) => {
@@ -1477,37 +1544,58 @@ export const ViewportStage: React.FC = () => {
 
   const startResize = (
     e: React.PointerEvent,
-    nodeId: string,
+    targetIds: string[],
+    initialBounds: GroupCanvasBounds,
     handle: ResizeHandle
   ) => {
-    if (e.button === 2) return;
+    if (e.button === 2 || !expanded || targetIds.length === 0) return;
     e.stopPropagation();
+    if (e.button === 1 || activeTool === 'hand' || spacePressed) {
+      startPan(e);
+      return;
+    }
     e.preventDefault();
-    let lastX = e.clientX;
-    let lastY = e.clientY;
-    let pendingX = e.clientX;
-    let pendingY = e.clientY;
+
+    const snapshots = captureTransformSnapshots(targetIds, expanded.nodes, layout);
+    if (snapshots.length === 0) return;
+
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    let pendingX = startClientX;
+    let pendingY = startClientY;
+    let pendingShift = e.shiftKey;
     let rafId: number | null = null;
     let resized = false;
+    let lastSig = '';
     const beforeResizeProject = useStudioStore.getState().project;
 
     const flush = () => {
       rafId = null;
-      const dx = (pendingX - lastX) / zoom;
-      const dyYUp = -(pendingY - lastY) / zoom;
-      if (Math.abs(dx) < 0.5 && Math.abs(dyYUp) < 0.5) return;
-      lastX = pendingX;
-      lastY = pendingY;
+      const totalDx = (pendingX - startClientX) / zoom;
+      const totalDyYUp = -(pendingY - startClientY) / zoom;
+      if (!resized && Math.hypot(totalDx, totalDyYUp) < 0.5) return;
+      const sig = `${Math.round(totalDx * 10)}|${Math.round(totalDyYUp * 10)}|${pendingShift ? 1 : 0}`;
+      if (sig === lastSig) return;
+      lastSig = sig;
       if (!resized) {
         resized = true;
         useStudioStore.getState().pushHistorySnapshot(beforeResizeProject);
       }
-      resizeNodeFromHandle(nodeId, handle, dx, dyYUp, true);
+      const updates = computeMultiResizeTransforms(
+        snapshots,
+        initialBounds,
+        handle,
+        totalDx,
+        totalDyYUp,
+        { keepAspect: pendingShift }
+      );
+      applyBatchNodeRectTransforms(updates, { skipHistory: true });
     };
 
     const onMove = (ev: PointerEvent) => {
       pendingX = ev.clientX;
       pendingY = ev.clientY;
+      pendingShift = ev.shiftKey;
       if (rafId === null) {
         rafId = window.requestAnimationFrame(flush);
       }
@@ -1538,20 +1626,32 @@ export const ViewportStage: React.FC = () => {
 
   const startRotate = (
     e: React.PointerEvent,
-    nodeId: string,
-    rect: ComputedRect
+    targetIds: string[],
+    pivotCanvas: { x: number; y: number }
   ) => {
-    if (e.button === 2) return;
+    if (e.button === 2 || !expanded || targetIds.length === 0) return;
     e.stopPropagation();
+    if (e.button === 1 || activeTool === 'hand' || spacePressed) {
+      startPan(e);
+      return;
+    }
     e.preventDefault();
     const frame = canvasFrameRef.current;
     if (!frame) return;
+
+    const snapshots = captureTransformSnapshots(targetIds, expanded.nodes, layout);
+    if (snapshots.length === 0) return;
+
     const box = frame.getBoundingClientRect();
-    const pivotClientX = box.left + rect.canvasPivot.x * zoom;
+    const pivotClientX = box.left + pivotCanvas.x * zoom;
     const pivotClientY =
-      box.top + (metrics.canvasHeight - rect.canvasPivot.y) * zoom;
+      box.top + (metrics.canvasHeight - pivotCanvas.y) * zoom;
+    const startAngleDeg =
+      (Math.atan2(pivotClientY - e.clientY, e.clientX - pivotClientX) * 180) /
+      Math.PI;
+
     let rotated = false;
-    let lastDeg: number | null = null;
+    let lastDeltaDeg: number | null = null;
     let pendingClientX = e.clientX;
     let pendingClientY = e.clientY;
     let pendingShift = e.shiftKey;
@@ -1560,24 +1660,41 @@ export const ViewportStage: React.FC = () => {
 
     const flush = () => {
       rafId = null;
-      const angleRad = Math.atan2(
-        pivotClientY - pendingClientY,
-        pendingClientX - pivotClientX
-      );
-      let deg = Math.round(((angleRad * 180) / Math.PI - 90 + 360) % 360);
-      if (deg > 180) deg -= 360;
-      if (pendingShift) deg = Math.round(deg / 15) * 15;
-      if (deg === lastDeg) return;
-      lastDeg = deg;
+      const curAngleDeg =
+        (Math.atan2(
+          pivotClientY - pendingClientY,
+          pendingClientX - pivotClientX
+        ) *
+          180) /
+        Math.PI;
+      let deltaDeg = curAngleDeg - startAngleDeg;
+      while (deltaDeg > 180) deltaDeg -= 360;
+      while (deltaDeg < -180) deltaDeg += 360;
+
+      if (pendingShift) {
+        if (snapshots.length === 1) {
+          const initRot = snapshots[0].initRt.rotationZ;
+          deltaDeg = Math.round((initRot + deltaDeg) / 15) * 15 - initRot;
+        } else {
+          deltaDeg = Math.round(deltaDeg / 15) * 15;
+        }
+      } else {
+        deltaDeg = Math.round(deltaDeg);
+      }
+
+      if (!rotated && Math.abs(deltaDeg) < 0.5) return;
+      if (deltaDeg === lastDeltaDeg) return;
+      lastDeltaDeg = deltaDeg;
       if (!rotated) {
         rotated = true;
         useStudioStore.getState().pushHistorySnapshot(beforeRotateProject);
       }
-      updateNodeRectTransform(
-        nodeId,
-        (rt) => ({ ...rt, rotationZ: deg }),
-        { skipHistory: true }
+      const updates = computeMultiRotateTransforms(
+        snapshots,
+        pivotCanvas,
+        deltaDeg
       );
+      applyBatchNodeRectTransforms(updates, { skipHistory: true });
     };
 
     const onMove = (ev: PointerEvent) => {
@@ -1779,11 +1896,45 @@ export const ViewportStage: React.FC = () => {
     : null;
   const primarySelectedNode =
     primarySelectedId && expanded ? expanded.nodes[primarySelectedId] : null;
-  const isLockedScreenRoot =
+  const isFullScreenLocked =
     !editingPrefab &&
     activeScreen?.kind === 'screen' &&
-    !activeScreen?.unityPrefabLink &&
-    primarySelectedId === editableRootId;
+    !activeScreen?.unityPrefabLink;
+  const isLockedScreenRoot =
+    isFullScreenLocked && primarySelectedId === editableRootId;
+
+  const validSelectedIds = useMemo(
+    () =>
+      expanded
+        ? selectedNodeIds.filter((id) => Boolean(expanded.nodes[id] && layout[id]))
+        : [],
+    [expanded, selectedNodeIds, layout]
+  );
+  const isMultiSelection = validSelectedIds.length > 1;
+  const movableTransformTargetIds = useMemo(
+    () =>
+      expanded
+        ? resolveTransformTargets(
+            validSelectedIds,
+            expanded.nodes,
+            layout,
+            editableRootId,
+            isFullScreenLocked
+          )
+        : [],
+    [expanded, validSelectedIds, layout, editableRootId, isFullScreenLocked]
+  );
+  const selectionGroupBounds = useMemo(
+    () => computeGroupCanvasBounds(validSelectedIds, layout),
+    [validSelectedIds, layout]
+  );
+  const transformGroupBounds = useMemo(
+    () =>
+      movableTransformTargetIds.length > 0
+        ? computeGroupCanvasBounds(movableTransformTargetIds, layout)
+        : selectionGroupBounds,
+    [movableTransformTargetIds, layout, selectionGroupBounds]
+  );
 
   const screenAltOrder =
     activeScreen?.alternativeOrder ??
@@ -3312,44 +3463,125 @@ export const ViewportStage: React.FC = () => {
               )
             )}
 
-            {/* 5. Unity Anchor Pins + Pivot + Figma Selection Box & Resize Handles */}
-            {primarySelectedId &&
-              primarySelectedRect &&
-              primarySelectedNode && (() => {
-                const isPrefabInst = Boolean(
-                  expanded?.instanceOwnership[primarySelectedId]
-                );
+            </div>
+
+            {/* 5. Unclipped Unity Anchor Pins + Pivot + Selection Box (Single & Multi) + Visual Move, Resize & Rotate Handles */}
+            {validSelectedIds.length > 0 &&
+              selectionGroupBounds &&
+              transformGroupBounds &&
+              expanded && (() => {
+                const isSingle =
+                  !isMultiSelection &&
+                  Boolean(primarySelectedId && primarySelectedRect && primarySelectedNode);
+                const activeBounds =
+                  movableTransformTargetIds.length > 0
+                    ? transformGroupBounds
+                    : selectionGroupBounds;
+                const isPrefabInst =
+                  isSingle && Boolean(expanded.instanceOwnership[primarySelectedId!]);
                 const strokeColor = isPrefabInst ? '#a855f7' : '#3b82f6';
                 const invZoom = 1 / zoom;
-                const b = primarySelectedRect.canvasBounds;
-                const boxLeft = b.minX;
-                const boxTop = metrics.canvasHeight - b.maxY;
-                const boxW = b.width;
-                const boxH = b.height;
+                const boxLeft = activeBounds.minX;
+                const boxTop = metrics.canvasHeight - activeBounds.maxY;
+                const boxW = activeBounds.width;
+                const boxH = activeBounds.height;
 
-                const parentRect = primarySelectedNode.parentId
-                  ? layout[primarySelectedNode.parentId]
-                  : null;
+                const handlesInteractive = activeTool === 'select' && !spacePressed;
+                const canMoveAny = movableTransformTargetIds.some((id) => {
+                  const d = layout[id]?.drivenBy;
+                  return !(d?.posX && d?.posY);
+                });
+                const canResizeX = movableTransformTargetIds.some(
+                  (id) => !layout[id]?.drivenBy?.width
+                );
+                const canResizeY = movableTransformTargetIds.some(
+                  (id) => !layout[id]?.drivenBy?.height
+                );
+                const canRotateAny = movableTransformTargetIds.length > 0;
+
+                const rotatePivotCanvas =
+                  movableTransformTargetIds.length === 1 &&
+                  layout[movableTransformTargetIds[0]]
+                    ? layout[movableTransformTargetIds[0]].canvasPivot
+                    : {
+                        x: activeBounds.centerX,
+                        y: activeBounds.centerY,
+                      };
+
+                // Adaptive Move Handle placement: centered on normal/large boxes, floating top-left on tiny boxes (<58px screen)
+                const boxScreenW = boxW * zoom;
+                const boxScreenH = boxH * zoom;
+                const isCompactBox = boxScreenW < 58 || boxScreenH < 58;
+                const borderHit = 10 * invZoom;
+                const cornerInset = 9 * invZoom;
+                const moveHandleSize = 24 * invZoom;
+
+                // Anchor petals & pivot ring (single-node selection only)
+                const parentRect =
+                  isSingle && primarySelectedNode!.parentId
+                    ? layout[primarySelectedNode!.parentId]
+                    : null;
                 const pMinX = parentRect ? parentRect.canvasBounds.minX : 0;
                 const pMaxY = parentRect
                   ? parentRect.canvasBounds.maxY
                   : metrics.canvasHeight;
-
-                const ancLeft = pMinX + primarySelectedRect.anchorLeft;
-                const ancRight = pMinX + primarySelectedRect.anchorRight;
-                const ancTop =
-                  metrics.canvasHeight - (pMaxY - (primarySelectedRect.parentHeight - primarySelectedRect.anchorTop));
-                const ancBottom =
-                  metrics.canvasHeight - (pMaxY - (primarySelectedRect.parentHeight - primarySelectedRect.anchorBottom));
-
-                const pivotCssX = primarySelectedRect.canvasPivot.x;
-                const pivotCssY =
-                  metrics.canvasHeight - primarySelectedRect.canvasPivot.y;
+                const ancLeft = isSingle
+                  ? pMinX + primarySelectedRect!.anchorLeft
+                  : 0;
+                const ancRight = isSingle
+                  ? pMinX + primarySelectedRect!.anchorRight
+                  : 0;
+                const ancTop = isSingle
+                  ? metrics.canvasHeight -
+                    (pMaxY -
+                      (primarySelectedRect!.parentHeight -
+                        primarySelectedRect!.anchorTop))
+                  : 0;
+                const ancBottom = isSingle
+                  ? metrics.canvasHeight -
+                    (pMaxY -
+                      (primarySelectedRect!.parentHeight -
+                        primarySelectedRect!.anchorBottom))
+                  : 0;
+                const pivotCssX = isSingle
+                  ? primarySelectedRect!.canvasPivot.x
+                  : selectionGroupBounds.centerX;
+                const pivotCssY = isSingle
+                  ? metrics.canvasHeight - primarySelectedRect!.canvasPivot.y
+                  : metrics.canvasHeight - selectionGroupBounds.centerY;
 
                 return (
                   <div className="absolute inset-0 pointer-events-none">
-                    {/* Unity Anchor Box & 4 Petals */}
-                    {showAnchors && !isLockedScreenRoot && (
+                    {/* Subtle individual outlines when multiple objects are selected */}
+                    {isMultiSelection &&
+                      validSelectedIds.map((nid) => {
+                        const r = layout[nid];
+                        if (!r) return null;
+                        const nb = r.canvasBounds;
+                        const itemIsPrefab = Boolean(
+                          expanded.instanceOwnership[nid]
+                        );
+                        return (
+                          <div
+                            key={`multi-outline-${nid}`}
+                            className="absolute pointer-events-none"
+                            style={{
+                              left: `${nb.minX}px`,
+                              top: `${metrics.canvasHeight - nb.maxY}px`,
+                              width: `${nb.width}px`,
+                              height: `${nb.height}px`,
+                              border: `${1.1 * invZoom}px dashed ${
+                                itemIsPrefab
+                                  ? 'rgba(168, 85, 247, 0.7)'
+                                  : 'rgba(96, 165, 250, 0.7)'
+                              }`,
+                            }}
+                          />
+                        );
+                      })}
+
+                    {/* Unity Anchor Box & 4 Petals (single selection) */}
+                    {isSingle && showAnchors && !isLockedScreenRoot && (
                       <svg
                         className="absolute inset-0 w-full h-full overflow-visible"
                         viewBox={`0 0 ${metrics.canvasWidth} ${metrics.canvasHeight}`}
@@ -3413,10 +3645,110 @@ export const ViewportStage: React.FC = () => {
                         border: `${1.8 * invZoom}px solid ${strokeColor}`,
                       }}
                     >
-                      {/* Advanced Mode: LayoutGroup Padding Overlay */}
-                      {advancedMode &&
+                      {/* 4 Draggable Selection Border Hit Strips (moves occluded nodes like Aura without clicking layers above!) */}
+                      {handlesInteractive && canMoveAny && (
+                        <>
+                          <div
+                            data-testid="selection-move-border-top"
+                            onPointerDown={(e) =>
+                              startMoveSelection(e, movableTransformTargetIds)
+                            }
+                            title={t('viewport.moveHandleTooltip')}
+                            className="pointer-events-auto absolute cursor-move"
+                            style={{
+                              top: `${-borderHit / 2}px`,
+                              left: `${cornerInset}px`,
+                              right: `${cornerInset}px`,
+                              height: `${borderHit}px`,
+                            }}
+                          />
+                          <div
+                            data-testid="selection-move-border-bottom"
+                            onPointerDown={(e) =>
+                              startMoveSelection(e, movableTransformTargetIds)
+                            }
+                            title={t('viewport.moveHandleTooltip')}
+                            className="pointer-events-auto absolute cursor-move"
+                            style={{
+                              bottom: `${-borderHit / 2}px`,
+                              left: `${cornerInset}px`,
+                              right: `${cornerInset}px`,
+                              height: `${borderHit}px`,
+                            }}
+                          />
+                          <div
+                            data-testid="selection-move-border-left"
+                            onPointerDown={(e) =>
+                              startMoveSelection(e, movableTransformTargetIds)
+                            }
+                            title={t('viewport.moveHandleTooltip')}
+                            className="pointer-events-auto absolute cursor-move"
+                            style={{
+                              left: `${-borderHit / 2}px`,
+                              top: `${cornerInset}px`,
+                              bottom: `${cornerInset}px`,
+                              width: `${borderHit}px`,
+                            }}
+                          />
+                          <div
+                            data-testid="selection-move-border-right"
+                            onPointerDown={(e) =>
+                              startMoveSelection(e, movableTransformTargetIds)
+                            }
+                            title={t('viewport.moveHandleTooltip')}
+                            className="pointer-events-auto absolute cursor-move"
+                            style={{
+                              right: `${-borderHit / 2}px`,
+                              top: `${cornerInset}px`,
+                              bottom: `${cornerInset}px`,
+                              width: `${borderHit}px`,
+                            }}
+                          />
+                        </>
+                      )}
+
+                      {/* Dedicated Visual Move Handle (always above all layers so occluded objects & groups drag reliably) */}
+                      {handlesInteractive && canMoveAny && (
+                        <div
+                          data-testid="selection-move-handle"
+                          onPointerDown={(e) =>
+                            startMoveSelection(e, movableTransformTargetIds)
+                          }
+                          title={t('viewport.moveHandleTooltip')}
+                          className="pointer-events-auto absolute flex items-center justify-center rounded-full bg-[#181a20]/85 hover:bg-blue-600/95 text-sky-300 hover:text-white shadow-lg transition-colors cursor-grab active:cursor-grabbing"
+                          style={
+                            isCompactBox
+                              ? {
+                                  left: `${-26 * invZoom}px`,
+                                  top: `${-26 * invZoom}px`,
+                                  width: `${moveHandleSize}px`,
+                                  height: `${moveHandleSize}px`,
+                                  border: `${1.5 * invZoom}px solid ${strokeColor}`,
+                                }
+                              : {
+                                  left: '50%',
+                                  top: '50%',
+                                  transform: 'translate(-50%, -50%)',
+                                  width: `${moveHandleSize}px`,
+                                  height: `${moveHandleSize}px`,
+                                  border: `${1.5 * invZoom}px solid ${strokeColor}`,
+                                }
+                          }
+                        >
+                          <Move
+                            style={{
+                              width: `${13 * invZoom}px`,
+                              height: `${13 * invZoom}px`,
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {/* Advanced Mode: LayoutGroup Padding Overlay (single selection) */}
+                      {isSingle &&
+                        advancedMode &&
                         (() => {
-                          const lg = primarySelectedNode.components.find(
+                          const lg = primarySelectedNode!.components.find(
                             (c) =>
                               c.enabled &&
                               (c.type === 'HorizontalLayoutGroup' ||
@@ -3449,12 +3781,16 @@ export const ViewportStage: React.FC = () => {
                           backgroundColor: strokeColor,
                         }}
                       >
-                        {Math.round(primarySelectedRect.width)} ×{' '}
-                        {Math.round(primarySelectedRect.height)}
+                        {Math.round(boxW)} × {Math.round(boxH)}
+                        {isMultiSelection
+                          ? ` · ${t('viewport.multiSelectBadge', {
+                              count: validSelectedIds.length,
+                            })}`
+                          : ''}
                       </div>
 
-                      {/* Rotation Handle */}
-                      {!isLockedScreenRoot && !primarySelectedNode.locked && (
+                      {/* Rotation Handle (works for both single node and multi-selection group!) */}
+                      {canRotateAny && (
                         <>
                           <div
                             className="absolute left-1/2 -translate-x-1/2"
@@ -3466,15 +3802,20 @@ export const ViewportStage: React.FC = () => {
                             }}
                           />
                           <div
+                            data-testid="selection-rotate-handle"
                             onPointerDown={(e) =>
                               startRotate(
                                 e,
-                                primarySelectedId,
-                                primarySelectedRect
+                                movableTransformTargetIds,
+                                rotatePivotCanvas
                               )
                             }
                             title={t('viewport.rotateTooltip')}
-                            className="pointer-events-auto absolute left-1/2 -translate-x-1/2 rounded-full bg-white cursor-grab shadow"
+                            className={`${
+                              handlesInteractive
+                                ? 'pointer-events-auto cursor-grab active:cursor-grabbing'
+                                : 'pointer-events-none'
+                            } absolute left-1/2 -translate-x-1/2 rounded-full bg-white shadow`}
                             style={{
                               top: `${-32 * invZoom}px`,
                               width: `${11 * invZoom}px`,
@@ -3485,16 +3826,13 @@ export const ViewportStage: React.FC = () => {
                         </>
                       )}
 
-                      {/* 8 Resize Handles (skipping axes driven by LayoutGroup / Fitters) */}
-                      {!isLockedScreenRoot &&
-                        !primarySelectedNode.locked &&
+                      {/* 8 Resize Handles (works for single node and multi-selection group, skipping fully-driven axes) */}
+                      {(canResizeX || canResizeY) &&
                         RESIZE_HANDLES.filter((h) => {
-                          const d = primarySelectedRect.drivenBy;
-                          if (!d) return true;
                           const touchesX = h.id.includes('w') || h.id.includes('e');
                           const touchesY = h.id.includes('n') || h.id.includes('s');
-                          if (touchesX && d.width) return false;
-                          if (touchesY && d.height) return false;
+                          if (touchesX && !canResizeX) return false;
+                          if (touchesY && !canResizeY) return false;
                           return true;
                         }).map((h) => {
                           const pos = h.getPos(boxW, boxH);
@@ -3502,10 +3840,20 @@ export const ViewportStage: React.FC = () => {
                           return (
                             <div
                               key={h.id}
+                              data-testid={`selection-resize-handle-${h.id}`}
                               onPointerDown={(e) =>
-                                startResize(e, primarySelectedId, h.id)
+                                startResize(
+                                  e,
+                                  movableTransformTargetIds,
+                                  activeBounds,
+                                  h.id
+                                )
                               }
-                              className="pointer-events-auto absolute bg-white shadow"
+                              className={`${
+                                handlesInteractive
+                                  ? 'pointer-events-auto'
+                                  : 'pointer-events-none'
+                              } absolute bg-white shadow`}
                               style={{
                                 left: `${pos.x - size / 2}px`,
                                 top: `${pos.y - size / 2}px`,
@@ -3522,7 +3870,6 @@ export const ViewportStage: React.FC = () => {
                   </div>
                 );
               })()}
-            </div>
 
             {/* 6. Unclipped Comment Pins & Element Highlight Overlay (Design mode screens/popups) */}
             {!editingPrefab && activeScreen && expanded && showComments && (

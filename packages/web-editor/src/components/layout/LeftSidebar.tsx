@@ -10,6 +10,7 @@ import {
   ChevronsUpDown,
   ClipboardPaste,
   Copy,
+  Crosshair,
   Download,
   Eye,
   EyeOff,
@@ -87,6 +88,22 @@ import {
   countOpenCommentsForNode,
   countProjectOpenComments,
 } from '../../utils/comments';
+import {
+  HierarchyFilterBar,
+  HighlightedText,
+  MatchReasonBadge,
+  NodeTypeIcon,
+} from './HierarchyFilterBar';
+import {
+  computeHierarchyFilterCounts,
+  createDefaultHierarchyFilter,
+  filterHierarchyNodes,
+  getNodePrimaryIconKind,
+  HierarchyDisplayMode,
+  HierarchyFilterState,
+  HierarchySearchContext,
+} from '../../utils/hierarchySearch';
+import { computeHierarchyRangeSelection } from '../../utils/hierarchySelection';
 
 const MAX_UNITY_PREVIEW_CACHE = 100;
 const unityPreviewCache = new Map<string, PrefabAsset | null>();
@@ -221,6 +238,7 @@ export const LeftSidebar: React.FC = () => {
     (s) => s.deleteScreenAlternative
   );
   const selectNodes = useStudioStore((s) => s.selectNodes);
+  const revealNodeInHierarchy = useStudioStore((s) => s.revealNodeInHierarchy);
   const updateNodeMeta = useStudioStore((s) => s.updateNodeMeta);
   const editorHiddenNodesByView = useStudioStore(
     (s) => s.editorHiddenNodesByView
@@ -261,7 +279,12 @@ export const LeftSidebar: React.FC = () => {
   const setShowComments = useStudioStore((s) => s.setShowComments);
 
   const [collapsedNodes, setCollapsedNodes] = useState<Record<string, boolean>>({});
-  const [hierarchySearch, setHierarchySearch] = useState('');
+  const [hierarchyFilter, setHierarchyFilter] = useState<HierarchyFilterState>(
+    createDefaultHierarchyFilter
+  );
+  const [hierarchyFiltersOpen, setHierarchyFiltersOpen] = useState(false);
+  const [hierarchyDisplayMode, setHierarchyDisplayMode] =
+    useState<HierarchyDisplayMode>('tree');
   const hierarchySearchInputRef = useRef<HTMLInputElement>(null);
   const hierarchySearchFocusTrigger = useStudioStore(
     (s) => s.hierarchySearchFocusTrigger
@@ -433,10 +456,10 @@ export const LeftSidebar: React.FC = () => {
   );
   const isLargeHierarchy = hierarchyNodeCount > 120;
 
-  // Reset per-node collapse overrides when switching screens/templates
+  // Reset per-node collapse overrides & search/filters when switching screens/templates
   React.useEffect(() => {
     setCollapsedNodes({});
-    setHierarchySearch('');
+    setHierarchyFilter(createDefaultHierarchyFilter());
   }, [editableRootId]);
 
   const hierarchyRevealRequest = useStudioStore(
@@ -444,24 +467,30 @@ export const LeftSidebar: React.FC = () => {
   );
 
   const hierarchyScrollRef = useRef<HTMLDivElement | null>(null);
-  const deferredHierarchySearch = useDeferredValue(hierarchySearch);
+  const deferredHierarchyFilter = useDeferredValue(hierarchyFilter);
 
   const selectedNodeIdSet = useMemo(
     () => new Set(selectedNodeIds),
     [selectedNodeIds]
   );
 
-  // Precompute open comment counts per nodeId in O(C) once (eliminates O(N * C) scans in Hierarchy rows!)
-  const openCommentsByNodeId = useMemo(() => {
-    const map = new Map<string, number>();
-    if (editingPrefabId || !activeScreen?.comments?.length) return map;
+  // Precompute open comment counts & bodies per nodeId in O(C) once
+  const { openCommentsByNodeId, commentBodiesByNodeId } = useMemo(() => {
+    const countMap = new Map<string, number>();
+    const bodyMap = new Map<string, string[]>();
+    if (editingPrefabId || !activeScreen?.comments?.length) {
+      return { openCommentsByNodeId: countMap, commentBodiesByNodeId: bodyMap };
+    }
     const normAlt = activeAlternativeId || null;
     for (const c of activeScreen.comments) {
       if (c.resolved || !c.nodeId) continue;
       if ((c.alternativeId || null) !== normAlt) continue;
-      map.set(c.nodeId, (map.get(c.nodeId) ?? 0) + 1);
+      countMap.set(c.nodeId, (countMap.get(c.nodeId) ?? 0) + 1);
+      const list = bodyMap.get(c.nodeId);
+      if (list) list.push(c.body);
+      else bodyMap.set(c.nodeId, [c.body]);
     }
-    return map;
+    return { openCommentsByNodeId: countMap, commentBodiesByNodeId: bodyMap };
   }, [editingPrefabId, activeScreen?.comments, activeAlternativeId]);
 
   const editorHiddenMap = useMemo(() => {
@@ -484,36 +513,155 @@ export const LeftSidebar: React.FC = () => {
     [editorHiddenMap]
   );
 
-  const hierarchySearchMatches = useMemo(() => {
-    const hq = deferredHierarchySearch.trim().toLowerCase();
-    if (!hq || !expanded) return null;
-    const matches: string[] = [];
-    for (const n of Object.values(expanded.nodes)) {
-      if (n.name.toLowerCase().includes(hq)) {
-        matches.push(n.id);
-        if (matches.length >= 120) break;
-      }
-    }
-    return matches;
-  }, [deferredHierarchySearch, expanded]);
+  const isLinkedAlternative = Boolean(
+    !editingPrefabId &&
+      (activeScreenView?.alternative?.kind === 'state' ||
+        activeScreenView?.alternative?.kind === 'visual')
+  );
 
-  // Flatten visible Hierarchy tree into a linear list for O(1) virtualized rendering (supports 3,000+ expanded nodes at 60 FPS!)
-  const flatHierarchyRows = useMemo(() => {
-    if (leftTab !== 'hierarchy' || !expanded || !editableRootId || hierarchySearchMatches) {
-      return [] as Array<{ nodeId: string; depth: number; parentEditorHidden: boolean }>;
+  const hierarchySearchContext = useMemo<HierarchySearchContext | null>(() => {
+    if (leftTab !== 'hierarchy' || !expanded) return null;
+    return {
+      sprites: project.assets.sprites,
+      fonts: project.assets.fonts,
+      prefabs: project.prefabs,
+      tmpStyles: project.assets.tmpStyles,
+      instanceOwnership: expanded.instanceOwnership,
+      editorHiddenMap,
+      openCommentsByNodeId,
+      commentBodiesByNodeId,
+      altOverriddenNodeIds: !editingPrefabId
+        ? activeScreenView?.overriddenNodeIds
+        : undefined,
+      altExtraNodeIds: !editingPrefabId
+        ? activeScreenView?.extraNodeIds
+        : undefined,
+    };
+  }, [
+    leftTab,
+    expanded,
+    project.assets.sprites,
+    project.assets.fonts,
+    project.prefabs,
+    project.assets.tmpStyles,
+    editorHiddenMap,
+    openCommentsByNodeId,
+    commentBodiesByNodeId,
+    editingPrefabId,
+    activeScreenView?.overriddenNodeIds,
+    activeScreenView?.extraNodeIds,
+  ]);
+
+  const hierarchyFilterCounts = useMemo(() => {
+    if (!expanded || !editableRootId || !hierarchySearchContext) {
+      return {
+        total: hierarchyNodeCount,
+        types: {
+          text: 0,
+          image: 0,
+          interactive: 0,
+          layout: 0,
+          mask: 0,
+          prefab: 0,
+          empty: 0,
+        },
+        states: {
+          inactive: 0,
+          editorHidden: 0,
+          locked: 0,
+          specialFx: 0,
+          comments: 0,
+          altModified: 0,
+          missingSprite: 0,
+          raycastTarget: 0,
+        },
+      };
     }
-    const rows: Array<{ nodeId: string; depth: number; parentEditorHidden: boolean }> = [];
+    return computeHierarchyFilterCounts(
+      editableRootId,
+      expanded.nodes,
+      hierarchySearchContext
+    );
+  }, [expanded, editableRootId, hierarchySearchContext, hierarchyNodeCount]);
+
+  const hierarchyFilterResult = useMemo(() => {
+    if (!expanded || !editableRootId || !hierarchySearchContext) {
+      return filterHierarchyNodes(
+        null,
+        {},
+        deferredHierarchyFilter,
+        {
+          sprites: {},
+          fonts: {},
+          prefabs: {},
+          instanceOwnership: {},
+          editorHiddenMap: {},
+          openCommentsByNodeId: new Map(),
+        }
+      );
+    }
+    return filterHierarchyNodes(
+      editableRootId,
+      expanded.nodes,
+      deferredHierarchyFilter,
+      hierarchySearchContext
+    );
+  }, [expanded, editableRootId, deferredHierarchyFilter, hierarchySearchContext]);
+
+  // Flatten visible Hierarchy tree (normal, filtered tree, or flat list) into a linear list for O(1) virtualized rendering
+  const flatHierarchyRows = useMemo(() => {
+    if (leftTab !== 'hierarchy' || !expanded || !editableRootId) {
+      return [] as Array<{
+        nodeId: string;
+        depth: number;
+        parentEditorHidden: boolean;
+        isContextAncestor?: boolean;
+        isFlatMatch?: boolean;
+      }>;
+    }
+
+    if (hierarchyFilterResult.isActive && hierarchyDisplayMode === 'flat') {
+      return hierarchyFilterResult.orderedFlatMatches.map((nodeId) => ({
+        nodeId,
+        depth: 0,
+        parentEditorHidden: false,
+        isContextAncestor: false,
+        isFlatMatch: true,
+      }));
+    }
+
+    const rows: Array<{
+      nodeId: string;
+      depth: number;
+      parentEditorHidden: boolean;
+      isContextAncestor?: boolean;
+      isFlatMatch?: boolean;
+    }> = [];
+    const filteringTree = hierarchyFilterResult.isActive;
+
     const walk = (nodeId: string, depth: number, parentEditorHidden: boolean) => {
       const node = expanded.nodes[nodeId];
       if (!node) return;
-      rows.push({ nodeId, depth, parentEditorHidden });
+      if (filteringTree && !hierarchyFilterResult.includedTreeIds.has(nodeId)) {
+        return;
+      }
+      rows.push({
+        nodeId,
+        depth,
+        parentEditorHidden,
+        isContextAncestor:
+          filteringTree && !hierarchyFilterResult.matchedIds.has(nodeId),
+        isFlatMatch: false,
+      });
       if (node.childrenIds.length === 0) return;
-      const explicitCollapse = collapsedNodes[nodeId];
-      const isCollapsed =
-        explicitCollapse !== undefined
-          ? explicitCollapse
-          : isLargeHierarchy && depth >= 2;
-      if (isCollapsed) return;
+      if (!filteringTree) {
+        const explicitCollapse = collapsedNodes[nodeId];
+        const isCollapsed =
+          explicitCollapse !== undefined
+            ? explicitCollapse
+            : isLargeHierarchy && depth >= 2;
+        if (isCollapsed) return;
+      }
       const nextHidden = parentEditorHidden || Boolean(editorHiddenMap[nodeId]);
       for (let i = 0; i < node.childrenIds.length; i++) {
         walk(node.childrenIds[i], depth + 1, nextHidden);
@@ -525,7 +673,8 @@ export const LeftSidebar: React.FC = () => {
     leftTab,
     expanded,
     editableRootId,
-    hierarchySearchMatches,
+    hierarchyFilterResult,
+    hierarchyDisplayMode,
     collapsedNodes,
     isLargeHierarchy,
     editorHiddenMap,
@@ -569,7 +718,7 @@ export const LeftSidebar: React.FC = () => {
     if (!expanded.nodes[targetId]) return;
     lastHandledRevealNonceRef.current = hierarchyRevealRequest.nonce;
     pendingRevealScrollNodeIdRef.current = targetId;
-    setHierarchySearch('');
+    setHierarchyFilter(createDefaultHierarchyFilter());
     const ancestors: string[] = [];
     let cur = expanded.nodes[targetId]?.parentId;
     let guard = 0;
@@ -585,6 +734,13 @@ export const LeftSidebar: React.FC = () => {
       });
     }
   }, [hierarchyRevealRequest, leftTab, expanded]);
+
+  // Re-measure dynamic row heights when toggling search badges or tree/flat mode
+  React.useLayoutEffect(() => {
+    if (leftTab === 'hierarchy') {
+      hierarchyVirtualizer.measure();
+    }
+  }, [leftTab, hierarchyFilterResult, hierarchyDisplayMode, hierarchyVirtualizer]);
 
   // Execute virtualized scroll once collapsedNodes/search commit and flatHierarchyRows contains the target
   React.useLayoutEffect(() => {
@@ -701,7 +857,8 @@ export const LeftSidebar: React.FC = () => {
   const renderHierarchyRow = (
     nodeId: string,
     depth: number,
-    parentEditorHidden = false
+    parentEditorHidden = false,
+    options?: { isContextAncestor?: boolean; isFlatMatch?: boolean }
   ) => {
     if (!expanded) return null;
     const node = expanded.nodes[nodeId];
@@ -711,9 +868,16 @@ export const LeftSidebar: React.FC = () => {
     const isPrefabInnerChild = Boolean(ownership && !ownership.isInstanceRoot);
     const isSelected = selectedNodeIdSet.has(nodeId);
     const hasChildren = node.childrenIds.length > 0;
+    const isContextAncestor = Boolean(options?.isContextAncestor);
+    const isFlatMatch = Boolean(options?.isFlatMatch);
+    const matchInfo = hierarchyFilterResult.isActive
+      ? hierarchyFilterResult.matchByNodeId.get(nodeId) ?? null
+      : null;
+    const activeSearchQuery = deferredHierarchyFilter.query;
     const explicitCollapse = collapsedNodes[nodeId];
-    const isCollapsed =
-      explicitCollapse !== undefined
+    const isCollapsed = hierarchyFilterResult.isActive
+      ? false
+      : explicitCollapse !== undefined
         ? explicitCollapse
         : isLargeHierarchy && depth >= 2;
     const isRoot = nodeId === editableRootId;
@@ -727,11 +891,19 @@ export const LeftSidebar: React.FC = () => {
     const isAltExtra = Boolean(
       !editingPrefabId && activeScreenView?.extraNodeIds.has(nodeId)
     );
+    const iconKind = getNodePrimaryIconKind(node, ownership);
+    const hasMatchSubline =
+      Boolean(
+        matchInfo &&
+          matchInfo.matchKind &&
+          matchInfo.matchKind !== 'name' &&
+          matchInfo.matchSnippet
+      ) || Boolean(isFlatMatch && matchInfo?.breadcrumb);
 
     return (
         <div
           data-hierarchy-node-id={nodeId}
-          draggable={!isRoot && !isPrefabInnerChild}
+          draggable={!isRoot && !isPrefabInnerChild && !isFlatMatch}
           onDragStart={(e) => {
             setDraggedNodeId(nodeId);
             e.dataTransfer.setData('application/x-uistudio-node', nodeId);
@@ -741,12 +913,12 @@ export const LeftSidebar: React.FC = () => {
             setDraggedNodeId(null);
           }}
           onDragOver={(e) => {
-            if (!isPrefabInnerChild) e.preventDefault();
+            if (!isPrefabInnerChild && !isFlatMatch) e.preventDefault();
           }}
           onDrop={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            if (isPrefabInnerChild) return;
+            if (isPrefabInnerChild || isFlatMatch) return;
 
             const assetRaw = e.dataTransfer.getData(
               'application/x-uistudio-asset'
@@ -772,13 +944,33 @@ export const LeftSidebar: React.FC = () => {
             }
             setDraggedNodeId(null);
           }}
+          onMouseDown={(e) => {
+            if (e.shiftKey) {
+              // Prevent browser native text selection flash on Shift+Click range selection
+              e.preventDefault();
+            }
+          }}
           onClick={(e) => {
-            if (e.ctrlKey || e.metaKey || e.shiftKey) {
-              selectNodes(
-                selectedNodeIds.includes(nodeId)
-                  ? selectedNodeIds.filter((id) => id !== nodeId)
-                  : [...selectedNodeIds, nodeId]
+            e.stopPropagation();
+            if (e.shiftKey) {
+              const orderedIds = flatHierarchyRowsRef.current.map(
+                (r) => r.nodeId
               );
+              const { selectedIds, anchorId } = computeHierarchyRangeSelection({
+                orderedIds,
+                currentSelectedIds: selectedNodeIds,
+                anchorId: useStudioStore.getState().nodeSelectionAnchorId,
+                targetId: nodeId,
+                additive: e.ctrlKey || e.metaKey,
+              });
+              selectNodes(selectedIds, { anchorId, preserveAnchor: true });
+            } else if (e.ctrlKey || e.metaKey) {
+              const next = selectedNodeIds.includes(nodeId)
+                ? selectedNodeIds.filter((id) => id !== nodeId)
+                : [...selectedNodeIds, nodeId];
+              selectNodes(next, {
+                anchorId: next.includes(nodeId) ? nodeId : next[0] ?? null,
+              });
             } else {
               selectNodes([nodeId]);
             }
@@ -803,13 +995,14 @@ export const LeftSidebar: React.FC = () => {
                   ? (nid, nname) => void handleQuickAddNodeNote(nid, nname)
                   : undefined,
               isSubtreeCollapsed: isCollapsed,
-              onToggleSubtreeCollapse: hasChildren
-                ? () =>
-                    setCollapsedNodes((prev) => ({
-                      ...prev,
-                      [nodeId]: !isCollapsed,
-                    }))
-                : undefined,
+              onToggleSubtreeCollapse:
+                hasChildren && !hierarchyFilterResult.isActive
+                  ? () =>
+                      setCollapsedNodes((prev) => ({
+                        ...prev,
+                        [nodeId]: !isCollapsed,
+                      }))
+                  : undefined,
             });
             if (isAltOverridden && activeScreen && activeAlternativeId) {
               entries.push(
@@ -848,7 +1041,7 @@ export const LeftSidebar: React.FC = () => {
               testId: `ctx-hierarchy-node-${nodeId}`,
             });
           }}
-          className={`group flex items-center gap-1 pr-2 py-1 text-xs cursor-pointer rounded mx-1 ${
+          className={`group select-none flex items-start gap-1 pr-2 py-1 text-xs cursor-pointer rounded mx-1 ${
             isAltOverridden
               ? activeAltKind === 'state'
                 ? 'border-l-2 border-cyan-400'
@@ -861,88 +1054,142 @@ export const LeftSidebar: React.FC = () => {
               ? isPrefabRoot || isPrefabInnerChild
                 ? 'bg-purple-600/30 text-purple-100'
                 : 'bg-blue-600/30 text-blue-100'
-              : 'hover:bg-zinc-800/80 text-zinc-300'
+              : isContextAncestor
+                ? 'hover:bg-zinc-800/60 text-zinc-400 opacity-55 hover:opacity-90'
+                : 'hover:bg-zinc-800/80 text-zinc-300'
           }`}
-          style={{ paddingLeft: `${8 + depth * 14}px` }}
+          style={{
+            paddingLeft: isFlatMatch ? '8px' : `${8 + depth * 14}px`,
+          }}
         >
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              setCollapsedNodes((prev) => ({
-                ...prev,
-                [nodeId]: !isCollapsed,
-              }));
-            }}
-            className="w-4 h-4 flex items-center justify-center text-zinc-500 hover:text-zinc-200 cursor-pointer"
-          >
-            {hasChildren ? (
-              isCollapsed ? (
-                <ChevronRight className="w-3 h-3" />
-              ) : (
-                <ChevronDown className="w-3 h-3" />
-              )
-            ) : null}
-          </button>
-
-          {isPrefabRoot ? (
-            <Box className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-          ) : isPrefabInnerChild ? (
-            <Box className="w-3 h-3 text-purple-400/60 shrink-0" />
-          ) : (
-            <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-          )}
-
-          <span
-            className={`flex-1 truncate ${
-              !node.active ? 'opacity-40 line-through' : isEditorHiddenEffective ? 'opacity-45 italic' : ''
-            } ${isPrefabRoot ? 'text-purple-300 font-medium' : ''}`}
-          >
-            {node.name}
-          </span>
-
-          {isAltExtra && (
-            <span className="px-1 py-0.2 rounded bg-purple-500/20 border border-purple-500/40 text-purple-200 text-[9px] font-semibold shrink-0">
-              +Extra
-            </span>
-          )}
-
-          {fxInfo.hasSpecialFx && (
-            <span
-              title={t('hierarchy.specialFxTooltip', {
-                details: [...fxInfo.materials, ...fxInfo.fxComponents].join(', '),
-              })}
-              className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-fuchsia-500/20 border border-fuchsia-500/35 text-fuchsia-300 text-[9px] font-semibold shrink-0"
-            >
-              <Sparkles className="w-2.5 h-2.5" />
-              FX
-            </span>
-          )}
-
-          {nodeOpenComments > 0 && (
+          {!isFlatMatch && (
             <button
-              type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                selectNodes([nodeId]);
-                setShowComments(true);
-                const first = (activeScreen?.comments ?? []).find(
-                  (c) =>
-                    !c.resolved &&
-                    (c.alternativeId || null) === (activeAlternativeId || null) &&
-                    c.nodeId === nodeId
-                );
-                if (first) setActiveCommentId(first.id);
+                if (hierarchyFilterResult.isActive) return;
+                setCollapsedNodes((prev) => ({
+                  ...prev,
+                  [nodeId]: !isCollapsed,
+                }));
               }}
-              title={t('comments.openCountTooltip', { count: nodeOpenComments })}
-              className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 text-[9px] font-semibold shrink-0 cursor-pointer hover:bg-sky-500/35"
+              className="w-4 h-4 mt-0.5 flex items-center justify-center text-zinc-500 hover:text-zinc-200 cursor-pointer shrink-0"
             >
-              <MessageSquare className="w-2.5 h-2.5" />
-              {nodeOpenComments}
+              {hasChildren ? (
+                isCollapsed ? (
+                  <ChevronRight className="w-3 h-3" />
+                ) : (
+                  <ChevronDown className="w-3 h-3" />
+                )
+              ) : null}
             </button>
           )}
 
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="mt-0.5 shrink-0">
+            <NodeTypeIcon kind={iconKind} />
+          </div>
+
+          <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+            <div className="flex items-center gap-1 min-w-0">
+              <span
+                className={`flex-1 truncate ${
+                  !node.active
+                    ? 'opacity-40 line-through'
+                    : isEditorHiddenEffective
+                      ? 'opacity-45 italic'
+                      : ''
+                } ${isPrefabRoot ? 'text-purple-300 font-medium' : ''}`}
+              >
+                {matchInfo && activeSearchQuery.trim() ? (
+                  <HighlightedText
+                    text={node.name}
+                    query={activeSearchQuery}
+                  />
+                ) : (
+                  node.name
+                )}
+              </span>
+
+              {isAltExtra && (
+                <span className="px-1 py-0.2 rounded bg-purple-500/20 border border-purple-500/40 text-purple-200 text-[9px] font-semibold shrink-0">
+                  +Extra
+                </span>
+              )}
+
+              {fxInfo.hasSpecialFx && (
+                <span
+                  title={t('hierarchy.specialFxTooltip', {
+                    details: [...fxInfo.materials, ...fxInfo.fxComponents].join(', '),
+                  })}
+                  className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-fuchsia-500/20 border border-fuchsia-500/35 text-fuchsia-300 text-[9px] font-semibold shrink-0"
+                >
+                  <Sparkles className="w-2.5 h-2.5" />
+                  FX
+                </span>
+              )}
+
+              {nodeOpenComments > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    selectNodes([nodeId]);
+                    setShowComments(true);
+                    const first = (activeScreen?.comments ?? []).find(
+                      (c) =>
+                        !c.resolved &&
+                        (c.alternativeId || null) === (activeAlternativeId || null) &&
+                        c.nodeId === nodeId
+                    );
+                    if (first) setActiveCommentId(first.id);
+                  }}
+                  title={t('comments.openCountTooltip', { count: nodeOpenComments })}
+                  className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 text-[9px] font-semibold shrink-0 cursor-pointer hover:bg-sky-500/35"
+                >
+                  <MessageSquare className="w-2.5 h-2.5" />
+                  {nodeOpenComments}
+                </button>
+              )}
+            </div>
+
+            {hasMatchSubline && (
+              <div className="flex flex-wrap items-center gap-1 min-w-0">
+                {matchInfo &&
+                  matchInfo.matchKind &&
+                  matchInfo.matchKind !== 'name' &&
+                  matchInfo.matchSnippet && (
+                    <MatchReasonBadge
+                      kind={matchInfo.matchKind}
+                      snippet={matchInfo.matchSnippet}
+                      query={activeSearchQuery}
+                    />
+                  )}
+                {isFlatMatch && matchInfo?.breadcrumb && (
+                  <span
+                    className="text-[9px] text-zinc-500 truncate"
+                    title={matchInfo.breadcrumb}
+                  >
+                    {matchInfo.breadcrumb}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0 mt-0.5">
             <div className="opacity-0 group-hover:opacity-100 flex items-center gap-0.5">
+              {isFlatMatch && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    revealNodeInHierarchy(nodeId);
+                  }}
+                  title={t('hierarchy.revealInTree')}
+                  className="p-0.5 text-zinc-400 hover:text-blue-300 cursor-pointer"
+                >
+                  <Crosshair className="w-3 h-3" />
+                </button>
+              )}
               {!editingPrefabId && activeScreen && (
                 <button
                   type="button"
@@ -3556,20 +3803,28 @@ export const LeftSidebar: React.FC = () => {
             </div>
           </div>
 
-          <div className="px-2 py-1.5 border-b border-zinc-800/70 shrink-0 flex items-center gap-1.5">
-            <input
-              ref={hierarchySearchInputRef}
-              type="text"
-              placeholder={
-                hierarchyNodeCount > 0
-                  ? t('hierarchy.filterWithCount', { count: hierarchyNodeCount })
-                  : t('hierarchy.filterPlaceholder')
+          <HierarchyFilterBar
+            inputRef={hierarchySearchInputRef}
+            filter={hierarchyFilter}
+            onChangeFilter={setHierarchyFilter}
+            onClearAll={() => setHierarchyFilter(createDefaultHierarchyFilter())}
+            displayMode={hierarchyDisplayMode}
+            onChangeDisplayMode={setHierarchyDisplayMode}
+            filtersOpen={hierarchyFiltersOpen}
+            onToggleFiltersOpen={() => setHierarchyFiltersOpen((v) => !v)}
+            counts={hierarchyFilterCounts}
+            matchedCount={hierarchyFilterResult.orderedFlatMatches.length}
+            isLinkedAlternative={isLinkedAlternative}
+            onSelectFirstMatch={() => {
+              const first = hierarchyFilterResult.orderedFlatMatches[0];
+              if (first) selectNodes([first]);
+            }}
+            onSelectAllMatches={() => {
+              if (hierarchyFilterResult.orderedFlatMatches.length > 0) {
+                selectNodes(hierarchyFilterResult.orderedFlatMatches);
               }
-              value={hierarchySearch}
-              onChange={(e) => setHierarchySearch(e.target.value)}
-              className="flex-1 min-w-0 bg-zinc-900 border border-zinc-700/80 rounded px-2 py-1 text-[11px] text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-blue-500"
-            />
-          </div>
+            }}
+          />
 
           {editorHiddenCount > 0 && (
             <div className="px-2.5 py-1.5 border-b border-amber-500/25 bg-amber-950/35 shrink-0 flex items-center justify-between gap-2 text-[11px] text-amber-200">
@@ -3664,118 +3919,15 @@ export const LeftSidebar: React.FC = () => {
                 { testId: 'ctx-hierarchy-empty' }
               );
             }}
+            onClick={(e) => {
+              if (e.target === hierarchyScrollRef.current) {
+                selectNodes([]);
+              }
+            }}
             ref={hierarchyScrollRef}
             className="flex-1 min-h-0 overflow-y-auto py-1.5"
           >
-            {hierarchySearchMatches ? (
-              hierarchySearchMatches.length > 0 ? (
-                <div className="space-y-0.5 px-1">
-                  {hierarchySearchMatches.map((nid) => {
-                    const n = expanded?.nodes[nid];
-                    if (!n) return null;
-                    const sel = selectedNodeIdSet.has(nid);
-                    const isHidden = Boolean(editorHiddenMap[nid]);
-                    const fx = detectNodeSpecialFx(n);
-                    return (
-                      <div
-                        key={nid}
-                        onClick={() => selectNodes([nid])}
-                        onContextMenu={(e) => {
-                          if (!expanded || !editableRootId) return;
-                          const curSel = useStudioStore.getState().selectedNodeIds;
-                          if (!curSel.includes(nid)) {
-                            selectNodes([nid]);
-                          }
-                          openContextMenuFromEvent(
-                            e,
-                            buildNodeContextMenuEntries({
-                              surface: 'hierarchy',
-                              targetNodeId: nid,
-                              selectedNodeIds:
-                                useStudioStore.getState().selectedNodeIds,
-                              editableRootId,
-                              nodes: expanded.nodes,
-                              instanceOwnership: expanded.instanceOwnership,
-                              sourceNodes: editableSourceNodes,
-                              onAddNote:
-                                !editingPrefabId && activeScreen
-                                  ? (id, nm) => void handleQuickAddNodeNote(id, nm)
-                                  : undefined,
-                            }),
-                            { testId: `ctx-hierarchy-search-${nid}` }
-                          );
-                        }}
-                        className={`group flex items-center justify-between gap-1 px-2 py-1 rounded text-xs cursor-pointer ${
-                          sel
-                            ? 'bg-blue-600/30 text-blue-100'
-                            : 'hover:bg-zinc-800/80 text-zinc-300'
-                        }`}
-                      >
-                        <span
-                          className={`flex-1 truncate ${
-                            !n.active
-                              ? 'opacity-40 line-through'
-                              : isHidden
-                                ? 'opacity-45 italic'
-                                : ''
-                          }`}
-                        >
-                          {n.name}
-                        </span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {fx.hasSpecialFx && (
-                            <span
-                              title={t('hierarchy.specialFxTooltip', {
-                                details: [...fx.materials, ...fx.fxComponents].join(', '),
-                              })}
-                              className="inline-flex items-center gap-0.5 px-1 rounded bg-fuchsia-500/20 border border-fuchsia-500/35 text-fuchsia-300 text-[9px] font-semibold"
-                            >
-                              <Sparkles className="w-2.5 h-2.5" />
-                              FX
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleEditorNodeHidden(nid);
-                            }}
-                            title={
-                              isHidden
-                                ? t('hierarchy.showInEditorTooltip')
-                                : t('hierarchy.hideInEditorTooltip')
-                            }
-                            className={`p-0.5 cursor-pointer ${
-                              isHidden
-                                ? 'text-amber-400 hover:text-amber-300'
-                                : 'opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-white'
-                            }`}
-                          >
-                            {isHidden ? (
-                              <EyeOff className="w-3 h-3" />
-                            ) : (
-                              <Eye className="w-3 h-3" />
-                            )}
-                          </button>
-                          <span className="text-[9px] text-zinc-500">
-                            {t('hierarchy.compShort', { count: n.components.length })}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                  {hierarchySearchMatches.length >= 120 && (
-                    <div className="text-[10px] text-zinc-500 text-center py-1">
-                      {t('hierarchy.showingFirstMatches')}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="p-3 text-xs text-zinc-500">
-                  {t('hierarchy.noMatches', { query: hierarchySearch })}
-                </div>
-              )
-            ) : editableRootId && flatHierarchyRows.length > 0 ? (
+            {editableRootId && flatHierarchyRows.length > 0 ? (
               <div
                 className="relative w-full"
                 style={{ height: `${hierarchyVirtualizer.getTotalSize()}px` }}
@@ -3794,11 +3946,35 @@ export const LeftSidebar: React.FC = () => {
                       {renderHierarchyRow(
                         row.nodeId,
                         row.depth,
-                        row.parentEditorHidden
+                        row.parentEditorHidden,
+                        {
+                          isContextAncestor: row.isContextAncestor,
+                          isFlatMatch: row.isFlatMatch,
+                        }
                       )}
                     </div>
                   );
                 })}
+              </div>
+            ) : editableRootId && hierarchyFilterResult.isActive ? (
+              <div className="p-4 flex flex-col items-center text-center gap-2 text-xs text-zinc-500">
+                <Search className="w-5 h-5 text-zinc-600" />
+                <div>
+                  {hierarchyFilter.query.trim()
+                    ? t('hierarchy.noMatches', {
+                        query: hierarchyFilter.query.trim(),
+                      })
+                    : t('hierarchy.noFilterMatches')}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setHierarchyFilter(createDefaultHierarchyFilter())
+                  }
+                  className="px-2.5 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium transition cursor-pointer"
+                >
+                  {t('hierarchy.clearFilters')}
+                </button>
               </div>
             ) : (
               <div className="p-3 text-xs text-zinc-500">

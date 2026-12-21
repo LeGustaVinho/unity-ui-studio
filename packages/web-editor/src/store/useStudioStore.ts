@@ -106,6 +106,7 @@ import {
   detectClientPlatform,
   isForeignOsPath,
 } from '../utils/platformPaths';
+import { resolveNudgeTargets } from '../utils/nodeNudge';
 
 /**
  * Applies a Unity catalog summary incrementally to a project draft:
@@ -541,6 +542,7 @@ export interface StudioState {
   activeAlternativeId: string | null;
   editingPrefabId: string | null;
   selectedNodeIds: string[];
+  nodeSelectionAnchorId: string | null;
   activeTool: CanvasTool;
   showAnchors: boolean;
   showGrid: boolean;
@@ -688,7 +690,10 @@ export interface StudioState {
   startPlayFromScreen: (screenId: string, alternativeId?: string | null) => void;
   clearPlayStartTarget: () => void;
   revealNodeInHierarchy: (nodeId: string) => void;
-  selectNodes: (ids: string[]) => void;
+  selectNodes: (
+    ids: string[],
+    options?: { anchorId?: string | null; preserveAnchor?: boolean }
+  ) => void;
   toggleEditorNodeHidden: (nodeId: string) => void;
   setEditorNodeHidden: (nodeId: string, hidden: boolean) => void;
   unhideAllEditorNodes: () => void;
@@ -845,6 +850,15 @@ export interface StudioState {
   updateNodeRectTransform: (
     nodeId: string,
     updater: (rt: RectTransformData, parentW: number, parentH: number) => RectTransformData,
+    options?: { skipHistory?: boolean }
+  ) => void;
+  nudgeSelectedNodes: (
+    dx: number,
+    dy: number,
+    options?: { skipHistory?: boolean }
+  ) => number;
+  applyBatchNodeRectTransforms: (
+    updates: Record<string, RectTransformData>,
     options?: { skipHistory?: boolean }
   ) => void;
   applyNodeAnchorPreset: (
@@ -1534,6 +1548,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
     selectedNodeIds: initialScreenId
       ? [initialProject.screens[initialScreenId].rootNodeId]
       : [],
+    nodeSelectionAnchorId: initialScreenId
+      ? initialProject.screens[initialScreenId].rootNodeId
+      : null,
     activeTool: 'select',
     showAnchors: true,
     showGrid: true,
@@ -2664,13 +2681,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
               : [],
         screenSelectionAnchorId: nextActiveScreenId,
         selectedNodeIds:
-          validSelection.length > 0
-            ? validSelection
-            : container
-              ? [container.rootNodeId]
-              : fallbackScreen
-                ? [fallbackScreen.rootNodeId]
-                : [],
+          selectedNodeIds.length === 0
+            ? []
+            : validSelection.length > 0
+              ? validSelection
+              : container
+                ? [container.rootNodeId]
+                : fallbackScreen
+                  ? [fallbackScreen.rootNodeId]
+                  : [],
       });
       scheduleAutoSave();
     },
@@ -2714,13 +2733,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
               : [],
         screenSelectionAnchorId: nextActiveScreenId,
         selectedNodeIds:
-          validSelection.length > 0
-            ? validSelection
-            : container
-              ? [container.rootNodeId]
-              : fallbackScreen
-                ? [fallbackScreen.rootNodeId]
-                : [],
+          selectedNodeIds.length === 0
+            ? []
+            : validSelection.length > 0
+              ? validSelection
+              : container
+                ? [container.rootNodeId]
+                : fallbackScreen
+                  ? [fallbackScreen.rootNodeId]
+                  : [],
       });
       scheduleAutoSave();
     },
@@ -3089,6 +3110,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         showLeftSidebar: true,
         leftTab: 'hierarchy',
         selectedNodeIds: [nodeId],
+        nodeSelectionAnchorId: nodeId,
         screenSelectionFocused: false,
         hierarchyRevealRequest: {
           nodeId,
@@ -3097,11 +3119,19 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }));
     },
 
-    selectNodes: (ids) =>
-      set({
+    selectNodes: (ids, options) =>
+      set((s) => ({
         selectedNodeIds: ids,
+        nodeSelectionAnchorId:
+          ids.length === 0
+            ? null
+            : options?.anchorId !== undefined
+              ? options.anchorId
+              : options?.preserveAnchor
+                ? s.nodeSelectionAnchorId ?? ids[0] ?? null
+                : ids[0] ?? null,
         screenSelectionFocused: false,
-      }),
+      })),
 
     selectScreen: (screenId, alternativeId = null) => {
       const screen = get().project.screens[screenId];
@@ -4819,6 +4849,177 @@ export const useStudioStore = create<StudioState>((set, get) => {
         const node = container.nodes[nodeId];
         if (node) {
           node.rectTransform = nextRt;
+        }
+      }, options);
+    },
+
+    nudgeSelectedNodes: (dx, dy, options) => {
+      const {
+        project,
+        activeScreenId,
+        activeAlternativeId,
+        editingPrefabId,
+        selectedNodeIds,
+      } = get();
+      if ((dx === 0 && dy === 0) || selectedNodeIds.length === 0) return 0;
+
+      const ctx = computeCurrentLayout(
+        project,
+        activeScreenId,
+        activeAlternativeId,
+        editingPrefabId
+      );
+      if (!ctx) return 0;
+
+      const targets = resolveNudgeTargets({
+        selectedNodeIds,
+        nodes: ctx.expanded.nodes,
+        layout: ctx.layout,
+        editableRootId: ctx.editable.rootNodeId,
+        isFullScreenLocked: ctx.editable.isFullScreenLocked,
+        dx,
+        dy,
+      });
+      if (targets.length === 0) return 0;
+
+      const nextRtById = new Map<string, RectTransformData>();
+      for (const target of targets) {
+        const expandedNode = ctx.expanded.nodes[target.nodeId];
+        if (!expandedNode) continue;
+        const rt = clone(expandedNode.rectTransform);
+        rt.anchoredPosition = {
+          x: Math.round((rt.anchoredPosition.x + target.dx) * 100) / 100,
+          y: Math.round((rt.anchoredPosition.y + target.dy) * 100) / 100,
+        };
+        nextRtById.set(target.nodeId, rt);
+      }
+      if (nextRtById.size === 0) return 0;
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+
+        for (const [nodeId, nextRt] of nextRtById.entries()) {
+          if (
+            container.isLinkedAlternative &&
+            container.screen &&
+            container.alternative
+          ) {
+            const alt = container.alternative;
+            if (alt.kind === 'visual' && alt.extraNodes?.[nodeId]) {
+              alt.extraNodes[nodeId].rectTransform = nextRt;
+              continue;
+            }
+            recordRectTransformOverrides(
+              container.screen,
+              alt,
+              draft.prefabs,
+              nodeId,
+              nextRt
+            );
+            continue;
+          }
+
+          const parsed = parsePrefabNodeId(nodeId, container.nodes);
+          if (parsed) {
+            const inst = container.nodes[parsed.instanceRootId];
+            if (!inst?.prefabInstance) continue;
+            upsertOverride(
+              inst.prefabInstance.overrides,
+              parsed.sourceNodeId,
+              'rectTransform.anchoredPosition',
+              nextRt.anchoredPosition
+            );
+            continue;
+          }
+
+          const node = container.nodes[nodeId];
+          if (node) {
+            node.rectTransform = nextRt;
+          }
+        }
+      }, options);
+
+      return nextRtById.size;
+    },
+
+    applyBatchNodeRectTransforms: (updates, options) => {
+      const entries = Object.entries(updates);
+      if (entries.length === 0) return;
+
+      const { project, activeScreenId, activeAlternativeId, editingPrefabId } =
+        get();
+      const ctx = computeCurrentLayout(
+        project,
+        activeScreenId,
+        activeAlternativeId,
+        editingPrefabId
+      );
+      if (!ctx) return;
+
+      const filtered: Array<[string, RectTransformData]> = [];
+      for (const [nodeId, nextRt] of entries) {
+        if (ctx.editable.isFullScreenLocked && nodeId === ctx.editable.rootNodeId) {
+          continue;
+        }
+        const expandedNode = ctx.expanded.nodes[nodeId];
+        if (!expandedNode || expandedNode.locked) continue;
+        filtered.push([nodeId, clone(nextRt)]);
+      }
+      if (filtered.length === 0) return;
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+
+        for (const [nodeId, nextRt] of filtered) {
+          if (
+            container.isLinkedAlternative &&
+            container.screen &&
+            container.alternative
+          ) {
+            const alt = container.alternative;
+            if (alt.kind === 'visual' && alt.extraNodes?.[nodeId]) {
+              alt.extraNodes[nodeId].rectTransform = nextRt;
+              continue;
+            }
+            recordRectTransformOverrides(
+              container.screen,
+              alt,
+              draft.prefabs,
+              nodeId,
+              nextRt
+            );
+            continue;
+          }
+
+          const parsed = parsePrefabNodeId(nodeId, container.nodes);
+          if (parsed) {
+            const inst = container.nodes[parsed.instanceRootId];
+            if (!inst?.prefabInstance) continue;
+            for (const key of [
+              'anchorMin',
+              'anchorMax',
+              'anchoredPosition',
+              'sizeDelta',
+              'pivot',
+              'rotationZ',
+              'scale',
+            ] as const) {
+              upsertOverride(
+                inst.prefabInstance.overrides,
+                parsed.sourceNodeId,
+                `rectTransform.${key}`,
+                nextRt[key]
+              );
+            }
+            continue;
+          }
+
+          const node = container.nodes[nodeId];
+          if (node) {
+            node.rectTransform = nextRt;
+          }
         }
       }, options);
     },

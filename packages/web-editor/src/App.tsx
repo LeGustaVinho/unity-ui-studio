@@ -47,7 +47,9 @@ import {
   runOpenProjectFileFlow,
   runOpenProjectFolderFlow,
   runRenameProjectFlow,
+  useFolderPickerStore,
 } from './utils/projectOpenFlow';
+import { getArrowNudgeDelta } from './utils/nodeNudge';
 
 export const App: React.FC = () => {
   const { t: tr } = useI18n();
@@ -390,6 +392,12 @@ export const App: React.FC = () => {
       redo: () => useStudioStore.getState().redo(),
     };
 
+    const lastNudgeBurst = {
+      ts: 0,
+      selectionKey: '',
+      projectRef: null as unknown,
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (useDialogStore.getState().activeDialog) return;
       const target = e.target as HTMLElement | null;
@@ -572,15 +580,51 @@ export const App: React.FC = () => {
         }
       }
 
+      const anyModalOpen =
+        state.settingsModal.open ||
+        state.exportModalOpen ||
+        Boolean(state.exportImageTarget) ||
+        state.unitySyncModalOpen ||
+        Boolean(state.nineSliceSpriteId) ||
+        state.agentPluginModalOpen ||
+        state.importUnityPrefabModal.open ||
+        state.workspaceModalOpen ||
+        state.shortcutsModalOpen ||
+        Boolean(state.projectLoading) ||
+        Boolean(useFolderPickerStore.getState().dirPath) ||
+        useUpdateStore.getState().modalOpen ||
+        Boolean(document.querySelector('[role="dialog"]'));
+
       if (e.key === 'Escape') {
+        if (anyModalOpen || useContextMenuStore.getState().isOpen) return;
         if (state.mode === 'flow' && state.selectedScreenIds.length > 0) {
+          e.preventDefault();
           state.setSelectedScreenIds([], { focus: false });
           return;
         }
-        if (state.mode === 'design' && state.selectedScreenIds.length > 1) {
-          state.clearMultiScreenSelection();
-          return;
+        if (state.mode === 'design') {
+          if (state.activeCommentId) {
+            e.preventDefault();
+            state.setActiveCommentId(null);
+            return;
+          }
+          if (state.activeTool !== 'select') {
+            e.preventDefault();
+            state.setActiveTool('select');
+            return;
+          }
+          if (state.selectedScreenIds.length > 1) {
+            e.preventDefault();
+            state.clearMultiScreenSelection();
+            return;
+          }
+          if (state.selectedNodeIds.length > 0) {
+            e.preventDefault();
+            state.selectNodes([]);
+            return;
+          }
         }
+        return;
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -623,27 +667,41 @@ export const App: React.FC = () => {
 
       if (state.mode !== 'design') return;
 
-      if (e.key === 'Escape') {
-        if (state.activeCommentId) {
-          state.setActiveCommentId(null);
-          return;
+      // Keyboard arrow-key nudging (1px normal, 10px with Shift, Unity Y-up, 500ms undo coalescing)
+      const arrowDelta =
+        !anyModalOpen &&
+        !mod &&
+        !e.altKey &&
+        !useContextMenuStore.getState().isOpen &&
+        state.activeTool !== 'comment' &&
+        !state.activeCommentId &&
+        state.selectedNodeIds.length > 0 &&
+        !(target instanceof HTMLInputElement) &&
+        !target?.closest?.(
+          '[role="menu"], [role="listbox"], [role="slider"], [role="dialog"]'
+        )
+          ? getArrowNudgeDelta(e.key, e.shiftKey)
+          : null;
+      if (arrowDelta) {
+        e.preventDefault();
+        const now = Date.now();
+        const selectionKey = state.selectedNodeIds.join('|');
+        const shouldCoalesce =
+          now - lastNudgeBurst.ts < 500 &&
+          lastNudgeBurst.selectionKey === selectionKey &&
+          lastNudgeBurst.projectRef === state.project;
+        const movedCount = state.nudgeSelectedNodes(
+          arrowDelta.dx,
+          arrowDelta.dy,
+          { skipHistory: shouldCoalesce }
+        );
+        if (movedCount > 0) {
+          lastNudgeBurst.ts = now;
+          lastNudgeBurst.selectionKey = selectionKey;
+          lastNudgeBurst.projectRef = useStudioStore.getState().project;
         }
-        if (state.activeTool === 'comment') {
-          state.setActiveTool('select');
-          return;
-        }
+        return;
       }
-
-      const anyModalOpen =
-        state.settingsModal.open ||
-        state.exportModalOpen ||
-        Boolean(state.exportImageTarget) ||
-        state.unitySyncModalOpen ||
-        Boolean(state.nineSliceSpriteId) ||
-        state.agentPluginModalOpen ||
-        state.importUnityPrefabModal.open ||
-        state.workspaceModalOpen ||
-        state.shortcutsModalOpen;
 
       if (!anyModalOpen && mod && !e.shiftKey && (keyLower === 'c' || e.code === 'KeyC')) {
         const hasTextSelection = Boolean(window.getSelection?.()?.toString());
