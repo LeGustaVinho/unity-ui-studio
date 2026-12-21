@@ -39,6 +39,7 @@ import { FontPickerField } from './pickers/FontPickerField';
 import { NodePickerField } from './pickers/NodePickerField';
 import { ScreenPickerField } from './pickers/ScreenPickerField';
 import { getOrderedScreenAlternatives } from '../../utils/assetPicker';
+import { ScrubNumberField, ScrubNumberInput } from './ScrubNumberInput';
 
 const TEXT_ANCHOR_GRID: TextAnchor[] = [
   'UpperLeft',
@@ -252,20 +253,14 @@ const PaddingEditor: React.FC<{
       </span>
       <div className="grid grid-cols-4 gap-1">
         {(['left', 'right', 'top', 'bottom'] as const).map((side) => (
-          <label
+          <ScrubNumberField
             key={side}
-            className="flex flex-col bg-zinc-900 border border-zinc-700/80 rounded px-1.5 py-0.5"
-          >
-            <span className="text-[9px] uppercase text-zinc-500">
-              {t(`common.${side}` as TranslationKey)[0]}
-            </span>
-            <input
-              type="number"
-              value={padding[side]}
-              onChange={(e) => onChange(side, Number(e.target.value) || 0)}
-              className="w-full bg-transparent text-xs text-zinc-100 font-mono focus:outline-none"
-            />
-          </label>
+            label={t(`common.${side}` as TranslationKey)[0]}
+            layout="stacked-box"
+            integer
+            value={padding[side]}
+            onChange={(v) => onChange(side, Math.round(v))}
+          />
         ))}
       </div>
     </div>
@@ -329,13 +324,13 @@ const OptionalLayoutNumberRow: React.FC<{
         <span>{label}</span>
       </label>
       {isSet ? (
-        <input
-          type="number"
+        <ScrubNumberInput
           min={0}
           step={step}
+          dragSpeed={step < 1 ? 0.01 : 1}
           value={value}
-          onChange={(e) => onChange(Math.max(0, Number(e.target.value) || 0))}
-          className="w-20 bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-right font-mono text-xs text-zinc-100"
+          onChange={(v) => onChange(Math.max(0, v))}
+          className="w-20 bg-zinc-900 border border-zinc-700 hover:border-zinc-600 focus:border-blue-500 focus:outline-none rounded px-2 py-0.5 text-right font-mono text-xs text-zinc-100"
         />
       ) : (
         <span className="text-[10px] text-zinc-500 italic">
@@ -887,24 +882,17 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
                   className="accent-blue-500"
                 />
               </label>
-              <label className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-zinc-400">
-                  {t('components.image.ppuMultiplier')}
-                </span>
-                <input
-                  type="number"
-                  step={0.1}
-                  min={0.05}
-                  value={component.pixelsPerUnitMultiplier}
-                  onChange={(e) =>
-                    upd(
-                      'pixelsPerUnitMultiplier',
-                      Math.max(0.05, Number(e.target.value) || 1)
-                    )
-                  }
-                  className="w-20 bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-right font-mono"
-                />
-              </label>
+              <ScrubNumberField
+                label={t('components.image.ppuMultiplier')}
+                layout="row"
+                step={0.1}
+                min={0.05}
+                dragSpeed={0.02}
+                value={component.pixelsPerUnitMultiplier}
+                onChange={(v) =>
+                  upd('pixelsPerUnitMultiplier', Math.max(0.05, v))
+                }
+              />
             </>
           )}
 
@@ -986,20 +974,14 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
           />
 
           <div className="grid grid-cols-2 gap-2">
-            <label className="space-y-1">
-              <span className="text-[11px] text-zinc-400">
-                {t('components.tmp.fontSize')}
-              </span>
-              <input
-                type="number"
-                min={6}
-                value={component.fontSize}
-                onChange={(e) =>
-                  upd('fontSize', Math.max(6, Number(e.target.value) || 24))
-                }
-                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
-              />
-            </label>
+            <ScrubNumberField
+              label={t('components.tmp.fontSize')}
+              layout="stacked"
+              min={6}
+              dragSpeed={0.5}
+              value={component.fontSize}
+              onChange={(v) => upd('fontSize', Math.max(6, v))}
+            />
             <label className="space-y-1">
               <span className="text-[11px] text-zinc-400">
                 {t('components.tmp.overflow')}
@@ -1516,21 +1498,16 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
                   ['height', 'H'],
                 ] as const
               ).map(([field, lbl]) => (
-                <label
+                <ScrubNumberField
                   key={field}
-                  className="flex flex-col bg-zinc-900 border border-zinc-700/80 rounded px-1.5 py-0.5"
-                >
-                  <span className="text-[9px] uppercase text-zinc-500">{lbl}</span>
-                  <input
-                    type="number"
-                    step={0.05}
-                    value={component.uvRect[field]}
-                    onChange={(e) =>
-                      upd(`uvRect.${field}`, Number(e.target.value) || 0)
-                    }
-                    className="w-full bg-transparent text-xs text-zinc-100 font-mono focus:outline-none"
-                  />
-                </label>
+                  label={lbl}
+                  layout="stacked-box"
+                  step={0.05}
+                  dragSpeed={0.005}
+                  precision={3}
+                  value={component.uvRect[field]}
+                  onChange={(v) => upd(`uvRect.${field}`, v)}
+                />
               ))}
             </div>
           </div>
@@ -1802,21 +1779,16 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
             </div>
           </div>
 
-          <label className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">
-              {t('components.dropdown.alphaFadeSpeed')}
-            </span>
-            <input
-              type="number"
-              min={0}
-              step={0.05}
-              value={component.alphaFadeSpeed}
-              onChange={(e) =>
-                upd('alphaFadeSpeed', Math.max(0, Number(e.target.value) || 0))
-              }
-              className="w-20 bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-right font-mono"
-            />
-          </label>
+          <ScrubNumberField
+            label={t('components.dropdown.alphaFadeSpeed')}
+            layout="row"
+            min={0}
+            step={0.05}
+            dragSpeed={0.005}
+            precision={3}
+            value={component.alphaFadeSpeed}
+            onChange={(v) => upd('alphaFadeSpeed', Math.max(0, v))}
+          />
 
           <div className="space-y-1.5 pt-1 border-t border-zinc-800/80">
             <NodePickerField
@@ -1863,19 +1835,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
           </label>
           {component.overrideSorting && (
             <>
-              <label className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-zinc-400">
-                  {t('canvasSettings.sortOrder')}
-                </span>
-                <input
-                  type="number"
-                  value={component.sortingOrder}
-                  onChange={(e) =>
-                    upd('sortingOrder', Math.round(Number(e.target.value) || 0))
-                  }
-                  className="w-24 bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-right font-mono"
-                />
-              </label>
+              <ScrubNumberField
+                label={t('canvasSettings.sortOrder')}
+                layout="row"
+                integer
+                dragSpeed={0.25}
+                value={component.sortingOrder}
+                onChange={(v) => upd('sortingOrder', Math.round(v))}
+                inputClassName="w-24 bg-zinc-900 border rounded px-2 py-0.5 text-right font-mono text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
+              />
               <label className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-zinc-400">
                   {t('components.canvas.sortingLayer')}
@@ -1979,24 +1947,32 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
             </select>
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">{t('common.min')}</span>
-              <input
-                type="number"
-                value={component.minValue}
-                onChange={(e) => upd('minValue', Number(e.target.value))}
-                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
-              />
-            </label>
-            <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">{t('common.max')}</span>
-              <input
-                type="number"
-                value={component.maxValue}
-                onChange={(e) => upd('maxValue', Number(e.target.value))}
-                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
-              />
-            </label>
+            <ScrubNumberField
+              label={t('common.min')}
+              layout="stacked"
+              containerClassName="space-y-0.5"
+              labelClassName="block text-[10px] text-zinc-400 hover:text-zinc-200 select-none cursor-ew-resize"
+              integer={component.wholeNumbers}
+              step={component.wholeNumbers ? 1 : 0.1}
+              dragSpeed={component.wholeNumbers ? 0.5 : 0.1}
+              value={component.minValue}
+              onChange={(v) =>
+                upd('minValue', component.wholeNumbers ? Math.round(v) : v)
+              }
+            />
+            <ScrubNumberField
+              label={t('common.max')}
+              layout="stacked"
+              containerClassName="space-y-0.5"
+              labelClassName="block text-[10px] text-zinc-400 hover:text-zinc-200 select-none cursor-ew-resize"
+              integer={component.wholeNumbers}
+              step={component.wholeNumbers ? 1 : 0.1}
+              dragSpeed={component.wholeNumbers ? 0.5 : 0.1}
+              value={component.maxValue}
+              onChange={(v) =>
+                upd('maxValue', component.wholeNumbers ? Math.round(v) : v)
+              }
+            />
           </div>
           <label className="block space-y-1">
             <div className="flex justify-between text-[11px] text-zinc-400">
@@ -2063,15 +2039,14 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
                 {t('components.input.contentType.EmailAddress')}
               </option>
             </select>
-            <input
-              type="number"
+            <ScrubNumberInput
               min={0}
+              integer
+              dragSpeed={0.5}
               value={component.characterLimit}
-              onChange={(e) =>
-                upd('characterLimit', Math.max(0, Number(e.target.value) || 0))
-              }
+              onChange={(v) => upd('characterLimit', Math.max(0, Math.round(v)))}
               title={t('components.input.charLimitTooltip')}
-              className="bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
+              className="bg-zinc-900 border border-zinc-700 hover:border-zinc-600 focus:border-blue-500 focus:outline-none rounded px-2 py-1 font-mono text-xs text-zinc-100"
             />
           </div>
         </div>
@@ -2442,17 +2417,12 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
             onChangeAll={(next) => upd('padding', next)}
           />
 
-          <label className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">
-              {t('components.layout.spacing')}
-            </span>
-            <input
-              type="number"
-              value={component.spacing}
-              onChange={(e) => upd('spacing', Number(e.target.value) || 0)}
-              className="w-20 bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-right font-mono"
-            />
-          </label>
+          <ScrubNumberField
+            label={t('components.layout.spacing')}
+            layout="row"
+            value={component.spacing}
+            onChange={(v) => upd('spacing', v)}
+          />
 
           <AlignmentGridPicker
             value={component.childAlignment}
@@ -2567,56 +2537,40 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
           />
 
           <div className="grid grid-cols-2 gap-2">
-            <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">
-                {t('components.grid.cellWidth')}
-              </span>
-              <input
-                type="number"
-                min={1}
-                value={component.cellSize.x}
-                onChange={(e) =>
-                  upd('cellSize.x', Math.max(1, Number(e.target.value) || 100))
-                }
-                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
-              />
-            </label>
-            <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">
-                {t('components.grid.cellHeight')}
-              </span>
-              <input
-                type="number"
-                min={1}
-                value={component.cellSize.y}
-                onChange={(e) =>
-                  upd('cellSize.y', Math.max(1, Number(e.target.value) || 100))
-                }
-                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
-              />
-            </label>
-            <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">
-                {t('components.grid.spacingX')}
-              </span>
-              <input
-                type="number"
-                value={component.spacing.x}
-                onChange={(e) => upd('spacing.x', Number(e.target.value) || 0)}
-                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
-              />
-            </label>
-            <label className="space-y-0.5">
-              <span className="text-[10px] text-zinc-400">
-                {t('components.grid.spacingY')}
-              </span>
-              <input
-                type="number"
-                value={component.spacing.y}
-                onChange={(e) => upd('spacing.y', Number(e.target.value) || 0)}
-                className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
-              />
-            </label>
+            <ScrubNumberField
+              label={t('components.grid.cellWidth')}
+              layout="stacked"
+              containerClassName="space-y-0.5"
+              labelClassName="block text-[10px] text-zinc-400 hover:text-zinc-200 select-none cursor-ew-resize"
+              min={1}
+              value={component.cellSize.x}
+              onChange={(v) => upd('cellSize.x', Math.max(1, v))}
+            />
+            <ScrubNumberField
+              label={t('components.grid.cellHeight')}
+              layout="stacked"
+              containerClassName="space-y-0.5"
+              labelClassName="block text-[10px] text-zinc-400 hover:text-zinc-200 select-none cursor-ew-resize"
+              min={1}
+              value={component.cellSize.y}
+              onChange={(v) => upd('cellSize.y', Math.max(1, v))}
+            />
+            <ScrubNumberField
+              label={t('components.grid.spacingX')}
+              layout="stacked"
+              containerClassName="space-y-0.5"
+              labelClassName="block text-[10px] text-zinc-400 hover:text-zinc-200 select-none cursor-ew-resize"
+              value={component.spacing.x}
+              onChange={(v) => upd('spacing.x', v)}
+            />
+            <ScrubNumberField
+              label={t('components.grid.spacingY')}
+              layout="stacked"
+              containerClassName="space-y-0.5"
+              labelClassName="block text-[10px] text-zinc-400 hover:text-zinc-200 select-none cursor-ew-resize"
+              value={component.spacing.y}
+              onChange={(v) => upd('spacing.y', v)}
+            />
           </div>
 
           <div className="grid grid-cols-2 gap-2">
@@ -2685,23 +2639,17 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
           </div>
 
           {component.constraint !== 'Flexible' && (
-            <label className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-zinc-400">
-                {t('components.grid.constraintCount')}
-              </span>
-              <input
-                type="number"
-                min={1}
-                value={component.constraintCount}
-                onChange={(e) =>
-                  upd(
-                    'constraintCount',
-                    Math.max(1, Math.round(Number(e.target.value) || 1))
-                  )
-                }
-                className="w-20 bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-right font-mono"
-              />
-            </label>
+            <ScrubNumberField
+              label={t('components.grid.constraintCount')}
+              layout="row"
+              min={1}
+              integer
+              dragSpeed={0.15}
+              value={component.constraintCount}
+              onChange={(v) =>
+                upd('constraintCount', Math.max(1, Math.round(v)))
+              }
+            />
           )}
         </div>
       )}
@@ -2761,19 +2709,15 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
                 step={0.1}
                 onChange={(v) => upd('flexibleHeight', v)}
               />
-              <label className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] text-zinc-400">
-                  {t('components.layoutElement.priority')}
-                </span>
-                <input
-                  type="number"
-                  value={component.layoutPriority}
-                  onChange={(e) =>
-                    upd('layoutPriority', Math.round(Number(e.target.value) || 1))
-                  }
-                  className="w-20 bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-right font-mono"
-                />
-              </label>
+              <ScrubNumberField
+                label={t('components.layoutElement.priority')}
+                layout="row"
+                containerClassName="flex items-center justify-between gap-2 pt-1"
+                integer
+                dragSpeed={0.2}
+                value={component.layoutPriority}
+                onChange={(v) => upd('layoutPriority', Math.round(v))}
+              />
             </div>
           )}
         </div>
@@ -2917,21 +2861,17 @@ export const ComponentInspectorCard: React.FC<ComponentCardProps> = React.memo((
               </option>
             </select>
           </div>
-          <label className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400">
-              {t('components.arf.aspectRatio')}
-            </span>
-            <input
-              type="number"
-              min={0.05}
-              step={0.05}
-              value={Number(component.aspectRatio.toFixed(3))}
-              onChange={(e) =>
-                upd('aspectRatio', Math.max(0.05, Number(e.target.value) || 1))
-              }
-              className="w-24 bg-zinc-900 border border-zinc-700 rounded px-2 py-0.5 text-right font-mono"
-            />
-          </label>
+          <ScrubNumberField
+            label={t('components.arf.aspectRatio')}
+            layout="row"
+            min={0.05}
+            step={0.05}
+            dragSpeed={0.01}
+            precision={3}
+            value={component.aspectRatio}
+            onChange={(v) => upd('aspectRatio', Math.max(0.05, v))}
+            inputClassName="w-24 bg-zinc-900 border rounded px-2 py-0.5 text-right font-mono text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
+          />
           <div className="flex items-center gap-1">
             {(
               [

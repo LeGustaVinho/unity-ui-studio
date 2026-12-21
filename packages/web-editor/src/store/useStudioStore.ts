@@ -633,6 +633,9 @@ export interface StudioState {
 
   // History
   pushHistorySnapshot: (snapshot?: UIStudioProject) => void;
+  beginHistoryBatch: () => void;
+  endHistoryBatch: () => void;
+  cancelHistoryBatch: () => void;
   undo: () => void;
   redo: () => void;
   commitProject: (
@@ -1014,6 +1017,8 @@ let lastSavedProjectRef: UIStudioProject | null = null;
 let cachedUnityCatalogSummary: UnitySyncCatalogSummary | null = null;
 let activeLoadId: string | null = null;
 let loadingDismissTimer: ReturnType<typeof setTimeout> | null = null;
+let historyBatchActive = false;
+let historyBatchSnapshot: UIStudioProject | null = null;
 
 function collectReferencedAssetsFromProject(
   project: UIStudioProject,
@@ -2649,12 +2654,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
         draft.updatedAt = new Date().toISOString();
       });
       if (next === current) return;
+      const skipHistory = Boolean(options?.skipHistory) || historyBatchActive;
       set((s) => ({
         project: next,
-        past: options?.skipHistory
+        past: skipHistory
           ? s.past
           : [...s.past.slice(-MAX_HISTORY + 1), current],
-        future: options?.skipHistory ? s.future : [],
+        future: skipHistory ? s.future : [],
       }));
       scheduleAutoSave();
     },
@@ -2667,7 +2673,54 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }));
     },
 
+    beginHistoryBatch: () => {
+      if (!historyBatchActive) {
+        historyBatchActive = true;
+        historyBatchSnapshot = get().project;
+      }
+    },
+
+    endHistoryBatch: () => {
+      if (!historyBatchActive) return;
+      const snap = historyBatchSnapshot;
+      historyBatchActive = false;
+      historyBatchSnapshot = null;
+      if (snap && snap !== get().project) {
+        set((s) => ({
+          past: [...s.past.slice(-MAX_HISTORY + 1), snap],
+          future: [],
+        }));
+      }
+    },
+
+    cancelHistoryBatch: () => {
+      if (!historyBatchActive) return;
+      const snap = historyBatchSnapshot;
+      historyBatchActive = false;
+      historyBatchSnapshot = null;
+      if (snap && snap !== get().project) {
+        set({ project: snap });
+        scheduleAutoSave();
+      }
+    },
+
     undo: () => {
+      if (historyBatchActive) {
+        const snap = historyBatchSnapshot;
+        historyBatchActive = false;
+        historyBatchSnapshot = null;
+        if (snap && snap !== get().project) {
+          const current = get().project;
+          set((s) => ({
+            project: snap,
+            future: [current, ...s.future.slice(0, MAX_HISTORY - 1)],
+          }));
+          scheduleAutoSave();
+          return;
+        }
+      }
+      historyBatchActive = false;
+      historyBatchSnapshot = null;
       const { past, project, future, selectedNodeIds } = get();
       if (past.length === 0) return;
       const prev = past[past.length - 1];
@@ -2721,6 +2774,9 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     redo: () => {
+      if (historyBatchActive) {
+        get().endHistoryBatch();
+      }
       const { past, project, future, selectedNodeIds, activeScreenId, activeAlternativeId, selectedScreenIds } = get();
       if (future.length === 0) return;
       const next = future[0];

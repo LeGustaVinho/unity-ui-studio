@@ -5,6 +5,7 @@ import {
   SpriteAtlasAsset,
 } from '@unity-ui-studio/schema';
 import {
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -18,8 +19,12 @@ import {
   ImagePlus,
   Layers,
   List,
+  Monitor,
+  RectangleHorizontal,
+  RectangleVertical,
   Scissors,
   Search,
+  Square,
   Star,
   Upload,
   X,
@@ -27,8 +32,13 @@ import {
 import { useStudioStore } from '../../../store/useStudioStore';
 import { openContextMenuFromEvent } from '../../../store/useContextMenuStore';
 import { copyTextToClipboard } from '../../../utils/clipboard';
-import { useI18n } from '../../../i18n';
+import { type TranslationKey, useI18n } from '../../../i18n';
 import { SpriteThumbnail } from '../../common/SpriteThumbnail';
+import { HighlightedText } from '../../layout/HierarchyFilterBar';
+import {
+  getAssetBackdropClass,
+  ROLE_CHIP_META,
+} from '../../layout/AssetFilterBar';
 import { FloatingPickerPopover } from './FloatingPickerPopover';
 import {
   AssetFolderNode,
@@ -46,6 +56,15 @@ import {
   recordRecentPickedId,
   SpriteSortMode,
 } from '../../../utils/assetPicker';
+import {
+  AssetBackdropMode,
+  AssetUsageFilter,
+  buildAssetUsageIndex,
+  classifySpriteVisualRoles,
+  createEmptyAssetUsageIndex,
+  SpriteShapeFilter,
+  SpriteVisualRole,
+} from '../../../utils/assetSearch';
 
 type SpriteViewMode = 'grid-compact' | 'grid-large' | 'list';
 
@@ -84,6 +103,8 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
 }) => {
   const { t } = useI18n();
   const projectId = useStudioStore((s) => s.project.id);
+  const activeScreenId = useStudioStore((s) => s.activeScreenId);
+  const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
   const spritesById = useStudioStore((s) => s.project.assets.sprites);
   const spriteAtlasesMap = useStudioStore(
     (s) => s.project.assets.spriteAtlases
@@ -105,14 +126,37 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [onlyNineSlice, setOnlyNineSlice] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<AssetSourceFilter>('all');
+  const [usageFilter, setUsageFilter] = useState<AssetUsageFilter>('all');
+  const [visualRole, setVisualRole] = useState<SpriteVisualRole | 'all'>('all');
+  const [shapeFilter, setShapeFilter] = useState<SpriteShapeFilter>('all');
   const [sortMode, setSortMode] = useState<SpriteSortMode>('favorites-first');
   const [viewMode, setViewMode] = useState<SpriteViewMode>('grid-compact');
+  const [backdropMode, setBackdropMode] = useState<AssetBackdropMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('uistudio_assets_backdrop');
+      if (saved === 'checker' || saved === 'dark' || saved === 'light') {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'checker';
+  });
   const [groupByFolder, setGroupByFolder] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [visibleLimit, setVisibleLimit] = useState(BATCH_SIZE);
   const [hoveredSpriteId, setHoveredSpriteId] = useState<string | null>(null);
   const [focusedIdx, setFocusedIdx] = useState(-1);
   const [recentIds, setRecentIds] = useState<string[]>([]);
+
+  const usageIndex = useMemo(() => {
+    if (!open) return createEmptyAssetUsageIndex();
+    return buildAssetUsageIndex(
+      useStudioStore.getState().project,
+      activeScreenId,
+      activeAlternativeId
+    );
+  }, [open, activeScreenId, activeAlternativeId, spritesById]);
 
   const allSprites = useMemo(
     () => (open ? Object.values(spritesById) : []),
@@ -163,22 +207,46 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
     if (!open) return;
     setVisibleLimit(BATCH_SIZE);
     setFocusedIdx(-1);
-  }, [open, query, atlasFilter, onlyFavorites, onlyNineSlice, sourceFilter, sortMode]);
+  }, [
+    open,
+    query,
+    atlasFilter,
+    onlyFavorites,
+    onlyNineSlice,
+    sourceFilter,
+    usageFilter,
+    visualRole,
+    shapeFilter,
+    sortMode,
+  ]);
 
-  const favoriteSpriteCount = useMemo(
-    () =>
-      open
-        ? allSprites.filter((sp) =>
-            favoriteKeys.has(makeAssetFavoriteKey('sprite', sp.id))
-          ).length
-        : 0,
-    [open, allSprites, favoriteKeys]
-  );
+  const pickerFacetCounts = useMemo(() => {
+    const roles: Record<SpriteVisualRole, number> = {
+      buttons: 0,
+      icons: 0,
+      panels: 0,
+      backgrounds: 0,
+      bars: 0,
+      cards: 0,
+    };
+    let favCount = 0;
+    let nineCount = 0;
+    let usedProject = 0;
+    let usedScreen = 0;
+    if (open) {
+      for (const sp of allSprites) {
+        if (favoriteKeys.has(makeAssetFavoriteKey('sprite', sp.id))) favCount++;
+        if (hasNineSliceBorder(sp)) nineCount++;
+        if ((usageIndex.spriteProjectCount.get(sp.id) ?? 0) > 0) usedProject++;
+        if ((usageIndex.spriteScreenCount.get(sp.id) ?? 0) > 0) usedScreen++;
+        for (const r of classifySpriteVisualRoles(sp)) roles[r]++;
+      }
+    }
+    return { favCount, nineCount, usedProject, usedScreen, roles };
+  }, [open, allSprites, favoriteKeys, usageIndex]);
 
-  const nineSliceCount = useMemo(
-    () => (open ? allSprites.filter((sp) => hasNineSliceBorder(sp)).length : 0),
-    [open, allSprites]
-  );
+  const favoriteSpriteCount = pickerFacetCounts.favCount;
+  const nineSliceCount = pickerFacetCounts.nineCount;
 
   const filteredSprites = useMemo(
     () =>
@@ -189,6 +257,10 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
             onlyFavorites,
             onlyNineSlice,
             sourceFilter,
+            usageFilter,
+            visualRole,
+            shapeFilter,
+            usageIndex,
             sortMode,
             favoriteKeys,
             recentIds,
@@ -203,6 +275,10 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
       onlyFavorites,
       onlyNineSlice,
       sourceFilter,
+      usageFilter,
+      visualRole,
+      shapeFilter,
+      usageIndex,
       sortMode,
       favoriteKeys,
       recentIds,
@@ -374,6 +450,9 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
     (onlyFavorites ? 1 : 0) +
     (onlyNineSlice ? 1 : 0) +
     (sourceFilter !== 'all' ? 1 : 0) +
+    (usageFilter !== 'all' ? 1 : 0) +
+    (visualRole !== 'all' ? 1 : 0) +
+    (shapeFilter !== 'all' ? 1 : 0) +
     (atlasFilter !== 'all' ? 1 : 0);
 
   const resetFilters = () => {
@@ -382,6 +461,9 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
     setOnlyFavorites(false);
     setOnlyNineSlice(false);
     setSourceFilter('all');
+    setUsageFilter('all');
+    setVisualRole('all');
+    setShapeFilter('all');
   };
 
   const openSpriteTriggerMenu = (e: React.MouseEvent) => {
@@ -534,7 +616,9 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
                 : 'bg-zinc-900/70 border-zinc-800/80 hover:border-zinc-600 hover:bg-zinc-800/60'
           }`}
         >
-          <div className="w-9 h-9 rounded checkerboard-bg border border-zinc-700/70 p-0.5 shrink-0 flex items-center justify-center overflow-hidden">
+          <div
+            className={`w-9 h-9 rounded border border-zinc-700/70 p-0.5 shrink-0 flex items-center justify-center overflow-hidden ${getAssetBackdropClass(backdropMode)}`}
+          >
             <SpriteThumbnail
               url={sp.url}
               alt={sp.name}
@@ -545,11 +629,16 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] font-medium text-zinc-100 truncate">
-                {sp.name}
+                <HighlightedText text={sp.name} query={query} />
               </span>
               {is9Slice && (
                 <span className="px-1 py-0.2 rounded bg-emerald-600/80 text-[8px] font-bold text-white shrink-0">
                   9-Slice
+                </span>
+              )}
+              {(usageIndex.spriteProjectCount.get(sp.id) ?? 0) > 0 && (
+                <span className="px-1 py-0.2 rounded bg-indigo-600/35 border border-indigo-400/40 text-[8px] font-mono text-indigo-200 shrink-0">
+                  ×{usageIndex.spriteProjectCount.get(sp.id)}
                 </span>
               )}
               {owningAtlas && (
@@ -608,7 +697,7 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
         }`}
       >
         <div
-          className={`${thumbHeightClass} w-full checkerboard-bg flex items-center justify-center p-1.5 overflow-hidden`}
+          className={`${thumbHeightClass} w-full ${getAssetBackdropClass(backdropMode)} flex items-center justify-center p-1.5 overflow-hidden`}
         >
           <SpriteThumbnail
             url={sp.url}
@@ -617,11 +706,18 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
             iconClassName="w-4 h-4"
           />
         </div>
-        {is9Slice && (
-          <span className="absolute top-1 left-1 px-1 py-0.2 rounded bg-emerald-600/90 text-[8px] font-bold text-white leading-tight">
-            9S
-          </span>
-        )}
+        <div className="absolute top-1 left-1 flex items-center gap-0.5">
+          {is9Slice && (
+            <span className="px-1 py-0.2 rounded bg-emerald-600/90 text-[8px] font-bold text-white leading-tight">
+              9S
+            </span>
+          )}
+          {(usageIndex.spriteProjectCount.get(sp.id) ?? 0) > 0 && (
+            <span className="px-1 py-0.2 rounded bg-indigo-600/90 text-[8px] font-mono font-bold text-white leading-tight">
+              ×{usageIndex.spriteProjectCount.get(sp.id)}
+            </span>
+          )}
+        </div>
         <button
           type="button"
           onClick={(e) => {
@@ -639,7 +735,7 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
         </button>
         <div className="px-1.5 py-1 bg-zinc-900/95 border-t border-zinc-800/80">
           <div className="text-[10px] text-zinc-200 truncate text-center leading-tight">
-            {displayName}
+            <HighlightedText text={displayName} query={query} />
           </div>
           {viewMode === 'grid-large' && (
             <div className="text-[9px] text-zinc-500 text-center font-mono mt-0.5">
@@ -979,6 +1075,41 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <div
+              className="flex items-center bg-zinc-900 border border-zinc-800 rounded p-0.5 gap-0.5"
+              title={t('assets.backdrop.label')}
+            >
+              {(
+                [
+                  ['checker', t('assets.backdrop.checker')],
+                  ['dark', t('assets.backdrop.dark')],
+                  ['light', t('assets.backdrop.light')],
+                ] as const
+              ).map(([mode, tooltip]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  title={tooltip}
+                  onClick={() => {
+                    setBackdropMode(mode);
+                    try {
+                      window.localStorage.setItem('uistudio_assets_backdrop', mode);
+                    } catch {
+                      // ignore storage errors
+                    }
+                  }}
+                  className={`p-0.5 rounded cursor-pointer transition ${
+                    backdropMode === mode
+                      ? 'ring-1 ring-blue-400 bg-zinc-700'
+                      : 'opacity-65 hover:opacity-100'
+                  }`}
+                >
+                  <span
+                    className={`w-3 h-3 rounded-[2px] border border-zinc-500/80 block ${getAssetBackdropClass(mode)}`}
+                  />
+                </button>
+              ))}
+            </div>
             <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded p-0.5">
               {(
                 [
@@ -1046,6 +1177,7 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
               onChange={(e) => setSortMode(e.target.value as SpriteSortMode)}
               className="bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1.5 text-[11px] text-zinc-200 focus:outline-none focus:border-blue-500"
             >
+              <option value="most-used">{t('picker.sort.mostUsed')}</option>
               <option value="favorites-first">{t('picker.sort.favorites')}</option>
               <option value="recent">{t('picker.sort.recent')}</option>
               <option value="name-asc">{t('picker.sort.nameAsc')}</option>
@@ -1098,6 +1230,46 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
 
           {/* Filter Chips Row */}
           <div className="flex items-center flex-wrap gap-1">
+            {(pickerFacetCounts.usedScreen > 0 ||
+              usageFilter === 'used-screen') && (
+              <button
+                type="button"
+                onClick={() =>
+                  setUsageFilter((u) =>
+                    u === 'used-screen' ? 'all' : 'used-screen'
+                  )
+                }
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] border cursor-pointer transition ${
+                  usageFilter === 'used-screen'
+                    ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-200'
+                    : 'bg-zinc-900 border-zinc-700/80 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Monitor className="w-2.5 h-2.5 text-cyan-400" />
+                {t('assets.filters.usage.usedScreen')} ({pickerFacetCounts.usedScreen})
+              </button>
+            )}
+
+            {(pickerFacetCounts.usedProject > 0 ||
+              usageFilter === 'used-project') && (
+              <button
+                type="button"
+                onClick={() =>
+                  setUsageFilter((u) =>
+                    u === 'used-project' ? 'all' : 'used-project'
+                  )
+                }
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] border cursor-pointer transition ${
+                  usageFilter === 'used-project'
+                    ? 'bg-indigo-500/25 border-indigo-400/70 text-indigo-200'
+                    : 'bg-zinc-900 border-zinc-700/80 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <CheckSquare className="w-2.5 h-2.5 text-indigo-400" />
+                {t('assets.filters.usage.usedProject')} ({pickerFacetCounts.usedProject})
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setOnlyFavorites((v) => !v)}
@@ -1171,6 +1343,86 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
             )}
           </div>
 
+          {/* Visual Role & Proportion Discovery Row */}
+          {(() => {
+            const visibleRoles = ROLE_CHIP_META.filter(
+              (m) => pickerFacetCounts.roles[m.id] > 0 || visualRole === m.id
+            );
+            return (
+              <div className="flex items-center flex-wrap gap-1">
+                {visibleRoles.map((meta) => {
+                  const active = visualRole === meta.id;
+                  return (
+                    <button
+                      key={`sp-role-${meta.id}`}
+                      type="button"
+                      onClick={() =>
+                        setVisualRole((cur) =>
+                          cur === meta.id ? 'all' : meta.id
+                        )
+                      }
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] border cursor-pointer transition ${
+                        active
+                          ? meta.activeClass
+                          : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {meta.icon}
+                      <span>{t(meta.labelKey)}</span>
+                      <span className="text-[9px] font-mono opacity-75">
+                        {pickerFacetCounts.roles[meta.id]}
+                      </span>
+                    </button>
+                  );
+                })}
+                {visibleRoles.length > 0 && (
+                  <span
+                    className="w-px h-3.5 bg-zinc-800 mx-0.5"
+                    aria-hidden="true"
+                  />
+                )}
+                {(
+                  [
+                    [
+                      'square',
+                      'assets.filters.shape.square',
+                      <Square className="w-2.5 h-2.5" key="sq" />,
+                    ],
+                    [
+                      'wide',
+                      'assets.filters.shape.wide',
+                      <RectangleHorizontal className="w-2.5 h-2.5" key="wd" />,
+                    ],
+                    [
+                      'tall',
+                      'assets.filters.shape.tall',
+                      <RectangleVertical className="w-2.5 h-2.5" key="tl" />,
+                    ],
+                  ] as const
+                ).map(([sh, key, icon]) => {
+                  const active = shapeFilter === sh;
+                  return (
+                    <button
+                      key={`sp-shape-${sh}`}
+                      type="button"
+                      onClick={() =>
+                        setShapeFilter((cur) => (cur === sh ? 'all' : sh))
+                      }
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] border cursor-pointer transition ${
+                        active
+                          ? 'bg-blue-500/20 border-blue-400/70 text-blue-100'
+                          : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {icon}
+                      <span>{t(key as TranslationKey)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
           {groupByFolder && allFolderIds.length > 0 && (
             <div className="flex items-center justify-between text-[10px] text-zinc-400 px-0.5">
               <span>
@@ -1229,7 +1481,7 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
                         onClick={() => commitPick(sp.id, false)}
                         onDoubleClick={() => commitPick(sp.id, true)}
                         onMouseEnter={() => setHoveredSpriteId(sp.id)}
-                        className={`w-11 h-11 rounded-lg checkerboard-bg border p-1 shrink-0 flex items-center justify-center cursor-pointer transition ${
+                        className={`w-11 h-11 rounded-lg ${getAssetBackdropClass(backdropMode)} border p-1 shrink-0 flex items-center justify-center cursor-pointer transition ${
                           selected
                             ? 'border-blue-400 ring-1 ring-blue-400/60'
                             : 'border-zinc-700/80 hover:border-zinc-400'
@@ -1331,6 +1583,12 @@ export const SpritePickerField: React.FC<SpritePickerFieldProps> = React.memo(({
                   {inspectedAtlas && (
                     <span className="text-[9px] px-1 rounded bg-cyan-500/20 text-cyan-300 truncate max-w-[110px]">
                       {inspectedAtlas.name}
+                    </span>
+                  )}
+                  {(usageIndex.spriteProjectCount.get(inspectedSprite.id) ?? 0) >
+                    0 && (
+                    <span className="text-[9px] px-1 rounded bg-indigo-500/25 text-indigo-200 font-mono shrink-0">
+                      ×{usageIndex.spriteProjectCount.get(inspectedSprite.id)}
                     </span>
                   )}
                 </div>

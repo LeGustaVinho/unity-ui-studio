@@ -38,6 +38,14 @@ body,
   background: #52525b;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 /* Subtle dot canvas background */
 .studio-canvas-bg {
   background-color: #121316;

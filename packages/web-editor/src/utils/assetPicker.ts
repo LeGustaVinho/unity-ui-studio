@@ -11,21 +11,44 @@ import {
   UINode,
 } from '@unity-ui-studio/schema';
 import { extractFolderSegments } from './assetFolders';
+import {
+  AssetSourceFilter,
+  AssetUsageFilter,
+  AssetUsageIndex,
+  buildSpriteToAtlasesMap,
+  classifySpriteVisualRoles,
+  FontFormatFilter,
+  getFontStyleHints,
+  getSpriteShape,
+  getSpriteSizeTier,
+  hasNineSliceBorder,
+  isPsdAtlas,
+  matchesAssetQuery,
+  SpriteShapeFilter,
+  SpriteSizeTier,
+  SpriteVisualRole,
+} from './assetSearch';
+
+export {
+  buildSpriteToAtlasesMap,
+  hasNineSliceBorder,
+  isPsdAtlas,
+  type AssetSourceFilter,
+  type FontFormatFilter,
+};
 
 // ---------------------------------------------------------------------------
 // Sprite Helpers, Filtering & Sorting
 // ---------------------------------------------------------------------------
 
 export type SpriteSortMode =
+  | 'most-used'
   | 'favorites-first'
   | 'recent'
   | 'name-asc'
   | 'name-desc'
   | 'size-desc'
   | 'size-asc';
-
-export type AssetSourceFilter = 'all' | 'unity-sync' | 'local';
-export type FontFormatFilter = 'all' | 'ttf' | 'otf' | 'woff2';
 
 export interface SpriteFilterOptions {
   query?: string;
@@ -34,43 +57,15 @@ export interface SpriteFilterOptions {
   onlyFavorites?: boolean;
   onlyNineSlice?: boolean;
   sourceFilter?: AssetSourceFilter;
+  usageFilter?: AssetUsageFilter;
+  visualRole?: SpriteVisualRole | 'all';
+  shapeFilter?: SpriteShapeFilter;
+  sizeTier?: SpriteSizeTier;
+  usageIndex?: AssetUsageIndex;
   sortMode?: SpriteSortMode;
   favoriteKeys?: Set<string>;
   recentIds?: string[];
   atlases?: SpriteAtlasAsset[];
-}
-
-export function hasNineSliceBorder(sprite: SpriteAsset): boolean {
-  return (
-    sprite.border.left > 0 ||
-    sprite.border.right > 0 ||
-    sprite.border.top > 0 ||
-    sprite.border.bottom > 0
-  );
-}
-
-export function isPsdAtlas(atlas: SpriteAtlasAsset): boolean {
-  return (
-    atlas.id.startsWith('unity_psd_') ||
-    /\.ps[db]$/i.test(atlas.unityAssetPath ?? atlas.path ?? '')
-  );
-}
-
-export function buildSpriteToAtlasesMap(
-  atlases: SpriteAtlasAsset[]
-): Map<string, SpriteAtlasAsset[]> {
-  const map = new Map<string, SpriteAtlasAsset[]>();
-  for (const atlas of atlases) {
-    for (const sid of atlas.spriteIds) {
-      let list = map.get(sid);
-      if (!list) {
-        list = [];
-        map.set(sid, list);
-      }
-      list.push(atlas);
-    }
-  }
-  return map;
 }
 
 export function getSpriteFolderPath(sprite: SpriteAsset): string {
@@ -89,6 +84,11 @@ export function filterAndSortSprites(
     onlyFavorites = false,
     onlyNineSlice = false,
     sourceFilter = 'all',
+    usageFilter = 'all',
+    visualRole = 'all',
+    shapeFilter = 'all',
+    sizeTier = 'all',
+    usageIndex,
     sortMode = 'favorites-first',
     favoriteKeys,
     recentIds = [],
@@ -117,8 +117,7 @@ export function filterAndSortSprites(
     }
   }
 
-  const normalizedQuery = query.trim().toLowerCase();
-  const tokens = normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : [];
+  const hasQuery = query.trim().length > 0;
 
   const filtered = pool.filter((sp) => {
     if (onlyFavorites) {
@@ -131,20 +130,40 @@ export function filterAndSortSprites(
     if (sourceFilter !== 'all' && sp.source !== sourceFilter) {
       return false;
     }
-    if (tokens.length > 0) {
+    if (usageFilter !== 'all' && usageIndex) {
+      const projCount = usageIndex.spriteProjectCount.get(sp.id) ?? 0;
+      const scrCount = usageIndex.spriteScreenCount.get(sp.id) ?? 0;
+      if (usageFilter === 'used-project' && projCount === 0) return false;
+      if (usageFilter === 'used-screen' && scrCount === 0) return false;
+      if (usageFilter === 'unused' && projCount > 0) return false;
+    }
+    if (shapeFilter !== 'all' && getSpriteShape(sp) !== shapeFilter) {
+      return false;
+    }
+    if (sizeTier !== 'all' && getSpriteSizeTier(sp) !== sizeTier) {
+      return false;
+    }
+    const roles =
+      visualRole !== 'all' || hasQuery
+        ? classifySpriteVisualRoles(sp)
+        : undefined;
+    if (visualRole !== 'all' && roles && !roles.includes(visualRole)) {
+      return false;
+    }
+    if (hasQuery) {
       const owningAtlases = spriteToAtlases.get(sp.id) ?? [];
-      const haystack = [
-        sp.name,
-        sp.unitySpriteName ?? '',
-        sp.unityAssetPath ?? '',
-        sp.path ?? '',
-        ...owningAtlases.map((a) => a.name),
-      ]
-        .join(' ')
-        .toLowerCase();
-      for (const token of tokens) {
-        if (!haystack.includes(token)) return false;
-      }
+      const res = matchesAssetQuery(query, {
+        name: sp.name,
+        folderPath: sp.unityAssetPath ?? sp.path,
+        atlasNames: owningAtlases.map((a) => a.name),
+        extraTerms: [
+          sp.unitySpriteName ?? '',
+          `${sp.width}x${sp.height}`,
+          hasNineSliceBorder(sp) ? '9slice nineslice sliced' : '',
+        ],
+        roles,
+      });
+      if (!res.matched) return false;
     }
     return true;
   });
@@ -158,6 +177,15 @@ export function filterAndSortSprites(
 
   const sorted = [...filtered];
   sorted.sort((a, b) => {
+    if (sortMode === 'most-used' && usageIndex) {
+      const ua = usageIndex.spriteProjectCount.get(a.id) ?? 0;
+      const ub = usageIndex.spriteProjectCount.get(b.id) ?? 0;
+      if (ub !== ua) return ub - ua;
+      const sa = usageIndex.spriteScreenCount.get(a.id) ?? 0;
+      const sb = usageIndex.spriteScreenCount.get(b.id) ?? 0;
+      if (sb !== sa) return sb - sa;
+      return a.name.localeCompare(b.name);
+    }
     if (sortMode === 'favorites-first') {
       const fa = isFav(a) ? 0 : 1;
       const fb = isFav(b) ? 0 : 1;
@@ -196,6 +224,9 @@ export interface FontFilterOptions {
   onlyFavorites?: boolean;
   formatFilter?: FontFormatFilter;
   sourceFilter?: AssetSourceFilter;
+  usageFilter?: AssetUsageFilter;
+  usageIndex?: AssetUsageIndex;
+  sortMode?: 'favorites-first' | 'most-used' | 'name-asc';
   favoriteKeys?: Set<string>;
 }
 
@@ -208,11 +239,13 @@ export function filterAndSortFonts(
     onlyFavorites = false,
     formatFilter = 'all',
     sourceFilter = 'all',
+    usageFilter = 'all',
+    usageIndex,
+    sortMode = 'favorites-first',
     favoriteKeys,
   } = options;
 
-  const normalizedQuery = query.trim().toLowerCase();
-  const tokens = normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : [];
+  const hasQuery = query.trim().length > 0;
 
   const filtered = fonts.filter((f) => {
     if (onlyFavorites) {
@@ -224,19 +257,20 @@ export function filterAndSortFonts(
     if (sourceFilter !== 'all' && f.source !== sourceFilter) {
       return false;
     }
-    if (tokens.length > 0) {
-      const haystack = [
-        f.name,
-        f.familyName,
-        f.unityAssetPath ?? '',
-        f.path ?? '',
-        f.format,
-      ]
-        .join(' ')
-        .toLowerCase();
-      for (const token of tokens) {
-        if (!haystack.includes(token)) return false;
-      }
+    if (usageFilter !== 'all' && usageIndex) {
+      const projCount = usageIndex.fontProjectCount.get(f.id) ?? 0;
+      const scrCount = usageIndex.fontScreenCount.get(f.id) ?? 0;
+      if (usageFilter === 'used-project' && projCount === 0) return false;
+      if (usageFilter === 'used-screen' && scrCount === 0) return false;
+      if (usageFilter === 'unused' && projCount > 0) return false;
+    }
+    if (hasQuery) {
+      const res = matchesAssetQuery(query, {
+        name: f.name,
+        folderPath: f.unityAssetPath ?? f.path,
+        extraTerms: [f.familyName, f.format, ...getFontStyleHints(f)],
+      });
+      if (!res.matched) return false;
     }
     return true;
   });
@@ -245,9 +279,17 @@ export function filterAndSortFonts(
     favoriteKeys?.has(makeAssetFavoriteKey('font', f.id)) ?? false;
 
   return [...filtered].sort((a, b) => {
-    const fa = isFav(a) ? 0 : 1;
-    const fb = isFav(b) ? 0 : 1;
-    if (fa !== fb) return fa - fb;
+    if (sortMode === 'most-used' && usageIndex) {
+      const ua = usageIndex.fontProjectCount.get(a.id) ?? 0;
+      const ub = usageIndex.fontProjectCount.get(b.id) ?? 0;
+      if (ub !== ua) return ub - ua;
+      return a.name.localeCompare(b.name);
+    }
+    if (sortMode === 'favorites-first') {
+      const fa = isFav(a) ? 0 : 1;
+      const fb = isFav(b) ? 0 : 1;
+      if (fa !== fb) return fa - fb;
+    }
     return a.name.localeCompare(b.name);
   });
 }

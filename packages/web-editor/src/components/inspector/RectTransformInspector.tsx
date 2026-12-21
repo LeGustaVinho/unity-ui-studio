@@ -20,6 +20,7 @@ import {
 import { type TranslationKey, useI18n } from '../../i18n';
 import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
 import { copyTextToClipboard } from '../../utils/clipboard';
+import { ScrubNumberField } from './ScrubNumberInput';
 
 interface RectTransformInspectorProps {
   nodeId: string;
@@ -34,26 +35,38 @@ const NumField: React.FC<{
   label: string;
   value: number;
   step?: number;
+  min?: number;
+  max?: number;
+  dragSpeed?: number;
+  precision?: number;
   disabled?: boolean;
   onChange: (v: number) => void;
-}> = React.memo(({ label, value, step = 1, disabled, onChange }) => (
-  <label className="flex items-center bg-zinc-900 border border-zinc-700/80 rounded px-1.5 py-1 gap-1.5 focus-within:border-blue-500">
-    <span className="text-[10px] text-zinc-400 font-medium shrink-0 select-none">
-      {label}
-    </span>
-    <input
-      type="number"
+}> = React.memo(
+  ({
+    label,
+    value,
+    step = 1,
+    min,
+    max,
+    dragSpeed,
+    precision = 2,
+    disabled,
+    onChange,
+  }) => (
+    <ScrubNumberField
+      label={label}
+      layout="inline"
+      value={value}
       step={step}
+      min={min}
+      max={max}
+      dragSpeed={dragSpeed}
+      precision={precision}
       disabled={disabled}
-      value={Number.isFinite(value) ? Number(value.toFixed(2)) : 0}
-      onChange={(e) => {
-        const n = Number(e.target.value);
-        if (Number.isFinite(n)) onChange(n);
-      }}
-      className="w-full bg-transparent text-right text-xs text-zinc-100 font-mono focus:outline-none disabled:opacity-40"
+      onChange={onChange}
     />
-  </label>
-));
+  )
+);
 
 export const RectTransformInspector: React.FC<RectTransformInspectorProps> = React.memo(({
   nodeId,
@@ -512,6 +525,7 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = Rea
               />
               <NumField
                 label="W"
+                min={1}
                 value={lockW && computed ? computed.width : rt.sizeDelta.x}
                 disabled={lockW}
                 onChange={(v) =>
@@ -554,6 +568,7 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = Rea
               />
               <NumField
                 label="H"
+                min={1}
                 value={lockH && computed ? computed.height : rt.sizeDelta.y}
                 disabled={lockH}
                 onChange={(v) =>
@@ -583,6 +598,10 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = Rea
               <NumField
                 label="Min X"
                 step={0.05}
+                min={0}
+                max={rt.anchorMax.x}
+                dragSpeed={0.005}
+                precision={3}
                 value={rt.anchorMin.x}
                 disabled={lockedFullScreen}
                 onChange={(v) =>
@@ -596,6 +615,10 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = Rea
               <NumField
                 label="Min Y"
                 step={0.05}
+                min={0}
+                max={rt.anchorMax.y}
+                dragSpeed={0.005}
+                precision={3}
                 value={rt.anchorMin.y}
                 disabled={lockedFullScreen}
                 onChange={(v) =>
@@ -609,6 +632,10 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = Rea
               <NumField
                 label="Max X"
                 step={0.05}
+                min={rt.anchorMin.x}
+                max={1}
+                dragSpeed={0.005}
+                precision={3}
                 value={rt.anchorMax.x}
                 disabled={lockedFullScreen}
                 onChange={(v) =>
@@ -621,6 +648,10 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = Rea
               <NumField
                 label="Max Y"
                 step={0.05}
+                min={rt.anchorMin.y}
+                max={1}
+                dragSpeed={0.005}
+                precision={3}
                 value={rt.anchorMax.y}
                 disabled={lockedFullScreen}
                 onChange={(v) =>
@@ -640,6 +671,10 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = Rea
         <NumField
           label="Piv X"
           step={0.1}
+          min={0}
+          max={1}
+          dragSpeed={0.005}
+          precision={3}
           value={rt.pivot.x}
           disabled={lockedFullScreen}
           onChange={(v) =>
@@ -649,6 +684,10 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = Rea
         <NumField
           label="Piv Y"
           step={0.1}
+          min={0}
+          max={1}
+          dragSpeed={0.005}
+          precision={3}
           value={rt.pivot.y}
           disabled={lockedFullScreen}
           onChange={(v) =>
@@ -667,6 +706,8 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = Rea
           <NumField
             label="SX"
             step={0.1}
+            dragSpeed={0.01}
+            precision={3}
             value={rt.scale.x}
             disabled={lockedFullScreen}
             onChange={(v) =>
@@ -679,6 +720,8 @@ export const RectTransformInspector: React.FC<RectTransformInspectorProps> = Rea
           <NumField
             label="SY"
             step={0.1}
+            dragSpeed={0.01}
+            precision={3}
             value={rt.scale.y}
             disabled={lockedFullScreen}
             onChange={(v) =>

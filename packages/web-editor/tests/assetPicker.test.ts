@@ -300,4 +300,90 @@ describe('assetPicker screen grouping & recent storage', () => {
     recordRecentPickedId('proj1', 'sprite', 'b', 3, storage);
     expect(getRecentPickedIds('proj1', 'sprite', storage)).toEqual(['b', 'd', 'c']);
   });
+
+  it('supports most-used sort, usage/role/shape filters, and bilingual synonyms in sprite & font pickers', () => {
+    const spBtn: SpriteAsset = {
+      id: 'sp_btn',
+      name: 'btn_play',
+      path: 'assets/sprites/btn_play.png',
+      width: 240,
+      height: 80,
+      pixelsPerUnit: 100,
+      border: { left: 10, right: 10, top: 10, bottom: 10 },
+      pivot: { x: 0.5, y: 0.5 },
+      source: 'unity-sync',
+    };
+    const spIco: SpriteAsset = {
+      id: 'sp_ico',
+      name: 'ico_gem',
+      path: 'assets/sprites/ico_gem.png',
+      width: 64,
+      height: 64,
+      pixelsPerUnit: 100,
+      border: { left: 0, right: 0, top: 0, bottom: 0 },
+      pivot: { x: 0.5, y: 0.5 },
+      source: 'unity-sync',
+    };
+    const usageIndex = {
+      spriteProjectCount: new Map([
+        ['sp_btn', 5],
+        ['sp_ico', 1],
+      ]),
+      spriteScreenCount: new Map([['sp_btn', 2]]),
+      fontProjectCount: new Map([['f_bold', 4]]),
+      fontScreenCount: new Map([['f_bold', 1]]),
+      templateProjectCount: new Map(),
+      templateScreenCount: new Map(),
+      atlasProjectCount: new Map(),
+      atlasScreenCount: new Map(),
+    };
+
+    const byMostUsed = filterAndSortSprites([spIco, spBtn], {
+      sortMode: 'most-used',
+      usageIndex,
+    });
+    expect(byMostUsed.map((s) => s.id)).toEqual(['sp_btn', 'sp_ico']);
+
+    const byScreen = filterAndSortSprites([spIco, spBtn], {
+      usageFilter: 'used-screen',
+      usageIndex,
+    });
+    expect(byScreen.map((s) => s.id)).toEqual(['sp_btn']);
+
+    const bySynonym = filterAndSortSprites([spIco, spBtn], {
+      query: 'botão',
+    });
+    expect(bySynonym.map((s) => s.id)).toEqual(['sp_btn']);
+
+    const byRoleShape = filterAndSortSprites([spIco, spBtn], {
+      visualRole: 'icons',
+      shapeFilter: 'square',
+    });
+    expect(byRoleShape.map((s) => s.id)).toEqual(['sp_ico']);
+
+    const fonts: FontAsset[] = [
+      {
+        id: 'f_light',
+        name: 'Nunito-Light',
+        familyName: 'Nunito',
+        path: 'assets/fonts/Nunito-Light.ttf',
+        format: 'ttf',
+        source: 'local',
+      },
+      {
+        id: 'f_bold',
+        name: 'Nunito-Bold',
+        familyName: 'Nunito',
+        path: 'assets/fonts/Nunito-Bold.ttf',
+        format: 'ttf',
+        source: 'unity-sync',
+      },
+    ];
+    const boldRes = filterAndSortFonts(fonts, {
+      query: 'negrito',
+      usageFilter: 'used-project',
+      usageIndex,
+    });
+    expect(boldRes.map((f) => f.id)).toEqual(['f_bold']);
+  });
 });

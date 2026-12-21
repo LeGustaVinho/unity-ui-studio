@@ -103,4 +103,89 @@ describe('Canvas Undo/Redo history (move, resize, rotate)', () => {
     useStudioStore.getState().undo();
     expect(getRt().rotationZ).toBe(0);
   });
+
+  it('batches multi-frame inspector scrub edits into a single undo step and supports cancel rollback', () => {
+    const store = useStudioStore.getState();
+    const nodeId = store.addWidgetNode('TMP_Text', undefined, { x: 20, y: 30 });
+    expect(nodeId).toBeTruthy();
+
+    const getPosX = () => {
+      const s = useStudioStore.getState();
+      return s.project.screens[s.activeScreenId!].nodes[nodeId!].rectTransform
+        .anchoredPosition.x;
+    };
+    const getFontSize = () => {
+      const s = useStudioStore.getState();
+      const comp = s.project.screens[s.activeScreenId!].nodes[
+        nodeId!
+      ].components.find((c) => c.type === 'TMP_Text');
+      return comp && comp.type === 'TMP_Text' ? comp.fontSize : 0;
+    };
+
+    const initialFontSize = getFontSize();
+    const pastLenBefore = useStudioStore.getState().past.length;
+
+    // 1. Scrubbing Pos X across 3 frames -> 1 single undo entry
+    useStudioStore.getState().beginHistoryBatch();
+    useStudioStore.getState().updateNodeRectTransform(nodeId!, (rt) => ({
+      ...rt,
+      anchoredPosition: { ...rt.anchoredPosition, x: 40 },
+    }));
+    useStudioStore.getState().updateNodeRectTransform(nodeId!, (rt) => ({
+      ...rt,
+      anchoredPosition: { ...rt.anchoredPosition, x: 75 },
+    }));
+    useStudioStore.getState().updateNodeRectTransform(nodeId!, (rt) => ({
+      ...rt,
+      anchoredPosition: { ...rt.anchoredPosition, x: 120 },
+    }));
+    useStudioStore.getState().endHistoryBatch();
+
+    expect(getPosX()).toBe(120);
+    expect(useStudioStore.getState().past.length).toBe(pastLenBefore + 1);
+
+    useStudioStore.getState().undo();
+    expect(getPosX()).toBe(20);
+    useStudioStore.getState().redo();
+    expect(getPosX()).toBe(120);
+
+    // 2. Scrubbing TMP_Text fontSize via updateNodeComponent -> 1 single undo entry
+    const pastLenBeforeFont = useStudioStore.getState().past.length;
+    useStudioStore.getState().beginHistoryBatch();
+    useStudioStore.getState().updateNodeComponent(nodeId!, 'TMP_Text', 'fontSize', 30);
+    useStudioStore.getState().updateNodeComponent(nodeId!, 'TMP_Text', 'fontSize', 42);
+    useStudioStore.getState().updateNodeComponent(nodeId!, 'TMP_Text', 'fontSize', 56);
+    useStudioStore.getState().endHistoryBatch();
+
+    expect(getFontSize()).toBe(56);
+    expect(useStudioStore.getState().past.length).toBe(pastLenBeforeFont + 1);
+    useStudioStore.getState().undo();
+    expect(getFontSize()).toBe(initialFontSize);
+
+    // 3. Cancel batch (Escape mid-drag) restores pre-drag state with zero history entry
+    const pastLenBeforeCancel = useStudioStore.getState().past.length;
+    useStudioStore.getState().beginHistoryBatch();
+    useStudioStore.getState().updateCanvasConfig({ sortingOrder: 9 });
+    useStudioStore.getState().updateCanvasConfig({ sortingOrder: 15 });
+    expect(useStudioStore.getState().project.canvasConfig.sortingOrder).toBe(15);
+    useStudioStore.getState().cancelHistoryBatch();
+
+    expect(useStudioStore.getState().project.canvasConfig.sortingOrder).toBe(0);
+    expect(useStudioStore.getState().past.length).toBe(pastLenBeforeCancel);
+
+    // 4. No-op batch pushes nothing
+    useStudioStore.getState().beginHistoryBatch();
+    useStudioStore.getState().endHistoryBatch();
+    expect(useStudioStore.getState().past.length).toBe(pastLenBeforeCancel);
+
+    // 5. Undo invoked while a batch is active reverts directly to pre-batch snapshot and enables Redo
+    useStudioStore.getState().beginHistoryBatch();
+    useStudioStore.getState().updateCanvasConfig({ sortingOrder: 7 });
+    useStudioStore.getState().updateCanvasConfig({ sortingOrder: 12 });
+    expect(useStudioStore.getState().project.canvasConfig.sortingOrder).toBe(12);
+    useStudioStore.getState().undo();
+    expect(useStudioStore.getState().project.canvasConfig.sortingOrder).toBe(0);
+    useStudioStore.getState().redo();
+    expect(useStudioStore.getState().project.canvasConfig.sortingOrder).toBe(12);
+  });
 });

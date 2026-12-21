@@ -7,6 +7,7 @@ import {
   UiScaleMode,
 } from '@unity-ui-studio/schema';
 import { useI18n } from '../../i18n';
+import { ScrubNumberField } from './ScrubNumberInput';
 
 interface CanvasSettingsFieldsProps {
   config: CanvasScalerConfig;
@@ -76,56 +77,39 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
         </label>
 
         <div className="grid grid-cols-2 gap-2">
-          <label className="space-y-1">
-            <span className="text-zinc-400 text-[11px]">
-              {t('canvasSettings.sortOrder')}
-            </span>
-            <input
-              type="number"
-              value={sortingOrder}
-              onChange={(e) =>
-                onChange({ sortingOrder: Math.round(Number(e.target.value) || 0) })
-              }
-              className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100 font-mono"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="text-zinc-400 text-[11px]">
-              {t('canvasSettings.targetDisplay')}
-            </span>
-            <input
-              type="number"
-              min={0}
-              max={7}
-              value={targetDisplay}
-              onChange={(e) =>
-                onChange({
-                  targetDisplay: Math.min(
-                    7,
-                    Math.max(0, Math.round(Number(e.target.value) || 0))
-                  ),
-                })
-              }
-              className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-zinc-100 font-mono"
-            />
-          </label>
+          <ScrubNumberField
+            label={t('canvasSettings.sortOrder')}
+            layout="stacked"
+            integer
+            dragSpeed={0.25}
+            value={sortingOrder}
+            onChange={(v) => onChange({ sortingOrder: Math.round(v) })}
+          />
+          <ScrubNumberField
+            label={t('canvasSettings.targetDisplay')}
+            layout="stacked"
+            min={0}
+            max={7}
+            integer
+            dragSpeed={0.1}
+            value={targetDisplay}
+            onChange={(v) =>
+              onChange({
+                targetDisplay: Math.min(7, Math.max(0, Math.round(v))),
+              })
+            }
+          />
         </div>
 
         {renderMode === 'ScreenSpaceCamera' && (
-          <label className="flex items-center justify-between gap-2">
-            <span className="text-zinc-400 text-[11px]">
-              {t('canvasSettings.planeDistance')}
-            </span>
-            <input
-              type="number"
-              min={1}
-              value={planeDistance}
-              onChange={(e) =>
-                onChange({ planeDistance: Math.max(1, Number(e.target.value) || 100) })
-              }
-              className="w-24 bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-right text-zinc-100 font-mono"
-            />
-          </label>
+          <ScrubNumberField
+            label={t('canvasSettings.planeDistance')}
+            layout="row"
+            min={1}
+            value={planeDistance}
+            onChange={(v) => onChange({ planeDistance: Math.max(1, v) })}
+            inputClassName="w-24 bg-zinc-900 border rounded px-2 py-1 text-right text-zinc-100 font-mono focus:outline-none focus:border-blue-500"
+          />
         )}
       </div>
 
@@ -159,21 +143,16 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
         </label>
 
         {config.uiScaleMode === 'ConstantPixelSize' && (
-          <label className="flex items-center justify-between gap-2">
-            <span className="text-zinc-400 text-[11px]">
-              {t('canvasSettings.scaleFactor')}
-            </span>
-            <input
-              type="number"
-              min={0.1}
-              step={0.1}
-              value={config.scaleFactor}
-              onChange={(e) =>
-                onChange({ scaleFactor: Math.max(0.1, Number(e.target.value) || 1) })
-              }
-              className="w-24 bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-right text-zinc-100 font-mono"
-            />
-          </label>
+          <ScrubNumberField
+            label={t('canvasSettings.scaleFactor')}
+            layout="row"
+            min={0.1}
+            step={0.1}
+            dragSpeed={0.02}
+            value={config.scaleFactor}
+            onChange={(v) => onChange({ scaleFactor: Math.max(0.1, v) })}
+            inputClassName="w-24 bg-zinc-900 border rounded px-2 py-1 text-right text-zinc-100 font-mono focus:outline-none focus:border-blue-500"
+          />
         )}
 
         {config.uiScaleMode === 'ScaleWithScreenSize' && (
@@ -183,40 +162,38 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
                 {t('canvasSettings.referenceResolution')}
               </span>
               <div className="grid grid-cols-2 gap-2">
-                <label className="flex items-center gap-1 bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
-                  <span className="text-[10px] text-zinc-500">X</span>
-                  <input
-                    type="number"
-                    min={100}
-                    value={config.referenceResolution.x}
-                    onChange={(e) =>
-                      onChange({
-                        referenceResolution: {
-                          ...config.referenceResolution,
-                          x: Math.max(100, Number(e.target.value) || 1080),
-                        },
-                      })
-                    }
-                    className="w-full bg-transparent text-zinc-100 font-mono focus:outline-none"
-                  />
-                </label>
-                <label className="flex items-center gap-1 bg-zinc-900 border border-zinc-700 rounded px-2 py-1">
-                  <span className="text-[10px] text-zinc-500">Y</span>
-                  <input
-                    type="number"
-                    min={100}
-                    value={config.referenceResolution.y}
-                    onChange={(e) =>
-                      onChange({
-                        referenceResolution: {
-                          ...config.referenceResolution,
-                          y: Math.max(100, Number(e.target.value) || 1920),
-                        },
-                      })
-                    }
-                    className="w-full bg-transparent text-zinc-100 font-mono focus:outline-none"
-                  />
-                </label>
+                <ScrubNumberField
+                  label="X"
+                  layout="inline"
+                  min={100}
+                  integer
+                  dragSpeed={2}
+                  value={config.referenceResolution.x}
+                  onChange={(v) =>
+                    onChange({
+                      referenceResolution: {
+                        ...config.referenceResolution,
+                        x: Math.max(100, Math.round(v)),
+                      },
+                    })
+                  }
+                />
+                <ScrubNumberField
+                  label="Y"
+                  layout="inline"
+                  min={100}
+                  integer
+                  dragSpeed={2}
+                  value={config.referenceResolution.y}
+                  onChange={(v) =>
+                    onChange({
+                      referenceResolution: {
+                        ...config.referenceResolution,
+                        y: Math.max(100, Math.round(v)),
+                      },
+                    })
+                  }
+                />
               </div>
               <div className="grid grid-cols-2 gap-1 pt-0.5">
                 {REF_PRESETS.map((p) => (
@@ -314,61 +291,38 @@ export const CanvasSettingsFields: React.FC<CanvasSettingsFieldsProps> = ({
               </select>
             </label>
             <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className="text-zinc-400 text-[11px]">
-                  {t('canvasSettings.fallbackDpi')}
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  value={config.fallbackScreenDPI}
-                  onChange={(e) =>
-                    onChange({
-                      fallbackScreenDPI: Math.max(1, Number(e.target.value) || 96),
-                    })
-                  }
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="text-zinc-400 text-[11px]">
-                  {t('canvasSettings.defaultSpriteDpi')}
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  value={config.defaultSpriteDPI}
-                  onChange={(e) =>
-                    onChange({
-                      defaultSpriteDPI: Math.max(1, Number(e.target.value) || 96),
-                    })
-                  }
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 font-mono"
-                />
-              </label>
+              <ScrubNumberField
+                label={t('canvasSettings.fallbackDpi')}
+                layout="stacked"
+                min={1}
+                value={config.fallbackScreenDPI}
+                onChange={(v) =>
+                  onChange({ fallbackScreenDPI: Math.max(1, v) })
+                }
+              />
+              <ScrubNumberField
+                label={t('canvasSettings.defaultSpriteDpi')}
+                layout="stacked"
+                min={1}
+                value={config.defaultSpriteDPI}
+                onChange={(v) =>
+                  onChange({ defaultSpriteDPI: Math.max(1, v) })
+                }
+              />
             </div>
           </>
         )}
 
-        <label className="flex items-center justify-between gap-2">
-          <span className="text-zinc-400 text-[11px]">
-            {t('canvasSettings.referencePpu')}
-          </span>
-          <input
-            type="number"
-            min={1}
-            value={config.referencePixelsPerUnit}
-            onChange={(e) =>
-              onChange({
-                referencePixelsPerUnit: Math.max(
-                  1,
-                  Number(e.target.value) || 100
-                ),
-              })
-            }
-            className="w-24 bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-right text-zinc-100 font-mono"
-          />
-        </label>
+        <ScrubNumberField
+          label={t('canvasSettings.referencePpu')}
+          layout="row"
+          min={1}
+          value={config.referencePixelsPerUnit}
+          onChange={(v) =>
+            onChange({ referencePixelsPerUnit: Math.max(1, v) })
+          }
+          inputClassName="w-24 bg-zinc-900 border rounded px-2 py-1 text-right text-zinc-100 font-mono focus:outline-none focus:border-blue-500"
+        />
       </div>
     </div>
   );

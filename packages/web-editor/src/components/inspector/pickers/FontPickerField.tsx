@@ -2,6 +2,7 @@ import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'r
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { FontAsset, makeAssetFavoriteKey } from '@unity-ui-studio/schema';
 import {
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -9,6 +10,7 @@ import {
   Folder,
   FolderOpen,
   FolderTree,
+  Monitor,
   Search,
   Star,
   Type,
@@ -19,6 +21,7 @@ import { useStudioStore } from '../../../store/useStudioStore';
 import { openContextMenuFromEvent } from '../../../store/useContextMenuStore';
 import { copyTextToClipboard } from '../../../utils/clipboard';
 import { useI18n } from '../../../i18n';
+import { HighlightedText } from '../../layout/HierarchyFilterBar';
 import { FloatingPickerPopover } from './FloatingPickerPopover';
 import {
   ensureFontLoaded,
@@ -36,6 +39,11 @@ import {
   getRecentPickedIds,
   recordRecentPickedId,
 } from '../../../utils/assetPicker';
+import {
+  AssetUsageFilter,
+  buildAssetUsageIndex,
+  createEmptyAssetUsageIndex,
+} from '../../../utils/assetSearch';
 
 export interface FontPickerFieldProps {
   label?: string;
@@ -67,6 +75,8 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = React.memo(({
   useFontLoadVersion();
 
   const projectId = useStudioStore((s) => s.project.id);
+  const activeScreenId = useStudioStore((s) => s.activeScreenId);
+  const activeAlternativeId = useStudioStore((s) => s.activeAlternativeId);
   const fontsById = useStudioStore((s) => s.project.assets.fonts);
   const favorites = useStudioStore((s) => s.project.assets.favorites);
   const toggleFavoriteAsset = useStudioStore((s) => s.toggleFavoriteAsset);
@@ -86,10 +96,23 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = React.memo(({
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [formatFilter, setFormatFilter] = useState<FontFormatFilter>('all');
   const [sourceFilter, setSourceFilter] = useState<AssetSourceFilter>('all');
+  const [usageFilter, setUsageFilter] = useState<AssetUsageFilter>('all');
+  const [sortMode, setSortMode] = useState<'favorites-first' | 'most-used'>(
+    'favorites-first'
+  );
   const [groupByFolder, setGroupByFolder] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [focusedIdx, setFocusedIdx] = useState(-1);
   const [recentIds, setRecentIds] = useState<string[]>([]);
+
+  const usageIndex = useMemo(() => {
+    if (!open) return createEmptyAssetUsageIndex();
+    return buildAssetUsageIndex(
+      useStudioStore.getState().project,
+      activeScreenId,
+      activeAlternativeId
+    );
+  }, [open, activeScreenId, activeAlternativeId, fontsById]);
 
   const allFonts = useMemo(
     () => (open ? Object.values(fontsById) : []),
@@ -133,6 +156,18 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = React.memo(({
     [open, allFonts, favoriteKeys]
   );
 
+  const fontUsageCounts = useMemo(() => {
+    let usedProject = 0;
+    let usedScreen = 0;
+    if (open) {
+      for (const f of allFonts) {
+        if ((usageIndex.fontProjectCount.get(f.id) ?? 0) > 0) usedProject++;
+        if ((usageIndex.fontScreenCount.get(f.id) ?? 0) > 0) usedScreen++;
+      }
+    }
+    return { usedProject, usedScreen };
+  }, [open, allFonts, usageIndex]);
+
   const filteredFonts = useMemo(
     () =>
       open
@@ -141,10 +176,24 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = React.memo(({
             onlyFavorites,
             formatFilter,
             sourceFilter,
+            usageFilter,
+            usageIndex,
+            sortMode,
             favoriteKeys,
           })
         : [],
-    [open, allFonts, query, onlyFavorites, formatFilter, sourceFilter, favoriteKeys]
+    [
+      open,
+      allFonts,
+      query,
+      onlyFavorites,
+      formatFilter,
+      sourceFilter,
+      usageFilter,
+      usageIndex,
+      sortMode,
+      favoriteKeys,
+    ]
   );
 
   const recentFonts = useMemo(() => {
@@ -293,12 +342,14 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = React.memo(({
   const activeFilterCount =
     (onlyFavorites ? 1 : 0) +
     (formatFilter !== 'all' ? 1 : 0) +
+    (usageFilter !== 'all' ? 1 : 0) +
     (sourceFilter !== 'all' ? 1 : 0);
 
   const resetFilters = () => {
     setQuery('');
     setOnlyFavorites(false);
     setFormatFilter('all');
+    setUsageFilter('all');
     setSourceFilter('all');
   };
 
@@ -366,10 +417,20 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = React.memo(({
           <div className="flex items-center gap-1.5 min-w-0">
             <Type className="w-3.5 h-3.5 text-purple-400 shrink-0" />
             <span className="text-xs font-medium text-zinc-100 truncate">
-              {f.name}
+              <HighlightedText text={f.name} query={query} />
             </span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {(usageIndex.fontProjectCount.get(f.id) ?? 0) > 0 && (
+              <span
+                title={t('assets.usage.badge', {
+                  count: usageIndex.fontProjectCount.get(f.id) ?? 0,
+                })}
+                className="text-[9px] px-1 py-0.5 rounded bg-indigo-600/35 border border-indigo-400/40 text-indigo-200 font-mono"
+              >
+                ×{usageIndex.fontProjectCount.get(f.id)}
+              </span>
+            )}
             <span className="text-[9px] uppercase px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-mono">
               {f.format}
             </span>
@@ -649,27 +710,40 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = React.memo(({
 
         {/* Search, Sample Preview Input & Filter Bar */}
         <div className="p-2.5 border-b border-zinc-800/90 space-y-2 bg-[#1a1c24] shrink-0">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              data-testid="font-picker-search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={handleSearchKeyDown}
-              placeholder={t('picker.font.searchPlaceholder')}
-              className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg pl-8 pr-7 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-purple-500"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                data-testid="font-picker-search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder={t('picker.font.searchPlaceholder')}
+                className="w-full bg-zinc-900 border border-zinc-700/80 rounded-lg pl-8 pr-7 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-purple-500"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <select
+              aria-label={t('picker.sortLabel')}
+              value={sortMode}
+              onChange={(e) =>
+                setSortMode(e.target.value as 'favorites-first' | 'most-used')
+              }
+              className="bg-zinc-900 border border-zinc-700/80 rounded-lg px-2 py-1.5 text-[11px] text-zinc-200 focus:outline-none focus:border-purple-500"
+            >
+              <option value="favorites-first">{t('picker.sort.favorites')}</option>
+              <option value="most-used">{t('picker.sort.mostUsed')}</option>
+            </select>
           </div>
 
           {/* Live sample preview input */}
@@ -685,6 +759,44 @@ export const FontPickerField: React.FC<FontPickerFieldProps> = React.memo(({
 
           {/* Filter Chips */}
           <div className="flex items-center flex-wrap gap-1">
+            {(fontUsageCounts.usedScreen > 0 ||
+              usageFilter === 'used-screen') && (
+              <button
+                type="button"
+                onClick={() =>
+                  setUsageFilter((u) =>
+                    u === 'used-screen' ? 'all' : 'used-screen'
+                  )
+                }
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] border cursor-pointer transition ${
+                  usageFilter === 'used-screen'
+                    ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-200'
+                    : 'bg-zinc-900 border-zinc-700/80 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Monitor className="w-2.5 h-2.5 text-cyan-400" />
+                {t('assets.filters.usage.usedScreen')} ({fontUsageCounts.usedScreen})
+              </button>
+            )}
+            {(fontUsageCounts.usedProject > 0 ||
+              usageFilter === 'used-project') && (
+              <button
+                type="button"
+                onClick={() =>
+                  setUsageFilter((u) =>
+                    u === 'used-project' ? 'all' : 'used-project'
+                  )
+                }
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] border cursor-pointer transition ${
+                  usageFilter === 'used-project'
+                    ? 'bg-indigo-500/25 border-indigo-400/70 text-indigo-200'
+                    : 'bg-zinc-900 border-zinc-700/80 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <CheckSquare className="w-2.5 h-2.5 text-indigo-400" />
+                {t('assets.filters.usage.usedProject')} ({fontUsageCounts.usedProject})
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setOnlyFavorites((v) => !v)}
