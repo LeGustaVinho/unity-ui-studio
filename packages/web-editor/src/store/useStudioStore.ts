@@ -1292,6 +1292,14 @@ export const useStudioStore = create<StudioState>((set, get) => {
     return { metrics, editable, expanded, layout };
   };
 
+  let bootstrapInFlight: Promise<void> | null = null;
+
+  const dismissIfCurrentLoad = (targetLoadId: string) => {
+    if (activeLoadId === targetLoadId) {
+      get().dismissProjectLoading();
+    }
+  };
+
   const beginProjectLoading = (title: string, subtitle?: string) => {
     if (loadingDismissTimer) {
       clearTimeout(loadingDismissTimer);
@@ -1795,8 +1803,17 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     bootstrap: async () => {
-      const health = await bridgeApi.checkHealth();
-      if (health?.ok) {
+      if (bootstrapInFlight) {
+        return bootstrapInFlight;
+      }
+      const runBootstrap = (async () => {
+        const loadId = beginProjectLoading(t('loading.title.startingStudio'));
+        updateProjectLoading(loadId, {
+          stage: t('loading.stage.connectingBridge'),
+          percent: 8,
+        });
+        const health = await bridgeApi.checkHealth();
+        if (health?.ok) {
         set({
           bridgeOnline: true,
           workspaceConfigured: Boolean(health.workspaceConfigured),
@@ -2078,15 +2095,14 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
         // Block loading/saving until the user explicitly declares a root folder or opens a project
         if (!health.workspaceConfigured) {
+          dismissIfCurrentLoad(loadId);
           return;
         }
 
-        const loadId = beginProjectLoading(
-          t('loading.title.openingWorkspace'),
-          health.projectsRoot ?? undefined
-        );
         try {
           updateProjectLoading(loadId, {
+            title: t('loading.title.openingWorkspace'),
+            subtitle: health.projectsRoot ?? undefined,
             stage: t('loading.stage.scanningWorkspace'),
             percent: 16,
           });
@@ -2172,12 +2188,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
 
           return;
         } catch {
-          get().dismissProjectLoading();
+          dismissIfCurrentLoad(loadId);
           // fall through to IndexedDB
         }
       }
 
       // Offline fallback: IndexedDB
+      dismissIfCurrentLoad(loadId);
       const cached = await idbLoadLatestProject();
       if (cached) {
         const featId = cached.featureOrder[0] ?? Object.keys(cached.features)[0] ?? null;
@@ -2195,6 +2212,15 @@ export const useStudioStore = create<StudioState>((set, get) => {
           saveStatus: 'offline-saved',
         });
         ensureAllFontsLoaded(cached.assets.fonts);
+      }
+      })();
+      bootstrapInFlight = runBootstrap;
+      try {
+        await runBootstrap;
+      } finally {
+        if (bootstrapInFlight === runBootstrap) {
+          bootstrapInFlight = null;
+        }
       }
     },
 

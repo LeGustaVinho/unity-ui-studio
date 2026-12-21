@@ -11,6 +11,7 @@ import {
   UIStudioProject,
   UNITY_SYNC_PROTOCOL_VERSION,
   UnityIncrementalSyncState,
+  UnityPrefabSummary,
   UnitySyncCatalog,
   UnitySyncCatalogSummary,
   UnitySyncDeltaPayload,
@@ -27,8 +28,9 @@ import {
 } from './metaParser.js';
 import { isPsdExt, PsdRasterCache } from './psdRasterizer.js';
 import {
+  getCachedTmpStyles,
   hydrateStaticSdfFontsSync,
-  loadTmpStylesFromUnityProjectSync,
+  loadTmpStylesFromUnityProject,
 } from './tmpAssetHydrator.js';
 import { normalizeUnityProjectPath } from './unityCli.js';
 import {
@@ -114,6 +116,27 @@ interface ShardedCatalogMeta {
   warnings: string[];
   lastSyncStats?: UnitySyncStats;
   prefabFiles: Record<string, string>;
+  prefabSummaries?: UnityPrefabSummary[];
+}
+
+export interface LoadCatalogOptions {
+  /**
+   * When true, reads `catalog-meta.json` (sprites, fonts, atlases, tmpStyles,
+   * prefab summaries/file map) without eagerly parsing hundreds of MB of
+   * `prefabs/*.json` shards into memory. Individual prefabs are loaded on demand.
+   */
+  metadataOnly?: boolean;
+}
+
+interface ReadCatalogDirResult {
+  catalog: UnitySyncCatalog;
+  prefabsLoaded: boolean;
+  prefabFiles: Record<string, string>;
+  prefabSummaries: UnityPrefabSummary[] | null;
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 async function runWithConcurrency<T>(
@@ -154,11 +177,21 @@ export class UnityCatalogManager {
   private guidIndex = new Map<string, UnityAssetIndexEntry>();
   private activeCatalog: UnitySyncCatalog | null = null;
   private activeSyncState: UnityIncrementalSyncState | null = null;
+  private activeCatalogDir: string | null = null;
+  private lazyPrefabFiles = new Map<string, string>();
+  private lazyPrefabSummaries: UnityPrefabSummary[] | null = null;
+  private lazyPrefabCache = new Map<string, PrefabAsset>();
+  private prefabsLoadedInMemory = true;
+  private prefabSummariesBackfillInFlight: Promise<UnityPrefabSummary[]> | null = null;
+  private allPrefabsLoadInFlight: Promise<UnitySyncCatalog | null> | null = null;
+  private catalogGeneration = 0;
   private prefabHashCache = new Map<string, string>();
   private persistedPrefabHashes = new Map<string, string>();
   private lastEditorPingAt: number | null = null;
   private rasterCache?: PsdRasterCache;
   private syncStorageRoot?: string;
+
+  private static readonly MAX_LAZY_PREFAB_CACHE = 64;
 
   constructor(rasterCache?: PsdRasterCache, syncStorageRoot?: string) {
     this.rasterCache = rasterCache;
@@ -174,9 +207,17 @@ export class UnityCatalogManager {
   }
 
   resetActiveState(): void {
+    this.catalogGeneration++;
     this.guidIndex.clear();
     this.activeCatalog = null;
     this.activeSyncState = null;
+    this.activeCatalogDir = null;
+    this.lazyPrefabFiles.clear();
+    this.lazyPrefabSummaries = null;
+    this.lazyPrefabCache.clear();
+    this.prefabsLoadedInMemory = true;
+    this.prefabSummariesBackfillInFlight = null;
+    this.allPrefabsLoadInFlight = null;
     this.prefabHashCache.clear();
     this.persistedPrefabHashes.clear();
   }
@@ -289,17 +330,18 @@ export class UnityCatalogManager {
       });
     }
 
-    // Hydrate project-level TMP_StyleSheet definitions when missing
+    // Hydrate project-level TMP_StyleSheet definitions when missing (never block sync with Assets/ walk)
     if (
       project.assets &&
       (!project.assets.tmpStyles ||
         Object.keys(project.assets.tmpStyles).length === 0)
     ) {
       const diskStyles =
-        this.activeCatalog?.tmpStyles ??
-        loadTmpStylesFromUnityProjectSync(resolvedRoot);
+        this.activeCatalog?.tmpStyles ?? getCachedTmpStyles(resolvedRoot);
       if (diskStyles && Object.keys(diskStyles).length > 0) {
         project.assets.tmpStyles = diskStyles;
+      } else {
+        void loadTmpStylesFromUnityProject(resolvedRoot).catch(() => undefined);
       }
     }
 
@@ -318,9 +360,23 @@ export class UnityCatalogManager {
       });
     }
     if (!catalog.tmpStyles || Object.keys(catalog.tmpStyles).length === 0) {
-      const diskStyles = loadTmpStylesFromUnityProjectSync(catalog.projectPath);
-      if (diskStyles && Object.keys(diskStyles).length > 0) {
-        catalog.tmpStyles = diskStyles;
+      const cachedStyles = getCachedTmpStyles(catalog.projectPath);
+      if (cachedStyles && Object.keys(cachedStyles).length > 0) {
+        catalog.tmpStyles = cachedStyles;
+      } else if (catalog.projectPath) {
+        // Warm TMP styles asynchronously without blocking Electron/Bridge startup
+        void loadTmpStylesFromUnityProject(catalog.projectPath)
+          .then((diskStyles) => {
+            if (
+              diskStyles &&
+              Object.keys(diskStyles).length > 0 &&
+              this.activeCatalog === catalog &&
+              (!catalog.tmpStyles || Object.keys(catalog.tmpStyles).length === 0)
+            ) {
+              catalog.tmpStyles = diskStyles;
+            }
+          })
+          .catch(() => undefined);
       }
     }
   }
@@ -360,14 +416,64 @@ export class UnityCatalogManager {
     }
   }
 
-  private rebuildPrefabHashes(catalog: UnitySyncCatalog): void {
-    this.prefabHashCache.clear();
+  private buildPrefabSummary(
+    prefab: PrefabAsset,
+    contentHash?: string
+  ): UnityPrefabSummary {
+    const hash =
+      contentHash ?? this.prefabHashCache.get(prefab.id) ?? hashPrefabContent(prefab);
+    this.prefabHashCache.set(prefab.id, hash);
+    return {
+      id: prefab.id,
+      name: prefab.name,
+      category: prefab.category,
+      source: prefab.source,
+      unityPrefabGuid: prefab.unityPrefabGuid,
+      unityAssetPath: prefab.unityAssetPath,
+      nodeCount: Object.keys(prefab.nodes ?? {}).length,
+      contentHash: hash,
+    };
+  }
+
+  private cacheLazyPrefab(prefab: PrefabAsset): void {
+    if (this.lazyPrefabCache.has(prefab.id)) {
+      this.lazyPrefabCache.delete(prefab.id);
+    } else if (this.lazyPrefabCache.size >= UnityCatalogManager.MAX_LAZY_PREFAB_CACHE) {
+      const oldestKey = this.lazyPrefabCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.lazyPrefabCache.delete(oldestKey);
+      }
+    }
+    this.lazyPrefabCache.set(prefab.id, prefab);
+  }
+
+  private rebuildPrefabHashes(
+    catalog: UnitySyncCatalog,
+    preserveExisting = false
+  ): void {
+    if (!preserveExisting) {
+      this.prefabHashCache.clear();
+    }
+    const validIds = new Set<string>();
     for (const p of catalog.prefabs) {
-      this.prefabHashCache.set(p.id, hashPrefabContent(p));
+      validIds.add(p.id);
+      if (!preserveExisting || !this.prefabHashCache.has(p.id)) {
+        this.prefabHashCache.set(p.id, hashPrefabContent(p));
+      }
+    }
+    if (preserveExisting) {
+      for (const key of this.prefabHashCache.keys()) {
+        if (!validIds.has(key)) {
+          this.prefabHashCache.delete(key);
+        }
+      }
     }
   }
 
-  private async readCatalogFromDir(dir: string): Promise<UnitySyncCatalog | null> {
+  private async readCatalogFromDir(
+    dir: string,
+    options?: LoadCatalogOptions
+  ): Promise<ReadCatalogDirResult | null> {
     // 1. Prefer sharded format (catalog-meta.json + prefabs/*.json) — immune to V8 512 MiB string limit
     try {
       const rawMeta = await fs.readFile(path.join(dir, 'catalog-meta.json'), 'utf8');
@@ -378,10 +484,45 @@ export class UnityCatalogManager {
         Array.isArray(meta.sprites) &&
         Array.isArray(meta.fonts)
       ) {
+        const prefabFiles = meta.prefabFiles ?? {};
+        const entries = Object.entries(prefabFiles);
+
+        if (options?.metadataOnly) {
+          const hasValidSummaries =
+            entries.length === 0 ||
+            (Array.isArray(meta.prefabSummaries) &&
+              meta.prefabSummaries.length === entries.length);
+          const prefabSummaries: UnityPrefabSummary[] | null = hasValidSummaries
+            ? entries.length === 0
+              ? []
+              : meta.prefabSummaries!
+            : null;
+
+          const catalog: UnitySyncCatalog = {
+            projectPath: meta.projectPath,
+            syncedAt: meta.syncedAt,
+            source: meta.source,
+            sprites: meta.sprites,
+            fonts: meta.fonts,
+            spriteAtlases: meta.spriteAtlases ?? [],
+            ...(meta.tmpStyles ? { tmpStyles: meta.tmpStyles } : {}),
+            prefabs: [],
+            warnings: meta.warnings ?? [],
+            ...(meta.lastSyncStats ? { lastSyncStats: meta.lastSyncStats } : {}),
+          };
+          await this.hydrateMissingSpriteRects(catalog);
+          return {
+            catalog,
+            prefabsLoaded: entries.length === 0,
+            prefabFiles,
+            prefabSummaries,
+          };
+        }
+
         const prefabsDir = path.join(dir, 'prefabs');
-        const entries = Object.entries(meta.prefabFiles ?? {});
         const loadedPrefabs: PrefabAsset[] = [];
-        await runWithConcurrency(entries, 24, async ([prefabId, fileName]) => {
+        const prefabSummaries: UnityPrefabSummary[] = [];
+        await runWithConcurrency(entries, 12, async ([prefabId, fileName]) => {
           const safeName = path.basename(fileName);
           try {
             const rawPrefab = await fs.readFile(
@@ -392,13 +533,17 @@ export class UnityCatalogManager {
             if (parsed && parsed.id) {
               loadedPrefabs.push(parsed);
               const h = hashPrefabContent(parsed);
+              this.prefabHashCache.set(parsed.id, h);
               this.persistedPrefabHashes.set(`${dir}:${prefabId}`, h);
+              prefabSummaries.push(this.buildPrefabSummary(parsed, h));
             }
           } catch {
             // Skip missing/corrupt shard
           }
+          await yieldToEventLoop();
         });
         loadedPrefabs.sort((a, b) => a.name.localeCompare(b.name));
+        prefabSummaries.sort((a, b) => a.name.localeCompare(b.name));
         const catalog: UnitySyncCatalog = {
           projectPath: meta.projectPath,
           syncedAt: meta.syncedAt,
@@ -412,8 +557,12 @@ export class UnityCatalogManager {
           ...(meta.lastSyncStats ? { lastSyncStats: meta.lastSyncStats } : {}),
         };
         await this.hydrateMissingSpriteRects(catalog);
-        this.hydrateCatalogFontsAndStyles(catalog);
-        return catalog;
+        return {
+          catalog,
+          prefabsLoaded: true,
+          prefabFiles,
+          prefabSummaries,
+        };
       }
     } catch {
       // fall back to legacy monolithic catalog.json
@@ -425,8 +574,12 @@ export class UnityCatalogManager {
       const parsed = JSON.parse(rawCat) as UnitySyncCatalog;
       if (parsed && Array.isArray(parsed.sprites) && Array.isArray(parsed.prefabs)) {
         await this.hydrateMissingSpriteRects(parsed);
-        this.hydrateCatalogFontsAndStyles(parsed);
-        return parsed;
+        return {
+          catalog: parsed,
+          prefabsLoaded: true,
+          prefabFiles: {},
+          prefabSummaries: parsed.prefabs.map((p) => this.buildPrefabSummary(p)),
+        };
       }
     } catch {
       // no cached catalog for this project yet
@@ -435,10 +588,45 @@ export class UnityCatalogManager {
     return null;
   }
 
+  private activateLoadedCatalog(
+    dir: string,
+    loaded: ReadCatalogDirResult,
+    syncState: UnityIncrementalSyncState | null
+  ): void {
+    this.catalogGeneration++;
+    this.activeCatalog = loaded.catalog;
+    this.activeSyncState = syncState;
+    this.activeCatalogDir = dir;
+    this.lazyPrefabFiles = new Map(Object.entries(loaded.prefabFiles));
+    this.lazyPrefabSummaries = loaded.prefabSummaries;
+    this.lazyPrefabCache.clear();
+    this.prefabsLoadedInMemory = loaded.prefabsLoaded;
+    this.prefabSummariesBackfillInFlight = null;
+    this.allPrefabsLoadInFlight = null;
+    this.indexCatalogAssets(loaded.catalog);
+    this.hydrateCatalogFontsAndStyles(loaded.catalog);
+    if (loaded.prefabsLoaded) {
+      this.rebuildPrefabHashes(loaded.catalog, true);
+    } else {
+      this.prefabHashCache.clear();
+      if (loaded.prefabSummaries) {
+        for (const s of loaded.prefabSummaries) {
+          if (s.contentHash) {
+            this.prefabHashCache.set(s.id, s.contentHash);
+            this.persistedPrefabHashes.set(`${dir}:${s.id}`, s.contentHash);
+          }
+        }
+      }
+    }
+  }
+
   /**
    * Loads persisted catalog + incremental sync state for a specific Unity project.
    */
-  async loadProjectState(projectPath: string): Promise<{
+  async loadProjectState(
+    projectPath: string,
+    options?: LoadCatalogOptions
+  ): Promise<{
     catalog: UnitySyncCatalog | null;
     syncState: UnityIncrementalSyncState | null;
   }> {
@@ -448,6 +636,9 @@ export class UnityCatalogManager {
         this.activeCatalog &&
         normalizeUnityProjectPath(this.activeCatalog.projectPath) ===
           normalizeUnityProjectPath(projectPath);
+      if (matchesActive && !options?.metadataOnly && !this.prefabsLoadedInMemory) {
+        await this.ensureAllPrefabsLoaded();
+      }
       return {
         catalog: matchesActive ? this.activeCatalog : null,
         syncState:
@@ -455,7 +646,7 @@ export class UnityCatalogManager {
       };
     }
 
-    const catalog = await this.readCatalogFromDir(dir);
+    const loaded = await this.readCatalogFromDir(dir, options);
     let syncState: UnityIncrementalSyncState | null = null;
 
     try {
@@ -468,17 +659,17 @@ export class UnityCatalogManager {
       // no sync state yet
     }
 
-    if (catalog) {
-      this.activeCatalog = catalog;
-      this.activeSyncState = syncState;
-      this.indexCatalogAssets(catalog);
-      this.rebuildPrefabHashes(catalog);
+    if (loaded) {
+      this.activateLoadedCatalog(dir, loaded, syncState);
     }
 
-    return { catalog, syncState };
+    return { catalog: loaded?.catalog ?? null, syncState };
   }
 
-  async loadMostRecentCachedCatalog(legacyCachePath?: string): Promise<boolean> {
+  async loadMostRecentCachedCatalog(
+    legacyCachePath?: string,
+    options?: LoadCatalogOptions
+  ): Promise<boolean> {
     if (this.syncStorageRoot) {
       try {
         const entries = await fs.readdir(this.syncStorageRoot, {
@@ -506,35 +697,52 @@ export class UnityCatalogManager {
         // Check newest caches first, preferring a catalog valid for the current OS
         // (prevents a shared/Git Windows cache from shadowing a Mac developer's local cache!)
         candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-        let fallbackParsed: { dir: string; catalog: UnitySyncCatalog } | null = null;
-        let chosen: { dir: string; catalog: UnitySyncCatalog } | null = null;
+        let fallbackParsed: { dir: string; loaded: ReadCatalogDirResult } | null =
+          null;
+        let chosen: { dir: string; loaded: ReadCatalogDirResult } | null = null;
 
         for (const cand of candidates) {
-          const parsed = await this.readCatalogFromDir(cand.dir);
-          if (!parsed) continue;
-          if (resolveLocalPlatformPath(parsed.projectPath).ok) {
-            chosen = { dir: cand.dir, catalog: parsed };
+          // Always peek metadata first so foreign-OS catalogs never trigger full prefab reads
+          const peeked = await this.readCatalogFromDir(cand.dir, {
+            metadataOnly: true,
+          });
+          if (!peeked) continue;
+          if (resolveLocalPlatformPath(peeked.catalog.projectPath).ok) {
+            const loaded = options?.metadataOnly
+              ? peeked
+              : (await this.readCatalogFromDir(cand.dir, options)) ?? peeked;
+            chosen = { dir: cand.dir, loaded };
             break;
           }
           if (!fallbackParsed) {
-            fallbackParsed = { dir: cand.dir, catalog: parsed };
+            fallbackParsed = { dir: cand.dir, loaded: peeked };
           }
         }
 
-        const selected = chosen ?? fallbackParsed;
+        let selected = chosen ?? fallbackParsed;
+        if (
+          selected &&
+          !options?.metadataOnly &&
+          !selected.loaded.prefabsLoaded
+        ) {
+          const full = await this.readCatalogFromDir(selected.dir, options);
+          if (full) {
+            selected = { dir: selected.dir, loaded: full };
+          }
+        }
+
         if (selected) {
-          this.activeCatalog = selected.catalog;
-          this.indexCatalogAssets(selected.catalog);
-          this.rebuildPrefabHashes(selected.catalog);
+          let syncState: UnityIncrementalSyncState | null = null;
           try {
             const rawState = await fs.readFile(
               path.join(selected.dir, 'sync-state.json'),
               'utf8'
             );
-            this.activeSyncState = JSON.parse(rawState) as UnityIncrementalSyncState;
+            syncState = JSON.parse(rawState) as UnityIncrementalSyncState;
           } catch {
-            this.activeSyncState = null;
+            syncState = null;
           }
+          this.activateLoadedCatalog(selected.dir, selected.loaded, syncState);
           return true;
         }
       } catch {
@@ -606,6 +814,9 @@ export class UnityCatalogManager {
         // ignore
       }
 
+      const prefabSummaries: UnityPrefabSummary[] = this.activeCatalog.prefabs.map(
+        (p) => this.buildPrefabSummary(p)
+      );
       const meta: ShardedCatalogMeta = {
         format: 'sharded-v1',
         projectPath: this.activeCatalog.projectPath,
@@ -622,12 +833,17 @@ export class UnityCatalogManager {
           ? { lastSyncStats: this.activeCatalog.lastSyncStats }
           : {}),
         prefabFiles,
+        prefabSummaries,
       };
       await fs.writeFile(
         path.join(dir, 'catalog-meta.json'),
         JSON.stringify(meta),
         'utf8'
       );
+      this.activeCatalogDir = dir;
+      this.lazyPrefabFiles = new Map(Object.entries(prefabFiles));
+      this.lazyPrefabSummaries = prefabSummaries;
+      this.prefabsLoadedInMemory = true;
 
       if (this.activeSyncState) {
         await fs.writeFile(
@@ -670,7 +886,7 @@ export class UnityCatalogManager {
     const normalizedTmpStyles =
       catalog.tmpStyles && Object.keys(catalog.tmpStyles).length > 0
         ? catalog.tmpStyles
-        : loadTmpStylesFromUnityProjectSync(catalog.projectPath);
+        : getCachedTmpStyles(catalog.projectPath);
 
     const normalized: UnitySyncCatalog = {
       ...catalog,
@@ -683,9 +899,33 @@ export class UnityCatalogManager {
       spriteAtlases: catalog.spriteAtlases ?? [],
       ...(normalizedTmpStyles ? { tmpStyles: normalizedTmpStyles } : {}),
     };
+    this.catalogGeneration++;
     this.activeCatalog = normalized;
+    this.activeCatalogDir = this.getProjectStorageDir(normalized.projectPath);
+    this.lazyPrefabFiles.clear();
+    this.lazyPrefabCache.clear();
+    this.prefabsLoadedInMemory = true;
+    this.prefabSummariesBackfillInFlight = null;
+    this.allPrefabsLoadInFlight = null;
     this.indexCatalogAssets(normalized);
     this.rebuildPrefabHashes(normalized);
+    this.lazyPrefabSummaries = normalized.prefabs.map((p) =>
+      this.buildPrefabSummary(p)
+    );
+    if (!normalizedTmpStyles && normalized.projectPath) {
+      void loadTmpStylesFromUnityProject(normalized.projectPath)
+        .then((diskStyles) => {
+          if (
+            diskStyles &&
+            Object.keys(diskStyles).length > 0 &&
+            this.activeCatalog === normalized &&
+            (!normalized.tmpStyles || Object.keys(normalized.tmpStyles).length === 0)
+          ) {
+            normalized.tmpStyles = diskStyles;
+          }
+        })
+        .catch(() => undefined);
+    }
     void this.persistActiveState();
     return normalized;
   }
@@ -700,7 +940,9 @@ export class UnityCatalogManager {
     jobId: string;
     bridgeUrl: string;
   }): Promise<UnityIncrementalRequestPayload> {
-    const { syncState } = await this.loadProjectState(options.projectPath);
+    const { syncState } = await this.loadProjectState(options.projectPath, {
+      metadataOnly: true,
+    });
     const prevHashes: Record<string, string> = {};
     const prevPaths: Record<string, string> = {};
     const knownSpriteIdsByGuid: Record<string, string[]> = {};
@@ -778,6 +1020,8 @@ export class UnityCatalogManager {
 
     if (!sameProject && !delta.fullReplace) {
       await this.loadProjectState(delta.projectPath);
+    } else if (sameProject && !delta.fullReplace && !this.prefabsLoadedInMemory) {
+      await this.ensureAllPrefabsLoaded();
     }
 
     const baseCatalog: UnitySyncCatalog =
@@ -882,6 +1126,7 @@ export class UnityCatalogManager {
     }
     for (const pr of delta.upsertedPrefabs) {
       prefabMap.set(pr.id, pr);
+      this.prefabHashCache.delete(pr.id);
     }
 
     // 4. Rebuild sync-state records with disk mtime/size fingerprints attached
@@ -936,7 +1181,7 @@ export class UnityCatalogManager {
       delta.upsertedTmpStyles && Object.keys(delta.upsertedTmpStyles).length > 0
         ? delta.upsertedTmpStyles
         : (baseCatalog.tmpStyles ??
-          loadTmpStylesFromUnityProjectSync(delta.projectPath));
+          (await loadTmpStylesFromUnityProject(delta.projectPath)));
 
     const updatedCatalog: UnitySyncCatalog = {
       projectPath: delta.projectPath,
@@ -959,7 +1204,12 @@ export class UnityCatalogManager {
 
     await this.hydrateMissingSpriteRects(updatedCatalog);
 
+    this.catalogGeneration++;
     this.activeCatalog = updatedCatalog;
+    this.lazyPrefabCache.clear();
+    this.prefabsLoadedInMemory = true;
+    this.prefabSummariesBackfillInFlight = null;
+    this.allPrefabsLoadInFlight = null;
     this.activeSyncState = {
       schemaVersion: 2,
       exporterVersion: delta.exporterVersion || UNITY_SYNC_PROTOCOL_VERSION,
@@ -971,7 +1221,7 @@ export class UnityCatalogManager {
     };
 
     this.indexCatalogAssets(updatedCatalog);
-    this.rebuildPrefabHashes(updatedCatalog);
+    this.rebuildPrefabHashes(updatedCatalog, !delta.fullReplace);
     await this.persistActiveState();
 
     return updatedCatalog;
@@ -1050,9 +1300,188 @@ export class UnityCatalogManager {
     }
   }
 
+  private async backfillPrefabSummariesFromDisk(): Promise<UnityPrefabSummary[]> {
+    if (this.lazyPrefabSummaries) return this.lazyPrefabSummaries;
+    if (!this.activeCatalog || !this.activeCatalogDir || this.lazyPrefabFiles.size === 0) {
+      return [];
+    }
+    if (this.prefabSummariesBackfillInFlight) {
+      return this.prefabSummariesBackfillInFlight;
+    }
+
+    const gen = this.catalogGeneration;
+    const dir = this.activeCatalogDir;
+    const entries = Array.from(this.lazyPrefabFiles.entries());
+    const prefabsDir = path.join(dir, 'prefabs');
+
+    const task = (async (): Promise<UnityPrefabSummary[]> => {
+      const summaries: UnityPrefabSummary[] = [];
+      // Stream prefab shards one at a time with cooperative yields so
+      // legacy catalog-meta.json files upgrade without freezing Electron or bloating RAM
+      for (const [prefabId, fileName] of entries) {
+        if (this.catalogGeneration !== gen) break;
+        const safeName = path.basename(fileName);
+        try {
+          const rawPrefab = await fs.readFile(
+            path.join(prefabsDir, safeName),
+            'utf8'
+          );
+          if (this.catalogGeneration !== gen) break;
+          await yieldToEventLoop();
+          if (this.catalogGeneration !== gen) break;
+          const parsed = JSON.parse(rawPrefab) as PrefabAsset;
+          if (parsed && parsed.id) {
+            const h = hashPrefabContent(parsed);
+            this.prefabHashCache.set(parsed.id, h);
+            this.persistedPrefabHashes.set(`${dir}:${prefabId}`, h);
+            summaries.push(this.buildPrefabSummary(parsed, h));
+          }
+        } catch {
+          // Skip missing/corrupt shard
+        }
+        await yieldToEventLoop();
+      }
+
+      if (this.catalogGeneration !== gen) {
+        return summaries;
+      }
+
+      summaries.sort((a, b) => a.name.localeCompare(b.name));
+      this.lazyPrefabSummaries = summaries;
+
+      // Persist summaries back to catalog-meta.json so subsequent launches are instant (<5ms)
+      void (async () => {
+        const metaPath = path.join(dir, 'catalog-meta.json');
+        const tmpPath = `${metaPath}.tmp-${process.pid}-${Date.now()}`;
+        let wroteTmp = false;
+        try {
+          const rawMeta = await fs.readFile(metaPath, 'utf8');
+          const parsedMeta = JSON.parse(rawMeta) as ShardedCatalogMeta;
+          if (
+            parsedMeta &&
+            parsedMeta.format === 'sharded-v1' &&
+            this.catalogGeneration === gen
+          ) {
+            parsedMeta.prefabSummaries = summaries;
+            const serialized = JSON.stringify(parsedMeta);
+            await fs.writeFile(tmpPath, serialized, 'utf8');
+            wroteTmp = true;
+            try {
+              await fs.rename(tmpPath, metaPath);
+              wroteTmp = false;
+            } catch {
+              // Windows fallback if destination is briefly locked by AV/scanner
+              await fs.writeFile(metaPath, serialized, 'utf8');
+            }
+          }
+        } catch {
+          // Non-fatal metadata backfill write error
+        } finally {
+          if (wroteTmp) {
+            await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+          }
+        }
+      })();
+
+      return summaries;
+    })();
+
+    this.prefabSummariesBackfillInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.prefabSummariesBackfillInFlight === task) {
+        this.prefabSummariesBackfillInFlight = null;
+      }
+    }
+  }
+
+  async ensureAllPrefabsLoaded(): Promise<UnitySyncCatalog | null> {
+    const catalog = this.activeCatalog;
+    if (!catalog) return null;
+    if (this.prefabsLoadedInMemory) return catalog;
+    if (!this.activeCatalogDir || this.lazyPrefabFiles.size === 0) {
+      this.prefabsLoadedInMemory = true;
+      return catalog;
+    }
+    if (this.allPrefabsLoadInFlight) {
+      return this.allPrefabsLoadInFlight;
+    }
+
+    const gen = this.catalogGeneration;
+    const dir = this.activeCatalogDir;
+    const entries = Array.from(this.lazyPrefabFiles.entries());
+    const prefabsDir = path.join(dir, 'prefabs');
+
+    const task = (async (): Promise<UnitySyncCatalog | null> => {
+      const loadedPrefabs: PrefabAsset[] = [];
+      const summaries: UnityPrefabSummary[] = [];
+      await runWithConcurrency(entries, 8, async ([prefabId, fileName]) => {
+        if (this.catalogGeneration !== gen) return;
+        const cached = this.lazyPrefabCache.get(prefabId);
+        if (cached) {
+          loadedPrefabs.push(cached);
+          const h = this.prefabHashCache.get(cached.id) ?? hashPrefabContent(cached);
+          this.prefabHashCache.set(cached.id, h);
+          this.persistedPrefabHashes.set(`${dir}:${prefabId}`, h);
+          summaries.push(this.buildPrefabSummary(cached, h));
+          return;
+        }
+        const safeName = path.basename(fileName);
+        try {
+          const rawPrefab = await fs.readFile(
+            path.join(prefabsDir, safeName),
+            'utf8'
+          );
+          if (this.catalogGeneration !== gen) return;
+          const parsed = JSON.parse(rawPrefab) as PrefabAsset;
+          if (parsed && parsed.id) {
+            loadedPrefabs.push(parsed);
+            const h =
+              this.prefabHashCache.get(parsed.id) ?? hashPrefabContent(parsed);
+            this.prefabHashCache.set(parsed.id, h);
+            this.persistedPrefabHashes.set(`${dir}:${prefabId}`, h);
+            summaries.push(this.buildPrefabSummary(parsed, h));
+          }
+        } catch {
+          // Skip missing/corrupt shard
+        }
+        await yieldToEventLoop();
+      });
+
+      if (this.catalogGeneration !== gen || this.activeCatalog !== catalog) {
+        return this.activeCatalog;
+      }
+
+      loadedPrefabs.sort((a, b) => a.name.localeCompare(b.name));
+      summaries.sort((a, b) => a.name.localeCompare(b.name));
+      catalog.prefabs = loadedPrefabs;
+      this.lazyPrefabSummaries = summaries;
+      this.prefabsLoadedInMemory = true;
+      return catalog;
+    })();
+
+    this.allPrefabsLoadInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.allPrefabsLoadInFlight === task) {
+        this.allPrefabsLoadInFlight = null;
+      }
+    }
+  }
+
+  async getActiveCatalogAsync(): Promise<UnitySyncCatalog | null> {
+    return this.ensureAllPrefabsLoaded();
+  }
+
   getCatalogSummary(): UnitySyncCatalogSummary | null {
     const catalog = this.activeCatalog;
     if (!catalog) return null;
+    const prefabs: UnityPrefabSummary[] =
+      !this.prefabsLoadedInMemory && this.lazyPrefabSummaries
+        ? this.lazyPrefabSummaries
+        : catalog.prefabs.map((p) => this.buildPrefabSummary(p));
     return {
       projectPath: catalog.projectPath,
       syncedAt: catalog.syncedAt,
@@ -1061,33 +1490,26 @@ export class UnityCatalogManager {
       fonts: catalog.fonts,
       spriteAtlases: catalog.spriteAtlases ?? [],
       ...(catalog.tmpStyles ? { tmpStyles: catalog.tmpStyles } : {}),
-      prefabs: catalog.prefabs.map((p) => ({
-        id: p.id,
-        name: p.name,
-        category: p.category,
-        source: p.source,
-        unityPrefabGuid: p.unityPrefabGuid,
-        unityAssetPath: p.unityAssetPath,
-        nodeCount: Object.keys(p.nodes ?? {}).length,
-        contentHash: this.prefabHashCache.get(p.id) ?? hashPrefabContent(p),
-      })),
+      prefabs,
       warnings: catalog.warnings,
       lastSyncStats: catalog.lastSyncStats,
     };
   }
 
-  getPrefabById(
-    id: string,
-    mode: 'full' | 'preview' = 'full'
-  ): PrefabAsset | null {
+  async getCatalogSummaryAsync(): Promise<UnitySyncCatalogSummary | null> {
     const catalog = this.activeCatalog;
     if (!catalog) return null;
-    const found = catalog.prefabs.find(
-      (p) => p.id === id || p.unityPrefabGuid === id
-    );
-    if (!found) return null;
-    if (mode === 'full') return found;
+    if (!this.prefabsLoadedInMemory && !this.lazyPrefabSummaries) {
+      await this.backfillPrefabSummariesFromDisk();
+    }
+    return this.getCatalogSummary();
+  }
 
+  private formatPrefabMode(
+    found: PrefabAsset,
+    mode: 'full' | 'preview'
+  ): PrefabAsset {
+    if (mode === 'full') return found;
     const previewNodes: PrefabAsset['nodes'] = {};
     for (const [nid, node] of Object.entries(found.nodes)) {
       const { unityPreservedData: _stripped, ...rest } = node;
@@ -1097,6 +1519,83 @@ export class UnityCatalogManager {
       ...found,
       nodes: previewNodes,
     };
+  }
+
+  getPrefabById(
+    id: string,
+    mode: 'full' | 'preview' = 'full'
+  ): PrefabAsset | null {
+    const catalog = this.activeCatalog;
+    if (!catalog) return null;
+    const found =
+      catalog.prefabs.find((p) => p.id === id || p.unityPrefabGuid === id) ??
+      this.lazyPrefabCache.get(id) ??
+      Array.from(this.lazyPrefabCache.values()).find(
+        (p) => p.unityPrefabGuid === id
+      );
+    if (!found) return null;
+    return this.formatPrefabMode(found, mode);
+  }
+
+  async getPrefabByIdAsync(
+    id: string,
+    mode: 'full' | 'preview' = 'full'
+  ): Promise<PrefabAsset | null> {
+    const inMem = this.getPrefabById(id, mode);
+    if (inMem) return inMem;
+
+    const catalog = this.activeCatalog;
+    if (!catalog || this.prefabsLoadedInMemory || !this.activeCatalogDir) {
+      return null;
+    }
+
+    let fileName =
+      this.lazyPrefabFiles.get(id) ??
+      this.lazyPrefabFiles.get(`unity_prefab_${id}`);
+
+    if (!fileName && this.lazyPrefabSummaries) {
+      const summary = this.lazyPrefabSummaries.find(
+        (s) => s.id === id || s.unityPrefabGuid === id
+      );
+      if (summary) {
+        fileName = this.lazyPrefabFiles.get(summary.id);
+      }
+    }
+
+    if (!fileName && !this.lazyPrefabSummaries) {
+      const summaries = await this.backfillPrefabSummariesFromDisk();
+      const summary = summaries.find(
+        (s) => s.id === id || s.unityPrefabGuid === id
+      );
+      if (summary) {
+        fileName = this.lazyPrefabFiles.get(summary.id);
+      }
+    }
+
+    if (!fileName) return null;
+
+    const gen = this.catalogGeneration;
+    const dir = this.activeCatalogDir;
+    const safeName = path.basename(fileName);
+    try {
+      const rawPrefab = await fs.readFile(
+        path.join(dir, 'prefabs', safeName),
+        'utf8'
+      );
+      const parsed = JSON.parse(rawPrefab) as PrefabAsset;
+      if (!parsed || !parsed.id) return null;
+      if (this.catalogGeneration === gen) {
+        this.cacheLazyPrefab(parsed);
+        if (!this.prefabHashCache.has(parsed.id)) {
+          const h = hashPrefabContent(parsed);
+          this.prefabHashCache.set(parsed.id, h);
+          this.persistedPrefabHashes.set(`${dir}:${parsed.id}`, h);
+        }
+      }
+      return this.formatPrefabMode(parsed, mode);
+    } catch {
+      return null;
+    }
   }
 
   /**

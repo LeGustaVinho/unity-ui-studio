@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBlankProject, DEFAULT_DEVICE_PRESETS } from '@unity-ui-studio/schema';
+import { bridgeApi } from '../src/services/bridgeApi';
 import { useStudioStore } from '../src/store/useStudioStore';
 
 describe('UI/UX improvements: device presets, panels, settings, and clean blank defaults', () => {
@@ -151,5 +152,38 @@ describe('UI/UX improvements: device presets, panels, settings, and clean blank 
     expect(after.project.name).toBe('My Renamed Game UI');
     expect(after.projectList[0].name).toBe('My Renamed Game UI');
     expect(after.recentProjects[0].name).toBe('My Renamed Game UI');
+  });
+
+  it('shows immediate visual loading feedback as soon as bootstrap starts and clears it when workspace is not configured', async () => {
+    let resolveHealth: ((val: Awaited<ReturnType<typeof bridgeApi.checkHealth>>) => void) | null = null;
+    const healthSpy = vi.spyOn(bridgeApi, 'checkHealth').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveHealth = resolve;
+        })
+    );
+    try {
+      const bootPromise = useStudioStore.getState().bootstrap();
+
+      // Loading overlay must be active immediately BEFORE /api/health returns
+      const loadingDuringBoot = useStudioStore.getState().projectLoading;
+      expect(loadingDuringBoot?.active).toBe(true);
+      expect(loadingDuringBoot?.percent).toBeGreaterThan(0);
+
+      resolveHealth!({
+        ok: true,
+        service: 'unity-ui-studio-bridge',
+        workspaceConfigured: false,
+        projectsRoot: null,
+        unityEditorConnected: false,
+        defaultUnityProjectPath: null,
+      });
+      await bootPromise;
+
+      expect(useStudioStore.getState().projectLoading).toBeNull();
+      expect(useStudioStore.getState().workspaceModalOpen).toBe(true);
+    } finally {
+      healthSpy.mockRestore();
+    }
   });
 });

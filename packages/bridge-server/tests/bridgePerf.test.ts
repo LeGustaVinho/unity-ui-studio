@@ -1,14 +1,22 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createBlankProject,
+  createRectTransform,
   createScreenDocument,
   type UIStudioProject,
 } from '@unity-ui-studio/schema';
+import { syncInstalledAgentPluginsIfPresent } from '../src/agentPluginInstaller.js';
 import { LocalProjectStore } from '../src/projectStore.js';
 import { createBridgeServer } from '../src/server.js';
+import {
+  clearTmpStyleDiskCache,
+  getCachedTmpStyles,
+  loadTmpStylesFromUnityProject,
+} from '../src/tmpAssetHydrator.js';
+import { UnityCatalogManager } from '../src/unityCatalogManager.js';
 
 function buildMultiScreenProject(screenCount = 60): UIStudioProject {
   const project = createBlankProject('PerfBenchmarkProject');
@@ -187,6 +195,171 @@ describe('Bridge Server Persistence & API Performance', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('loads cached Unity catalog metadata lazily on startup without eagerly parsing prefab shards, backfills legacy prefabSummaries, and serves prefabs on demand', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'uistudio-lazy-cat-'));
+    const projectsRoot = path.join(tmpRoot, 'projects');
+    const unityRoot = path.join(tmpRoot, 'UnityGame');
+    const configPath = path.join(tmpRoot, 'workspace.json');
+    await fs.mkdir(path.join(unityRoot, 'Assets', 'Resources'), { recursive: true });
+    await fs.mkdir(projectsRoot, { recursive: true });
+
+    // Seed a TMP_StyleSheet so async TMP discovery is also verified
+    await fs.writeFile(
+      path.join(unityRoot, 'Assets', 'Resources', 'Default Style Sheet.asset'),
+      `%YAML 1.1\n--- !u!114 &11400000\nMonoBehaviour:\n  m_Name: Default Style Sheet\n  m_StyleList:\n  - m_Name: titleGold\n    m_HashCode: 7\n    m_OpeningDefinition: <color=#ffd700>\n    m_ClosingDefinition: </color>\n`,
+      'utf8'
+    );
+
+    try {
+      clearTmpStyleDiskCache();
+      expect(getCachedTmpStyles(unityRoot)).toBeUndefined();
+      const asyncStyles = await loadTmpStylesFromUnityProject(unityRoot);
+      expect(asyncStyles?.['titleGold']?.openingDefinition).toBe('<color=#ffd700>');
+      expect(getCachedTmpStyles(unityRoot)?.['titleGold']?.name).toBe('titleGold');
+
+      // 1. Seed a sharded catalog using UnityCatalogManager.setFullCatalog
+      const syncRoot = path.join(projectsRoot, '_unity-sync');
+      const writer = new UnityCatalogManager(undefined, syncRoot);
+      const prefabGuid = '44444444444444444444444444444444';
+      const prefabId = `unity_prefab_${prefabGuid}`;
+      await writer.applyDelta({
+        projectPath: unityRoot,
+        syncedAt: '2026-06-01T00:00:00.000Z',
+        exporterVersion: 2,
+        scanFolders: ['Assets'],
+        fullReplace: true,
+        upsertedSprites: [],
+        upsertedFonts: [],
+        upsertedSpriteAtlases: [],
+        upsertedPrefabs: [
+          {
+            id: prefabId,
+            name: 'HeroBanner',
+            category: 'Unity Prefabs',
+            source: 'unity-sync',
+            unityPrefabGuid: prefabGuid,
+            unityAssetPath: 'Assets/UI/HeroBanner.prefab',
+            rootNodeId: 'root',
+            nodes: {
+              root: {
+                id: 'root',
+                name: 'HeroBanner',
+                active: true,
+                parentId: null,
+                childrenIds: [],
+                rectTransform: createRectTransform(),
+                components: [],
+                unityPreservedData: {
+                  customComponents: [
+                    {
+                      typeName: 'Game.UI.BannerCtrl',
+                      shortName: 'BannerCtrl',
+                      scriptGuid: '55555555555555555555555555555555',
+                      serializedJson: '{}',
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+        removedGuids: [],
+        assetRecords: [],
+        stats: { added: 1, modified: 0, removed: 0, unchanged: 0 },
+        warnings: [],
+      });
+
+      // Verify catalog-meta.json persisted prefabSummaries
+      const syncDirs = await fs.readdir(syncRoot);
+      const metaPath = path.join(syncRoot, syncDirs[0], 'catalog-meta.json');
+      const metaRaw = JSON.parse(await fs.readFile(metaPath, 'utf8')) as {
+        prefabSummaries?: Array<{ id: string; name: string; contentHash?: string }>;
+      };
+      expect(metaRaw.prefabSummaries).toHaveLength(1);
+      expect(metaRaw.prefabSummaries?.[0].id).toBe(prefabId);
+      expect(metaRaw.prefabSummaries?.[0].contentHash).toBeTruthy();
+
+      // 2. Boot Bridge Server — /api/health, /api/unity/catalog/summary, and on-demand /prefab/:id all work lazily
+      const { server, unityCatalog } = createBridgeServer({
+        projectsRoot,
+        configFilePath: configPath,
+        port: 0,
+      });
+      await new Promise<void>((resolve) => server.listen(0, resolve));
+      const addr = server.address();
+      const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+      try {
+        const healthRes = await fetch(`${baseUrl}/api/health`);
+        expect(healthRes.status).toBe(200);
+        // Active catalog loaded metadata-only (did not eagerly populate full prefabs array)
+        expect(unityCatalog.getActiveCatalog()?.prefabs).toHaveLength(0);
+
+        const summaryRes = await fetch(`${baseUrl}/api/unity/catalog/summary`);
+        expect(summaryRes.status).toBe(200);
+        const summaryJson = (await summaryRes.json()) as {
+          catalog: { prefabs: Array<{ id: string; name: string }> };
+        };
+        expect(summaryJson.catalog.prefabs).toHaveLength(1);
+        expect(summaryJson.catalog.prefabs[0].name).toBe('HeroBanner');
+
+        // On-demand single prefab load works in both preview and full modes
+        const previewRes = await fetch(
+          `${baseUrl}/api/unity/catalog/prefab/${encodeURIComponent(prefabId)}?mode=preview`
+        );
+        expect(previewRes.status).toBe(200);
+        const previewJson = (await previewRes.json()) as {
+          prefab: { id: string; nodes: Record<string, { unityPreservedData?: unknown }> };
+        };
+        expect(previewJson.prefab.id).toBe(prefabId);
+        expect(previewJson.prefab.nodes.root.unityPreservedData).toBeUndefined();
+
+        const fullRes = await fetch(
+          `${baseUrl}/api/unity/catalog/prefab/${encodeURIComponent(prefabGuid)}?mode=full`
+        );
+        expect(fullRes.status).toBe(200);
+        const fullJson = (await fullRes.json()) as {
+          prefab: { id: string; nodes: Record<string, { unityPreservedData?: unknown }> };
+        };
+        expect(fullJson.prefab.nodes.root.unityPreservedData).toBeDefined();
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+
+      // 3. Simulate legacy catalog-meta.json (without prefabSummaries) -> backfills on demand
+      delete metaRaw.prefabSummaries;
+      await fs.writeFile(metaPath, JSON.stringify(metaRaw), 'utf8');
+
+      const legacyReader = new UnityCatalogManager(undefined, syncRoot);
+      const loadedLegacy = await legacyReader.loadMostRecentCachedCatalog(undefined, {
+        metadataOnly: true,
+      });
+      expect(loadedLegacy).toBe(true);
+      expect(legacyReader.getActiveCatalog()?.prefabs).toHaveLength(0);
+      const backfilled = await legacyReader.getCatalogSummaryAsync();
+      expect(backfilled?.prefabs).toHaveLength(1);
+      expect(backfilled?.prefabs[0].name).toBe('HeroBanner');
+    } finally {
+      clearTmpStyleDiskCache();
+      await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('syncInstalledAgentPluginsIfPresent skips synchronous shell command lookups when checking installed plugins', async () => {
+    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'uistudio-agent-fast-'));
+    const commandExistsSpy = vi.fn(() => null);
+    try {
+      const res = await syncInstalledAgentPluginsIfPresent({
+        homeDir: tmpHome,
+        cwd: tmpHome,
+        commandExists: commandExistsSpy,
+      });
+      expect(res.updated).toHaveLength(0);
+      expect(commandExistsSpy).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(tmpHome, { recursive: true, force: true }).catch(() => undefined);
     }
   });
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { FileJson, FolderOpen, Plus, Settings } from 'lucide-react';
 import {
   LeftTab,
@@ -346,7 +346,7 @@ export const App: React.FC = () => {
     recentProjects,
   ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     void bootstrap();
   }, [bootstrap]);
 

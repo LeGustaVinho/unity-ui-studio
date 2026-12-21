@@ -87,23 +87,24 @@ async function copyDirRecursive(srcDir: string, dstDir: string): Promise<void> {
   }
 }
 
-function computeDirFingerprint(dir: string): string {
+async function computeDirFingerprintAsync(dir: string): Promise<string> {
   let maxMtime = 0;
   let fileCount = 0;
-  const walk = (d: string) => {
-    for (const entry of fsSync.readdirSync(d, { withFileTypes: true })) {
+  const walk = async (d: string): Promise<void> => {
+    const entries = await fs.readdir(d, { withFileTypes: true });
+    for (const entry of entries) {
       if (isIgnoredOsMetadataFile(entry.name)) continue;
       const full = path.join(d, entry.name);
       if (entry.isDirectory()) {
-        walk(full);
+        await walk(full);
       } else if (entry.isFile()) {
         fileCount++;
-        const st = fsSync.statSync(full);
+        const st = await fs.stat(full);
         if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs;
       }
     }
   };
-  walk(dir);
+  await walk(dir);
   return `${fileCount}:${Math.round(maxMtime)}`;
 }
 
@@ -123,7 +124,7 @@ export async function stageBundledUnityPackage(
   }
 
   // Mirror files cleanly whenever version, file count, or any file mtime changes
-  const srcMarker = `${srcVersion}:${computeDirFingerprint(bundledPackageDir)}`;
+  const srcMarker = `${srcVersion}:${await computeDirFingerprintAsync(bundledPackageDir)}`;
   const markerFile = path.join(cacheDir, '.uistudio-stage-marker');
   let existingMarker = '';
   try {

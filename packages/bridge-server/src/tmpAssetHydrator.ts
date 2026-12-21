@@ -1,4 +1,5 @@
 import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { FontAsset, TmpTextStyleDefinition } from '@unity-ui-studio/schema';
 import {
@@ -275,10 +276,199 @@ const tmpStyleCache = new Map<
   string,
   { loadedAt: number; styles: Record<string, TmpTextStyleDefinition> }
 >();
-const TMP_STYLE_CACHE_TTL_MS = 30_000;
+const tmpStyleInFlight = new Map<
+  string,
+  Promise<Record<string, TmpTextStyleDefinition> | undefined>
+>();
+const TMP_STYLE_CACHE_TTL_MS = 5 * 60_000;
 
 export function clearTmpStyleDiskCache(): void {
   tmpStyleCache.clear();
+  tmpStyleInFlight.clear();
+}
+
+/**
+ * Synchronous zero-I/O cache lookup for previously discovered Unity TMP styles.
+ */
+export function getCachedTmpStyles(
+  unityRoot?: string
+): Record<string, TmpTextStyleDefinition> | undefined {
+  if (!unityRoot) return undefined;
+  const rootRes = resolveLocalPlatformPath(unityRoot);
+  if (!rootRes.ok) return undefined;
+  const cached = tmpStyleCache.get(rootRes.resolved);
+  if (cached && Date.now() - cached.loadedAt < TMP_STYLE_CACHE_TTL_MS) {
+    return Object.keys(cached.styles).length > 0 ? cached.styles : undefined;
+  }
+  return undefined;
+}
+
+async function readMetaGuidAsync(assetAbsPath: string): Promise<string | null> {
+  try {
+    const raw = await fs.readFile(`${assetAbsPath}.meta`, 'utf8');
+    const head = raw.slice(0, 512);
+    const m = head.match(/^\s*guid:\s*([0-9a-f]{32})\b/im);
+    return m ? m[1].toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Non-blocking async discovery of Unity TextMeshPro `TMP_StyleSheet` assets on disk.
+ * Yields cooperatively to the event loop so large Unity `Assets/` trees never freeze
+ * the Electron main process or Bridge Server.
+ */
+export async function loadTmpStylesFromUnityProject(
+  unityRoot?: string
+): Promise<Record<string, TmpTextStyleDefinition> | undefined> {
+  if (!unityRoot) return undefined;
+  const rootRes = resolveLocalPlatformPath(unityRoot);
+  if (!rootRes.ok) return undefined;
+  const resolvedRoot = rootRes.resolved;
+
+  const cached = tmpStyleCache.get(resolvedRoot);
+  if (cached && Date.now() - cached.loadedAt < TMP_STYLE_CACHE_TTL_MS) {
+    return Object.keys(cached.styles).length > 0 ? cached.styles : undefined;
+  }
+
+  const existing = tmpStyleInFlight.get(resolvedRoot);
+  if (existing) return existing;
+
+  const task = (async (): Promise<Record<string, TmpTextStyleDefinition> | undefined> => {
+    const assetsDir = path.join(resolvedRoot, 'Assets');
+    try {
+      const st = await fs.stat(assetsDir);
+      if (!st.isDirectory()) return undefined;
+    } catch {
+      return undefined;
+    }
+
+    let defaultStyleSheetGuid: string | null = null;
+    const discoveredSheets: Array<{
+      name: string;
+      guid: string | null;
+      absPath: string;
+      styles: Record<string, TmpTextStyleDefinition>;
+    }> = [];
+
+    const SKIP_DIRS = new Set(['.git', 'node_modules', 'Library', 'Temp', 'Logs', 'obj']);
+    const queue: Array<{ dir: string; depth: number }> = [{ dir: assetsDir, depth: 0 }];
+    let visitedDirs = 0;
+
+    while (queue.length > 0) {
+      const { dir, depth } = queue.pop()!;
+      if (depth > 10) continue;
+
+      if (++visitedDirs % 24 === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+
+      let entries: fsSync.Dirent[];
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      const dirLower = dir.toLowerCase();
+      const inStyleOrTmpDir =
+        dirLower.includes('textmesh') ||
+        dirLower.includes('style') ||
+        dirLower.includes('resources');
+
+      for (const ent of entries) {
+        if (ent.isDirectory()) {
+          if (!SKIP_DIRS.has(ent.name)) {
+            queue.push({ dir: path.join(dir, ent.name), depth: depth + 1 });
+          }
+          continue;
+        }
+        if (!ent.isFile() || !ent.name.endsWith('.asset')) continue;
+
+        const lower = ent.name.toLowerCase();
+        if (
+          !inStyleOrTmpDir &&
+          !lower.includes('style') &&
+          !lower.includes('tmp')
+        ) {
+          continue;
+        }
+
+        const absPath = path.join(dir, ent.name);
+        let head: string;
+        try {
+          const stat = await fs.stat(absPath);
+          if (stat.size > 512 * 1024) continue;
+          const fh = await fs.open(absPath, 'r');
+          try {
+            const buf = Buffer.alloc(Math.min(stat.size, 2048));
+            const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+            head = buf.subarray(0, bytesRead).toString('utf8');
+          } finally {
+            await fh.close();
+          }
+        } catch {
+          continue;
+        }
+
+        if (!head.startsWith('%YAML')) continue;
+
+        if (head.includes('m_defaultStyleSheet:')) {
+          const m = head.match(/m_defaultStyleSheet:\s*\{[^}]*guid:\s*([0-9a-f]{32})/i);
+          if (m) defaultStyleSheetGuid = m[1].toLowerCase();
+        }
+
+        if (
+          head.includes(TMP_STYLESHEET_SCRIPT_GUID) ||
+          head.includes('m_StyleList:')
+        ) {
+          try {
+            const full = await fs.readFile(absPath, 'utf8');
+            const parsed = parseTmpStyleSheetYaml(full);
+            if (Object.keys(parsed).length > 0) {
+              discoveredSheets.push({
+                name: path.basename(absPath, '.asset'),
+                guid: await readMetaGuidAsync(absPath),
+                absPath,
+                styles: parsed,
+              });
+            }
+          } catch {
+            // ignore unreadable asset
+          }
+        }
+      }
+    }
+
+    discoveredSheets.sort((a, b) => {
+      const rank = (s: (typeof discoveredSheets)[number]) => {
+        if (defaultStyleSheetGuid && s.guid === defaultStyleSheetGuid) return 2;
+        if (s.name.toLowerCase() === 'default style sheet') return 0;
+        return 1;
+      };
+      return rank(a) - rank(b);
+    });
+
+    const merged: Record<string, TmpTextStyleDefinition> = {};
+    for (const sheet of discoveredSheets) {
+      for (const [k, def] of Object.entries(sheet.styles)) {
+        merged[k] = def;
+      }
+    }
+
+    tmpStyleCache.set(resolvedRoot, { loadedAt: Date.now(), styles: merged });
+    return Object.keys(merged).length > 0 ? merged : undefined;
+  })();
+
+  tmpStyleInFlight.set(resolvedRoot, task);
+  try {
+    return await task;
+  } finally {
+    if (tmpStyleInFlight.get(resolvedRoot) === task) {
+      tmpStyleInFlight.delete(resolvedRoot);
+    }
+  }
 }
 
 /**

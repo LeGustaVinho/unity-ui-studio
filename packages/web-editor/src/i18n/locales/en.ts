@@ -1459,8 +1459,10 @@ export const en = {
   'whatsNew.modal.gotIt': 'Got it',
 
   // Project Loading Overlay
+  'loading.title.startingStudio': 'Starting Unity UI Studio',
   'loading.title.openingWorkspace': 'Opening Workspace',
   'loading.title.openingProject': 'Opening Project',
+  'loading.stage.connectingBridge': 'Connecting to local workspace...',
   'loading.stage.readingManifest': 'Reading project manifest...',
   'loading.stage.scanningWorkspace': 'Scanning workspace folder...',
   'loading.stage.inspectingFolder': 'Inspecting project folder...',

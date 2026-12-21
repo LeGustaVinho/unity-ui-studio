@@ -37,7 +37,9 @@ import type { UpdateStatusSnapshot } from './updater/types.js';
 
 async function isBridgeAlreadyHealthy(port: number): Promise<boolean> {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+    const res = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      signal: AbortSignal.timeout(400),
+    });
     if (!res.ok) return false;
     const data = (await res.json()) as { ok?: boolean; service?: string };
     return Boolean(data?.ok && data?.service === 'unity-ui-studio-bridge');
@@ -48,7 +50,9 @@ async function isBridgeAlreadyHealthy(port: number): Promise<boolean> {
 
 async function isViteDevHealthy(): Promise<boolean> {
   try {
-    const res = await fetch('http://127.0.0.1:5173');
+    const res = await fetch('http://127.0.0.1:5173', {
+      signal: AbortSignal.timeout(400),
+    });
     return res.ok;
   } catch {
     return false;
@@ -930,9 +934,6 @@ export async function startDesktopRuntime(
     );
   }
 
-  // Proactively refresh the UPM cache if the user already has one
-  void syncStagedUnityPackageIfPresent(ctx.bundledUnityPackageDir);
-
   // Derive agent plugin & CLI paths (with fallback for older immutable Desktop shells v1.3.1–v1.4.0)
   const resolvedAgentPluginDir =
     ctx.bundledAgentPluginDir ??
@@ -951,15 +952,24 @@ export async function startDesktopRuntime(
         : path.join(path.dirname(process.execPath), 'uistudio.cmd')
       : path.join(ctx.studioRoot, 'packages', 'cli', 'dist', 'cli.js'));
 
-  // Proactively refresh any AI agent plugin/skills the user has ALREADY installed
-  if (resolvedAgentPluginDir) {
-    void syncInstalledAgentPluginsIfPresent({
-      pluginSourceDir: resolvedAgentPluginDir,
-      cliLauncherPath: resolvedCliLauncherPath,
-    }).catch(() => {
-      // Non-fatal: user can also trigger manually from the AI Agents modal
-    });
-  }
+  let deferredMaintenanceTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleDeferredMaintenance = () => {
+    if (deferredMaintenanceTimer) return;
+    deferredMaintenanceTimer = setTimeout(() => {
+      deferredMaintenanceTimer = null;
+      // Proactively refresh the UPM cache if the user already has one
+      void syncStagedUnityPackageIfPresent(ctx.bundledUnityPackageDir);
+      // Proactively refresh any AI agent plugin/skills the user has ALREADY installed
+      if (resolvedAgentPluginDir) {
+        void syncInstalledAgentPluginsIfPresent({
+          pluginSourceDir: resolvedAgentPluginDir,
+          cliLauncherPath: resolvedCliLauncherPath,
+        }).catch(() => {
+          // Non-fatal: user can also trigger manually from the AI Agents modal
+        });
+      }
+    }, 1500);
+  };
 
   async function ensureBackendRunning(): Promise<string> {
     if (await isBridgeAlreadyHealthy(ctx.bridgePort)) {
@@ -1101,6 +1111,7 @@ export async function startDesktopRuntime(
   activeUrl = await ensureBackendRunning();
   const initialWindow = ctx.createMainWindow(activeUrl, () => {
     ctx.markBootHealthy();
+    scheduleDeferredMaintenance();
   });
   attachNativeTextContextMenu(initialWindow);
 
@@ -1112,6 +1123,10 @@ export async function startDesktopRuntime(
       }
     },
     shutdown: async () => {
+      if (deferredMaintenanceTimer) {
+        clearTimeout(deferredMaintenanceTimer);
+        deferredMaintenanceTimer = null;
+      }
       unsubscribeUpdater();
       electronRenderPool.dispose();
       if (ownedServer) {

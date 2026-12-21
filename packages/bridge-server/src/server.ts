@@ -428,11 +428,14 @@ export function createBridgeServer(options: BridgeServerOptions) {
     if (nextRoot) {
       await ensureWorkspaceGitignore(nextRoot).catch(() => undefined);
     }
-    await unityCatalog.loadMostRecentCachedCatalog(activeLegacyCatalogCachePath);
-    await hydrateAllStoredProjects();
+    await unityCatalog.loadMostRecentCachedCatalog(activeLegacyCatalogCachePath, {
+      metadataOnly: true,
+    });
+    // Hydrate remaining stored project asset GUIDs in the background without blocking workspace switch
+    void hydrateAllStoredProjects().catch(() => undefined);
   };
 
-  let startupHydrationPromise: Promise<void> = Promise.resolve();
+  let startupCatalogMetaPromise: Promise<void> = Promise.resolve();
 
   const initialRoot = resolveInitialProjectsRoot(options.projectsRoot, configFilePath);
   const initialExternalDirs =
@@ -450,13 +453,20 @@ export function createBridgeServer(options: BridgeServerOptions) {
     );
     unityCatalog.setRasterCache(activeRasterCache);
     unityCatalog.setSyncStorageRoot(path.join(cacheRoot, '_unity-sync'));
-    startupHydrationPromise = (async () => {
-      if (initialRoot) {
-        await ensureWorkspaceGitignore(initialRoot).catch(() => undefined);
-      }
-      await unityCatalog
-        .loadMostRecentCachedCatalog(activeLegacyCatalogCachePath!)
-        .catch(() => false);
+    // Fast metadata-only catalog warm + .gitignore check (~5-45ms) so /api/health & /api/workspace respond immediately
+    startupCatalogMetaPromise = Promise.all([
+      initialRoot
+        ? ensureWorkspaceGitignore(initialRoot).catch(() => undefined)
+        : Promise.resolve(),
+      unityCatalog
+        .loadMostRecentCachedCatalog(activeLegacyCatalogCachePath!, {
+          metadataOnly: true,
+        })
+        .catch(() => false),
+    ]).then(() => undefined);
+    // Non-blocking background maintenance (multi-project GUID index hydration)
+    void (async () => {
+      await startupCatalogMetaPromise;
       await hydrateAllStoredProjects().catch(() => undefined);
     })();
   }
@@ -537,7 +547,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
   // Health & defaults
   app.get('/api/health', async (_req, res) => {
-    await startupHydrationPromise;
+    await startupCatalogMetaPromise;
     const webDistServed = Boolean(
       options.webDistDir && fsSync.existsSync(options.webDistDir)
     );
@@ -558,7 +568,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
 
   // Workspace Root Folder Configuration (mandatory user-declared save path)
   app.get('/api/workspace', async (_req, res) => {
-    await startupHydrationPromise;
+    await startupCatalogMetaPromise;
     const unityDefaults = getEffectiveUnityDefaults();
     res.json({
       configured: Boolean(activeProjectsRoot || activeStore),
@@ -1827,17 +1837,18 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.get('/api/unity/catalog/summary', async (_req, res) => {
-    await startupHydrationPromise;
+    await startupCatalogMetaPromise;
+    const catalog = await unityCatalog.getCatalogSummaryAsync();
     res.json({
-      catalog: unityCatalog.getCatalogSummary(),
+      catalog,
       unityEditorConnected: unityCatalog.isUnityEditorConnected(),
     });
   });
 
   app.get('/api/unity/catalog/prefab/:id', async (req, res) => {
-    await startupHydrationPromise;
+    await startupCatalogMetaPromise;
     const mode = req.query.mode === 'preview' ? 'preview' : 'full';
-    const prefab = unityCatalog.getPrefabById(req.params.id, mode);
+    const prefab = await unityCatalog.getPrefabByIdAsync(req.params.id, mode);
     if (!prefab) {
       res.status(404).json({
         error: tBridge(getRequestLocale(req), 'error.unityPrefabNotFound'),
@@ -1848,9 +1859,10 @@ export function createBridgeServer(options: BridgeServerOptions) {
   });
 
   app.get('/api/unity/catalog', async (_req, res) => {
-    await startupHydrationPromise;
+    await startupCatalogMetaPromise;
+    const catalog = await unityCatalog.getActiveCatalogAsync();
     res.json({
-      catalog: unityCatalog.getActiveCatalog(),
+      catalog,
       unityEditorConnected: unityCatalog.isUnityEditorConnected(),
     });
   });

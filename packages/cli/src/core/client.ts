@@ -355,7 +355,9 @@ export class StudioBackend {
           undefined,
           path.join(this.projectsRoot, '_unity-sync')
         );
-        const state = await mgr.loadProjectState(project.unityLink.projectPath);
+        const state = await mgr.loadProjectState(project.unityLink.projectPath, {
+          metadataOnly: true,
+        });
         if (state.catalog) {
           summary = mgr.getCatalogSummary();
         }

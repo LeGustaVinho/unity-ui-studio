@@ -974,21 +974,41 @@ export async function syncInstalledAgentPluginsIfPresent(
   const checkedModes: AgentInstallMode[] = ['auto', 'plugin'];
   const alreadyUpdatedKey = new Set<string>();
 
-  for (const mode of checkedModes) {
-    const status = getAgentPluginStatus({ ...opts, mode, scope: 'user' });
-    if (!status.pluginSourceAvailable || !status.pluginVersion) {
-      return { updated, checkedModes };
-    }
+  const homeDir = opts?.homeDir ?? os.homedir();
+  const cwd = opts?.cwd ?? process.cwd();
+  const pluginSourceDir = resolveAgentPluginSourceDir(opts);
+  const pluginVersion = pluginSourceDir
+    ? readPluginManifestVersion(pluginSourceDir)
+    : null;
+  if (!pluginSourceDir || !pluginVersion) {
+    return { updated, checkedModes };
+  }
+  const availableSkills = listAvailableSkillNames(pluginSourceDir);
 
-    const outdatedTargets = status.agents
-      .filter((a) => {
-        if (!a.installed || !a.updateAvailable) return false;
-        const dedupKey = `${a.id}:${a.installKind}:${path.resolve(a.installPath)}`;
-        if (alreadyUpdatedKey.has(dedupKey)) return false;
-        alreadyUpdatedKey.add(dedupKey);
-        return true;
-      })
-      .map((a) => a.id);
+  for (const mode of checkedModes) {
+    const outdatedTargets: AgentTargetId[] = [];
+    for (const id of ALL_AGENT_TARGETS) {
+      const installKind = getEffectiveInstallKind(id, mode);
+      const installPath = getTargetInstallPath(
+        id,
+        installKind,
+        'user',
+        homeDir,
+        cwd
+      );
+      const state = readInstalledState(id, installKind, installPath, availableSkills);
+      const updateAvailable = Boolean(
+        state.installed &&
+          (!state.installedVersion ||
+            compareSemver(pluginVersion, state.installedVersion) > 0 ||
+            state.installedSkills.length < availableSkills.length)
+      );
+      if (!updateAvailable) continue;
+      const dedupKey = `${id}:${installKind}:${path.resolve(installPath)}`;
+      if (alreadyUpdatedKey.has(dedupKey)) continue;
+      alreadyUpdatedKey.add(dedupKey);
+      outdatedTargets.push(id);
+    }
 
     if (outdatedTargets.length > 0) {
       const res = await installAgentPlugins({

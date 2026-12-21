@@ -1485,8 +1485,10 @@ export const es: Record<TranslationKey, string> = {
   'whatsNew.modal.gotIt': 'Entendido',
 
   // Project Loading Overlay
+  'loading.title.startingStudio': 'Iniciando Unity UI Studio',
   'loading.title.openingWorkspace': 'Abriendo Workspace',
   'loading.title.openingProject': 'Abriendo Proyecto',
+  'loading.stage.connectingBridge': 'Conectando al workspace local...',
   'loading.stage.readingManifest': 'Leyendo manifiesto del proyecto...',
   'loading.stage.scanningWorkspace': 'Escaneando carpeta del workspace...',
   'loading.stage.inspectingFolder': 'Inspeccionando carpeta del proyecto...',
