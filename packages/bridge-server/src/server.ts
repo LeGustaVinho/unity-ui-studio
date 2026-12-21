@@ -82,6 +82,15 @@ import {
   type AgentInstallScope,
   type AgentTargetId,
 } from './agentPluginInstaller.js';
+import {
+  AsyncRenderMutex,
+  RenderSessionStore,
+  renderImageBuffer,
+  type ImageExportFormat,
+  type ImageRenderTargetKind,
+  type RenderCaptureSessionFactory,
+} from './render/imageRenderer.js';
+import { RenderEngineError } from './render/browserDiscovery.js';
 
 export {
   clearRecentProjects,
@@ -163,6 +172,35 @@ export {
   type AgentPluginStatusReport,
   type AgentTargetId,
 } from './agentPluginInstaller.js';
+export {
+  discoverChromiumBrowser,
+  RenderEngineError,
+  requireChromiumBrowser,
+  type DiscoveredBrowser,
+} from './render/browserDiscovery.js';
+export {
+  CdpPageSession,
+  HeadlessCdpBrowser,
+  type CdpLaunchOptions,
+} from './render/cdpClient.js';
+export {
+  AsyncRenderMutex,
+  buildRenderRouteUrl,
+  createChromiumCaptureFactory,
+  renderImageBuffer,
+  renderImageWithPage,
+  RenderSessionStore,
+  type EphemeralRenderSessionPayload,
+  type ImageExportFormat,
+  type ImageRenderTargetKind,
+  type PageRenderStatePayload,
+  type RenderCaptureClip,
+  type RenderCaptureLease,
+  type RenderCapturePage,
+  type RenderCaptureSessionFactory,
+  type RenderImageBufferResult,
+  type RenderImageRequest,
+} from './render/imageRenderer.js';
 
 export interface AppReleaseRuntimeInfo {
   currentVersion: string;
@@ -206,6 +244,8 @@ export interface BridgeServerOptions {
   unityCliClient?: UnityCliClient;
   /** Optional override for local Unity package staging cache dir (primarily for tests). */
   unityPackageCacheDir?: string;
+  /** Optional custom headless capture page factory (e.g. Electron hidden BrowserWindow CDP). */
+  customCapturePageFactory?: RenderCaptureSessionFactory;
 }
 
 /**
@@ -227,6 +267,8 @@ export function createBridgeServer(options: BridgeServerOptions) {
   const app = express();
   const configFilePath = options.configFilePath ?? getDefaultWorkspaceConfigPath();
   const unityCatalog = new UnityCatalogManager();
+  const renderSessions = new RenderSessionStore(60_000);
+  const renderMutex = new AsyncRenderMutex();
 
   let activeProjectsRoot: string | null = null;
   let activeStore: LocalProjectStore | null = null;
@@ -1998,6 +2040,241 @@ export function createBridgeServer(options: BridgeServerOptions) {
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(500).json({ error: String(err) });
+    }
+  });
+
+  // Image Export / Render Endpoints
+  app.get('/api/render-sessions/:sessionId', (req, res) => {
+    const payload = renderSessions.get(req.params.sessionId);
+    if (!payload) {
+      res.status(404).json({ error: 'Render session expired or not found.' });
+      return;
+    }
+    res.json(payload);
+  });
+
+  app.post('/api/render/image', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      target?: ImageRenderTargetKind;
+      projectId?: string;
+      project?: UIStudioProject;
+      screenId?: string;
+      alternativeId?: string | null;
+      templateId?: string;
+      nodeIds?: string[];
+      featureId?: string | null;
+      screenIds?: string[];
+      flowViewMode?: 'view' | 'edit';
+      previewAltByScreen?: Record<string, string | null>;
+      editorHiddenNodeIds?: string[];
+      showGrid?: boolean;
+      device?: string;
+      width?: number;
+      height?: number;
+      format?: ImageExportFormat;
+      quality?: number;
+      scale?: number;
+      transparent?: boolean;
+      backdrop?: boolean;
+      bg?: string;
+      crop?: boolean;
+      padding?: number;
+      comments?: boolean;
+      annotate?: boolean;
+      renderBaseUrl?: string;
+    };
+
+    const target: ImageRenderTargetKind =
+      body.target === 'nodes' ||
+      body.target === 'template' ||
+      body.target === 'flow'
+        ? body.target
+        : 'screen';
+    const projectId = body.projectId || body.project?.id || '';
+    if (!projectId) {
+      res.status(400).json({ error: 'projectId (or project snapshot) is required.' });
+      return;
+    }
+
+    const format: ImageExportFormat =
+      body.format === 'jpeg' || body.format === 'webp' ? body.format : 'png';
+
+    // Determine the base URL serving the web-editor /render route
+    const resolveLocalRenderBaseUrl = (): string | null => {
+      const validateLocalUrl = (raw: string | undefined): string | null => {
+        if (!raw) return null;
+        try {
+          const u = new URL(raw);
+          if (
+            (u.protocol === 'http:' || u.protocol === 'https:') &&
+            (u.hostname === '127.0.0.1' || u.hostname === 'localhost')
+          ) {
+            return `${u.protocol}//${u.host}`;
+          }
+        } catch {
+          // ignore invalid URL
+        }
+        return null;
+      };
+
+      const explicit = validateLocalUrl(body.renderBaseUrl);
+      if (explicit) return explicit;
+
+      // In dev mode (Vite on 5173 proxying /api to Bridge on 4173), prefer the requester's local Origin
+      const originHeader = validateLocalUrl(req.get('origin'));
+      if (originHeader) return originHeader;
+
+      if (options.webDistDir && fsSync.existsSync(path.join(options.webDistDir, 'index.html'))) {
+        const addr = server.address();
+        const port =
+          addr && typeof addr === 'object' && addr.port > 0
+            ? addr.port
+            : options.port;
+        return `http://127.0.0.1:${port}`;
+      }
+      return null;
+    };
+
+    const baseUrl = resolveLocalRenderBaseUrl();
+    if (!baseUrl) {
+      res.status(412).json({
+        error:
+          'Web editor bundle is not served by Bridge Server and no local dev origin was detected.',
+      });
+      return;
+    }
+
+    // Resolve initial viewport dimensions
+    let initialWidth =
+      typeof body.width === 'number' && body.width > 0 ? Math.round(body.width) : 0;
+    let initialHeight =
+      typeof body.height === 'number' && body.height > 0 ? Math.round(body.height) : 0;
+
+    if (target === 'flow') {
+      initialWidth = initialWidth || 1600;
+      initialHeight = initialHeight || 1200;
+    } else if (initialWidth <= 0 || initialHeight <= 0) {
+      const dimMatch =
+        typeof body.device === 'string'
+          ? /^(\d+)\s*[xX×]\s*(\d+)$/.exec(body.device.trim())
+          : null;
+      if (dimMatch) {
+        initialWidth = Math.max(1, Number(dimMatch[1]));
+        initialHeight = Math.max(1, Number(dimMatch[2]));
+      } else {
+        const projectForDims =
+          body.project ??
+          (activeStore ? await activeStore.loadProject(projectId).catch(() => null) : null);
+        if (projectForDims) {
+          const preset =
+            (body.device
+              ? projectForDims.devicePresets.find(
+                  (p) =>
+                    p.id.toLowerCase() === body.device!.toLowerCase() ||
+                    p.name.toLowerCase() === body.device!.toLowerCase()
+                )
+              : null) ??
+            projectForDims.devicePresets.find(
+              (p) => p.id === projectForDims.activeDevicePresetId
+            ) ??
+            projectForDims.devicePresets[0];
+          initialWidth =
+            preset?.width ?? projectForDims.canvasConfig.referenceResolution.x ?? 1080;
+          initialHeight =
+            preset?.height ?? projectForDims.canvasConfig.referenceResolution.y ?? 1920;
+        } else {
+          initialWidth = 1080;
+          initialHeight = 1920;
+        }
+      }
+    }
+
+    const hasSessionExtras = Boolean(
+      body.project ||
+        (body.nodeIds && body.nodeIds.length > 0) ||
+        (body.screenIds && body.screenIds.length > 0) ||
+        (body.previewAltByScreen &&
+          Object.keys(body.previewAltByScreen).length > 0) ||
+        (body.editorHiddenNodeIds && body.editorHiddenNodeIds.length > 0)
+    );
+    const sessionId = hasSessionExtras
+      ? renderSessions.create({
+          project: body.project,
+          nodeIds: body.nodeIds,
+          screenIds: body.screenIds,
+          previewAltByScreen: body.previewAltByScreen,
+          editorHiddenNodeIds: body.editorHiddenNodeIds,
+        })
+      : undefined;
+
+    try {
+      const result = await renderMutex.run(() =>
+        renderImageBuffer(
+          {
+            baseUrl,
+            target,
+            projectId,
+            sessionId,
+            screenId: body.screenId,
+            alternativeId: body.alternativeId ?? null,
+            templateId: body.templateId,
+            nodeIds: body.nodeIds,
+            featureId: body.featureId ?? null,
+            screenIds: body.screenIds,
+            flowViewMode: body.flowViewMode,
+            showGrid: body.showGrid,
+            device:
+              body.device ??
+              (target !== 'flow' ? `${initialWidth}x${initialHeight}` : undefined),
+            initialWidth,
+            initialHeight,
+            format,
+            quality:
+              typeof body.quality === 'number' ? body.quality : undefined,
+            scale: typeof body.scale === 'number' ? body.scale : 1,
+            transparent: body.transparent !== false && format !== 'jpeg',
+            backdrop: body.backdrop,
+            bg: body.bg,
+            crop: body.crop,
+            padding: body.padding,
+            comments: body.comments,
+            annotate: body.annotate,
+          },
+          options.customCapturePageFactory
+        )
+      );
+
+      const contentType =
+        result.format === 'jpeg'
+          ? 'image/jpeg'
+          : result.format === 'webp'
+            ? 'image/webp'
+            : 'image/png';
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-UIStudio-Width', String(result.width));
+      res.setHeader('X-UIStudio-Height', String(result.height));
+      res.setHeader('X-UIStudio-Scale', String(result.dpr));
+      res.setHeader('X-UIStudio-Node-Count', String(result.nodeCount));
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'X-UIStudio-Width, X-UIStudio-Height, X-UIStudio-Scale, X-UIStudio-Node-Count'
+      );
+      res.send(result.buffer);
+    } catch (err) {
+      const status =
+        err instanceof RenderEngineError && err.code === 'BROWSER_NOT_FOUND'
+          ? 412
+          : 500;
+      res.status(status).json({
+        error: err instanceof Error ? err.message : String(err),
+        code: err instanceof RenderEngineError ? err.code : 'RENDER_ERROR',
+        hint: err instanceof RenderEngineError ? err.hint : undefined,
+      });
+    } finally {
+      if (sessionId) {
+        renderSessions.delete(sessionId);
+      }
     }
   });
 

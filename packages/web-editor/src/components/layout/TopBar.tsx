@@ -404,6 +404,14 @@ export const TopBar: React.FC = React.memo(() => {
       },
       {
         type: 'item',
+        id: 'export-image',
+        label: t('topBar.exportImage'),
+        icon: <ImageIcon className="w-3.5 h-3.5" />,
+        onSelect: () =>
+          useStudioStore.getState().openExportImageForCurrentContext(),
+      },
+      {
+        type: 'item',
         id: 'new-project',
         label: t('emptyWorkspace.createProject'),
         icon: <Plus className="w-3.5 h-3.5" />,
@@ -633,6 +641,14 @@ export const TopBar: React.FC = React.memo(() => {
         label: t('topBar.export'),
         icon: <Download className="w-3.5 h-3.5" />,
         onSelect: () => setExportModalOpen(true),
+      },
+      {
+        type: 'item',
+        id: 'open-export-image-modal',
+        label: t('topBar.exportImage'),
+        icon: <ImageIcon className="w-3.5 h-3.5" />,
+        onSelect: () =>
+          useStudioStore.getState().openExportImageForCurrentContext(),
       },
       {
         type: 'item',

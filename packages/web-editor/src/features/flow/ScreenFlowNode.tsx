@@ -67,6 +67,8 @@ export interface ScreenFlowNodeData extends Record<string, unknown> {
   previewAltId: string | null;
   flowViewMode: FlowViewMode;
   onChangePreviewAlt: (screenId: string, altId: string | null) => void;
+  /** When true (image export), never skip thumbnails at low zoom and expose readiness attribute */
+  renderExportMode?: boolean;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -84,7 +86,7 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
 }) => {
   const { t } = useI18n();
   const updateNodeInternals = useUpdateNodeInternals();
-  const isLowZoom = useFlowStore(selectIsLowZoom);
+  const isLowZoomStore = useFlowStore(selectIsLowZoom);
   const {
     screen,
     featureName,
@@ -94,7 +96,9 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
     previewAltId,
     flowViewMode,
     onChangePreviewAlt,
+    renderExportMode = false,
   } = data as ScreenFlowNodeData;
+  const isLowZoom = renderExportMode ? false : isLowZoomStore;
 
   // Narrow Zustand selectors (never subscribe to root `s.project`!)
   const canvasConfig = useStudioStore((s) => s.project.canvasConfig);
@@ -562,6 +566,8 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
     return (
       <div
         onDoubleClick={openInDesign}
+        data-flow-screen-id={screen.id}
+        data-flow-thumb-ready={thumbUrl ? '1' : '0'}
         style={{ width: viewCardWidth }}
         className="group relative overflow-visible select-none"
       >
@@ -982,6 +988,8 @@ export const ScreenFlowNode: React.FC<NodeProps> = React.memo(({
   return (
     <div
       onDoubleClick={openInDesign}
+      data-flow-screen-id={screen.id}
+      data-flow-thumb-ready={thumbUrl ? '1' : '0'}
       className={`w-[248px] rounded-xl bg-[#1d1f27] border shadow-[0_14px_38px_rgba(0,0,0,0.55)] overflow-visible transition ${
         selected
           ? 'border-blue-400 ring-2 ring-blue-500/60'

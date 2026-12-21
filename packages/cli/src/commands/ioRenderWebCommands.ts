@@ -38,7 +38,11 @@ import {
   introspectCliCommands,
 } from '../ops/schemaIntrospect.js';
 import { mergeUnityCatalogSummaryOp, setUnityLinkOp } from '../ops/unityOps.js';
-import { renderAllTargets, renderSingleTarget } from '../render/screenRenderer.js';
+import {
+  renderAllTargets,
+  renderFlowTarget,
+  renderSingleTarget,
+} from '../render/screenRenderer.js';
 import {
   exportScreenToWeb,
   generateWebStarterTemplate,
@@ -529,6 +533,8 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
     .option('--transparent', 'Transparent background (PNG/WebP)')
     .option('--bg <cssColor>', 'Custom background color')
     .option('--no-backdrop', 'Hide popup backdrop screen & dimming overlay')
+    .option('--crop', 'Tightly crop image to visible content bounds')
+    .option('--padding <px>', 'Padding in pixels when using --crop', '0')
     .option('--comments', 'Include open comment pins overlay')
     .option('--annotate', 'Overlay numbered node bounding boxes & labels for AI inspection')
     .option('--layout-out <file.json>', 'Write computed node bounding boxes JSON alongside image')
@@ -549,6 +555,8 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
             transparent?: boolean;
             bg?: string;
             backdrop: boolean;
+            crop?: boolean;
+            padding?: string;
             comments?: boolean;
             annotate?: boolean;
             layoutOut?: string;
@@ -570,6 +578,8 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
             transparent: opts.transparent,
             bg: opts.bg,
             backdrop: opts.backdrop,
+            crop: opts.crop,
+            padding: opts.padding !== undefined ? Number(opts.padding) : undefined,
             comments: opts.comments,
             annotate: opts.annotate,
             layoutOutPath: opts.layoutOut,
@@ -586,13 +596,87 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
     );
 
   render
+    .command('node <screenOrTemplateRef> <nodeRefs...>')
+    .description('Render a UI element hierarchy or group of elements with transparency and tight cropping')
+    .requiredOption('--out <file>', 'Output image path (.png, .jpg, .webp)')
+    .option('--alt <altRef>', 'Alternative/state ID or name')
+    .option('--template', 'Treat the first argument as a reusable Template instead of a Screen')
+    .option('--device <presetOrWxH>', 'Device preset or WxH for layout resolution')
+    .option('--format <png|jpeg|webp>', 'Override image format')
+    .option('--quality <1..100>', 'JPEG/WebP quality')
+    .option('--scale <num>', 'Device pixel ratio (e.g. 1 or 2)', '1')
+    .option('--bg <cssColor>', 'Custom background color (defaults to transparent)')
+    .option('--no-crop', 'Keep full canvas frame position instead of cropping to element bounds')
+    .option('--padding <px>', 'Padding in pixels around cropped bounds', '0')
+    .option('--annotate', 'Overlay numbered node bounding boxes')
+    .option('--layout-out <file.json>', 'Write layout JSON')
+    .option('--browser-path <exe>', 'Explicit browser path')
+    .action(
+      withCliAction(
+        'render.node',
+        async (
+          { globalOpts },
+          targetRef: string,
+          nodeRefs: string[],
+          opts: {
+            out: string;
+            alt?: string;
+            template?: boolean;
+            device?: string;
+            format?: 'png' | 'jpeg' | 'webp';
+            quality?: string;
+            scale: string;
+            bg?: string;
+            crop: boolean;
+            padding?: string;
+            annotate?: boolean;
+            layoutOut?: string;
+            browserPath?: string;
+          }
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const res = await renderSingleTarget({
+            project: proj,
+            backend,
+            ...(opts.template
+              ? { templateRef: targetRef }
+              : { screenRef: targetRef, alternativeRef: opts.alt }),
+            nodeRefs,
+            deviceRef: opts.device,
+            outPath: opts.out,
+            format: opts.format,
+            quality: opts.quality ? Number(opts.quality) : undefined,
+            scale: Number(opts.scale) || 1,
+            transparent: !opts.bg,
+            bg: opts.bg,
+            backdrop: false,
+            crop: opts.crop,
+            padding: opts.padding !== undefined ? Number(opts.padding) : 0,
+            annotate: opts.annotate,
+            layoutOutPath: opts.layoutOut,
+            browserPath: opts.browserPath,
+          });
+          return {
+            data: res,
+            text: () =>
+              `Rendered node group [${nodeRefs.join(', ')}] from "${targetRef}" -> ${res.outPath} (${res.width}×${res.height}, ${(res.bytes / 1024).toFixed(1)} KB)`,
+          };
+        }
+      )
+    );
+
+  render
     .command('template <templateRef>')
     .description('Render a reusable template in isolation to an image file')
     .requiredOption('--out <file>', 'Output image path')
     .option('--device <presetOrWxH>', 'Canvas size WxH or preset')
     .option('--format <png|jpeg|webp>', 'Image format')
+    .option('--quality <1..100>', 'JPEG/WebP quality')
     .option('--scale <num>', 'DPR scale', '1')
     .option('--bg <cssColor>', 'Background color (defaults to transparent)')
+    .option('--crop', 'Tightly crop image to template content bounds')
+    .option('--padding <px>', 'Padding in pixels when using --crop', '0')
     .option('--annotate', 'Overlay numbered bounding boxes')
     .option('--layout-out <file.json>', 'Write layout JSON')
     .option('--browser-path <exe>', 'Explicit browser path')
@@ -606,8 +690,11 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
             out: string;
             device?: string;
             format?: 'png' | 'jpeg' | 'webp';
+            quality?: string;
             scale: string;
             bg?: string;
+            crop?: boolean;
+            padding?: string;
             annotate?: boolean;
             layoutOut?: string;
             browserPath?: string;
@@ -622,9 +709,12 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
             deviceRef: opts.device,
             outPath: opts.out,
             format: opts.format,
+            quality: opts.quality ? Number(opts.quality) : undefined,
             scale: Number(opts.scale) || 1,
             transparent: !opts.bg,
             bg: opts.bg,
+            crop: opts.crop,
+            padding: opts.padding !== undefined ? Number(opts.padding) : undefined,
             annotate: opts.annotate,
             layoutOutPath: opts.layoutOut,
             browserPath: opts.browserPath,
@@ -638,12 +728,87 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
     );
 
   render
+    .command('flow')
+    .description('Render the Flow map (full project, feature, or subset of screens) to an image file')
+    .requiredOption('--out <file>', 'Output image path (.png, .jpg, .webp)')
+    .option('--feature <featureRef>', 'Limit Flow to a specific Feature')
+    .option('--screens <csv>', 'Comma-separated screen names/IDs to include')
+    .option('--mode <view|edit>', 'Flow presentation mode (view = artboards, edit = wiring cards)', 'view')
+    .option('--format <png|jpeg|webp>', 'Override image format')
+    .option('--quality <1..100>', 'JPEG/WebP quality')
+    .option('--scale <num>', 'DPR scale (e.g. 1 or 2)', '1')
+    .option('--transparent', 'Transparent background (default when --bg is omitted)')
+    .option('--bg <cssColor>', 'Solid background color (disables transparency)')
+    .option('--grid', 'Show dot grid when using a solid background')
+    .option('--padding <px>', 'Margin around the Flow graph in pixels', '48')
+    .option('--layout-out <file.json>', 'Write Flow card coordinates JSON alongside image')
+    .option('--browser-path <exe>', 'Explicit browser path')
+    .action(
+      withCliAction(
+        'render.flow',
+        async (
+          { globalOpts },
+          opts: {
+            out: string;
+            feature?: string;
+            screens?: string;
+            mode: 'view' | 'edit';
+            format?: 'png' | 'jpeg' | 'webp';
+            quality?: string;
+            scale: string;
+            transparent?: boolean;
+            bg?: string;
+            grid?: boolean;
+            padding: string;
+            layoutOut?: string;
+            browserPath?: string;
+          }
+        ) => {
+          const backend = await connectBackend(globalOpts);
+          const proj = await loadActiveProject(backend, globalOpts);
+          const screenRefs = opts.screens
+            ? opts.screens
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : undefined;
+          const res = await renderFlowTarget({
+            project: proj,
+            backend,
+            featureRef: opts.feature,
+            screenRefs,
+            flowViewMode: opts.mode === 'edit' ? 'edit' : 'view',
+            showGrid: Boolean(opts.grid),
+            outPath: opts.out,
+            format: opts.format,
+            quality: opts.quality ? Number(opts.quality) : undefined,
+            scale: Number(opts.scale) || 1,
+            transparent: opts.bg ? false : opts.transparent ?? true,
+            bg: opts.bg,
+            padding: Number.isFinite(Number(opts.padding))
+              ? Math.max(0, Number(opts.padding))
+              : 48,
+            layoutOutPath: opts.layoutOut,
+            browserPath: opts.browserPath,
+          });
+          return {
+            data: res,
+            text: () =>
+              `Rendered Flow -> ${res.outPath} (${res.width}×${res.height}, ${(res.bytes / 1024).toFixed(1)} KB)` +
+              (res.layoutOutPath ? `\nLayout map -> ${res.layoutOutPath}` : ''),
+          };
+        }
+      )
+    );
+
+  render
     .command('all')
-    .description('Batch-render all screens, popups, and optionally alternatives & templates in one browser session')
+    .description('Batch-render all screens, popups, and optionally alternatives, templates & flows in one browser session')
     .requiredOption('--out-dir <dir>', 'Output directory')
     .option('--features <csv>', 'Optional comma-separated features filter')
     .option('--include-alternatives', 'Also render every alternative/state')
     .option('--include-templates', 'Also render every reusable template')
+    .option('--include-flow', 'Also render the Flow map(s)')
     .option('--device <presetOrWxH>', 'Device preset or WxH')
     .option('--format <png|jpeg|webp>', 'Image format', 'png')
     .option('--scale <num>', 'DPR scale', '1')
@@ -662,6 +827,7 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
             features?: string;
             includeAlternatives?: boolean;
             includeTemplates?: boolean;
+            includeFlow?: boolean;
             device?: string;
             format?: 'png' | 'jpeg' | 'webp';
             scale: string;
@@ -683,6 +849,7 @@ export function registerIoRenderWebAndAiCommands(program: Command): void {
               : undefined,
             includeAlternatives: opts.includeAlternatives,
             includeTemplates: opts.includeTemplates,
+            includeFlow: opts.includeFlow,
             deviceRef: opts.device,
             format: opts.format,
             scale: Number(opts.scale) || 1,

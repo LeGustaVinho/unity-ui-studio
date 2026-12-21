@@ -1,8 +1,13 @@
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readImageDimensions } from '@unity-ui-studio/bridge-server';
+import {
+  createBridgeServer,
+  readImageDimensions,
+} from '@unity-ui-studio/bridge-server';
 import { validateProject } from '@unity-ui-studio/schema';
 import {
   auditProjectOp,
@@ -11,9 +16,101 @@ import {
   discoverChromiumBrowser,
   exportScreenToWeb,
   importWebToStudio,
+  renderFlowTarget,
   renderSingleTarget,
   StudioBackend,
+  upsertTransitionOp,
 } from '@unity-ui-studio/cli';
+
+/**
+ * Minimal zero-dependency 8-bit RGBA/RGB PNG decoder for pixel & alpha assertions in E2E tests.
+ */
+function decodePngRgba(buf: Buffer): {
+  width: number;
+  height: number;
+  colorType: number;
+  pixelAt: (x: number, y: number) => [number, number, number, number];
+} {
+  if (buf.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') {
+    throw new Error('Invalid PNG signature');
+  }
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatChunks: Buffer[] = [];
+
+  let offset = 8;
+  while (offset + 8 <= buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    const data = buf.subarray(offset + 8, offset + 8 + length);
+    offset += 12 + length;
+
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+  }
+
+  if (bitDepth !== 8 || (colorType !== 6 && colorType !== 2)) {
+    throw new Error(`Unsupported PNG bitDepth=${bitDepth} colorType=${colorType}`);
+  }
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+  const pixels = Buffer.alloc(height * stride);
+
+  const paeth = (a: number, b: number, c: number) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    if (pa <= pb && pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+  };
+
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (stride + 1);
+    const filter = raw[rowStart];
+    const dstStart = y * stride;
+    for (let x = 0; x < stride; x++) {
+      const cur = raw[rowStart + 1 + x];
+      const left = x >= bpp ? pixels[dstStart + x - bpp] : 0;
+      const up = y > 0 ? pixels[dstStart - stride + x] : 0;
+      const upLeft =
+        y > 0 && x >= bpp ? pixels[dstStart - stride + x - bpp] : 0;
+      let val = cur;
+      if (filter === 1) val = (cur + left) & 0xff;
+      else if (filter === 2) val = (cur + up) & 0xff;
+      else if (filter === 3) val = (cur + ((left + up) >> 1)) & 0xff;
+      else if (filter === 4) val = (cur + paeth(left, up, upLeft)) & 0xff;
+      pixels[dstStart + x] = val;
+    }
+  }
+
+  return {
+    width,
+    height,
+    colorType,
+    pixelAt(x: number, y: number): [number, number, number, number] {
+      const idx = y * stride + x * bpp;
+      return [
+        pixels[idx],
+        pixels[idx + 1],
+        pixels[idx + 2],
+        bpp === 4 ? pixels[idx + 3] : 255,
+      ];
+    },
+  };
+}
 
 const hasBrowser = Boolean(discoverChromiumBrowser());
 
@@ -282,5 +379,315 @@ describe.skipIf(!hasBrowser)('headless CDP render & Studio <-> Web E2E', () => {
       expect(validateProject(proj).success).toBe(true);
     },
     45000
+  );
+
+  it(
+    'exports transparent Popup (full + cropped), UI Node Group (single + multi), Flow, and Bridge POST /api/render/image with real alpha=0 verification',
+    async () => {
+      const tmpRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'uistudio-alpha-e2e-')
+      );
+      cleanups.push(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+
+      const backend = await StudioBackend.connect({
+        projectsRoot: tmpRoot,
+        offline: true,
+      });
+      const proj = await backend.createProject('Alpha Export Test');
+
+      // 1. Main Screen with bright red background, blue HeaderGroup, green BadgeGroup, and button
+      const mainBuilt = buildScreenFromDslOp(
+        proj,
+        {
+          name: 'LobbyScreen',
+          feature: 'Main',
+          kind: 'screen',
+          children: [
+            {
+              name: 'BgPanel',
+              anchor: 'stretch-full',
+              components: [{ type: 'Image', color: '#DC2626' }],
+            },
+            {
+              name: 'TopEdgeBar',
+              anchor: 'top-stretch',
+              pos: [0, 0],
+              size: [0, 120],
+              components: [{ type: 'Image', color: '#7C3AED' }],
+            },
+            {
+              name: 'HeaderGroup',
+              anchor: 'top-center',
+              pos: [0, -140],
+              size: [360, 120],
+              components: [{ type: 'Image', color: '#2563EB' }],
+              children: [
+                {
+                  name: 'HeaderTitle',
+                  anchor: 'stretch-full',
+                  components: [
+                    {
+                      type: 'TMP_Text',
+                      text: 'LOBBY',
+                      fontSize: 36,
+                      color: '#FFFFFF',
+                    },
+                  ],
+                },
+              ],
+            },
+            {
+              name: 'BadgeGroup',
+              anchor: 'middle-center',
+              pos: [0, -40],
+              size: [200, 100],
+              components: [{ type: 'Image', color: '#16A34A' }],
+            },
+            {
+              widget: 'Button',
+              name: 'OpenRewardBtn',
+              anchor: 'bottom-center',
+              pos: [0, 120],
+              size: [320, 96],
+            },
+          ],
+        },
+        { replace: true }
+      );
+
+      // 2. Centered Popup without full-screen background
+      const popupBuilt = buildScreenFromDslOp(
+        proj,
+        {
+          name: 'RewardPopup',
+          feature: 'Main',
+          kind: 'popup',
+          popupOptions: {
+            backdropColor: '#000000B3',
+            closeOnBackdropClick: true,
+            previewBackdropScreen: 'LobbyScreen',
+          },
+          children: [
+            {
+              name: 'PopupCard',
+              anchor: 'middle-center',
+              pos: [0, 0],
+              size: [360, 280],
+              components: [{ type: 'Image', color: '#1E293B' }],
+              children: [
+                {
+                  name: 'PopupTitle',
+                  anchor: 'stretch-full',
+                  components: [
+                    {
+                      type: 'TMP_Text',
+                      text: 'REWARD!',
+                      fontSize: 42,
+                      color: '#FACC15',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        { replace: true }
+      );
+
+      // Connect Flow transition from LobbyScreen -> RewardPopup
+      proj.screens[mainBuilt.screen.id].flowPosition = { x: 80, y: 120 };
+      proj.screens[popupBuilt.screen.id].flowPosition = { x: 520, y: 120 };
+      upsertTransitionOp(proj, {
+        sourceScreenRef: 'LobbyScreen',
+        sourceButtonNodeRef: 'OpenRewardBtn',
+        action: 'openPopup',
+        targetScreenRef: 'RewardPopup',
+      });
+      await backend.saveProject(proj);
+
+      // A. Popup transparent (full canvas, --no-backdrop)
+      const popupFullOut = path.join(tmpRoot, 'out', 'popup-full.png');
+      const popupFullRes = await renderSingleTarget({
+        project: proj,
+        backend,
+        screenRef: 'RewardPopup',
+        deviceRef: '540x960',
+        outPath: popupFullOut,
+        transparent: true,
+        backdrop: false,
+      });
+      expect(popupFullRes.width).toBe(540);
+      expect(popupFullRes.height).toBe(960);
+      const popupFullPng = decodePngRgba(await fs.readFile(popupFullOut));
+      expect(popupFullPng.colorType).toBe(6); // RGBA
+      expect(popupFullPng.pixelAt(4, 4)[3]).toBe(0); // Top-left corner must be fully transparent!
+      expect(popupFullPng.pixelAt(270, 480)[3]).toBe(255); // Center popup card must be opaque!
+
+      // B. Popup tightly cropped (--crop --padding 12)
+      const popupCropOut = path.join(tmpRoot, 'out', 'popup-crop.png');
+      const popupCropRes = await renderSingleTarget({
+        project: proj,
+        backend,
+        screenRef: 'RewardPopup',
+        deviceRef: '540x960',
+        outPath: popupCropOut,
+        transparent: true,
+        backdrop: false,
+        crop: true,
+        padding: 12,
+      });
+      // Default popup root is 860x980 on 1080x2160 Expand -> scaleFactor 960/2160 (0.4444) -> ~382x436 + 24px padding = ~408x460
+      expect(popupCropRes.width).toBeGreaterThanOrEqual(400);
+      expect(popupCropRes.width).toBeLessThanOrEqual(416);
+      expect(popupCropRes.height).toBeGreaterThanOrEqual(452);
+      expect(popupCropRes.height).toBeLessThanOrEqual(468);
+      const popupCropPng = decodePngRgba(await fs.readFile(popupCropOut));
+      expect(popupCropPng.pixelAt(2, 2)[3]).toBe(0); // Padding border is transparent
+      expect(
+        popupCropPng.pixelAt(
+          Math.floor(popupCropPng.width / 2),
+          Math.floor(popupCropPng.height / 2)
+        )[3]
+      ).toBe(255);
+
+      // C. Single UI Node Group (HeaderGroup only — red BgPanel & other siblings must NOT render)
+      const nodeSingleOut = path.join(tmpRoot, 'out', 'header-group.png');
+      const nodeSingleRes = await renderSingleTarget({
+        project: proj,
+        backend,
+        screenRef: 'LobbyScreen',
+        nodeRefs: ['HeaderGroup'],
+        deviceRef: '540x960',
+        outPath: nodeSingleOut,
+        transparent: true,
+        crop: true,
+        padding: 10,
+      });
+      expect(nodeSingleRes.width).toBeLessThan(480);
+      expect(nodeSingleRes.height).toBeLessThan(260);
+      const nodeSinglePng = decodePngRgba(await fs.readFile(nodeSingleOut));
+      expect(nodeSinglePng.pixelAt(1, 1)[3]).toBe(0); // Padding around HeaderGroup is transparent (red BgPanel excluded!)
+      const headerSample = nodeSinglePng.pixelAt(16, 16);
+      expect(headerSample[3]).toBe(255);
+      expect(headerSample[2]).toBeGreaterThan(180); // Blue dominant (#2563EB), not red BgPanel!
+
+      // C2. Edge-touching node (TopEdgeBar at y=0, full width) with symmetric padding=16 on all 4 sides
+      const edgeBarOut = path.join(tmpRoot, 'out', 'top-edge-bar.png');
+      const edgeBarRes = await renderSingleTarget({
+        project: proj,
+        backend,
+        screenRef: 'LobbyScreen',
+        nodeRefs: ['TopEdgeBar'],
+        deviceRef: '540x960',
+        outPath: edgeBarOut,
+        transparent: true,
+        crop: true,
+        padding: 16,
+      });
+      // Width = 540 + 16*2 = 572, confirming symmetric left/right padding even at x=0..540!
+      expect(edgeBarRes.width).toBe(572);
+      const edgeBarPng = decodePngRgba(await fs.readFile(edgeBarOut));
+      expect(edgeBarPng.pixelAt(Math.floor(edgeBarPng.width / 2), 2)[3]).toBe(0); // Top padding
+      expect(edgeBarPng.pixelAt(Math.floor(edgeBarPng.width / 2), edgeBarPng.height - 2)[3]).toBe(0); // Bottom padding
+      expect(edgeBarPng.pixelAt(2, Math.floor(edgeBarPng.height / 2))[3]).toBe(0); // Left padding
+      expect(edgeBarPng.pixelAt(edgeBarPng.width - 2, Math.floor(edgeBarPng.height / 2))[3]).toBe(0); // Right padding
+      expect(edgeBarPng.pixelAt(Math.floor(edgeBarPng.width / 2), Math.floor(edgeBarPng.height / 2))[3]).toBe(255);
+
+      // D. Multi-selection UI Group (HeaderGroup + BadgeGroup)
+      const nodeMultiOut = path.join(tmpRoot, 'out', 'multi-group.png');
+      const nodeMultiRes = await renderSingleTarget({
+        project: proj,
+        backend,
+        screenRef: 'LobbyScreen',
+        nodeRefs: ['HeaderGroup', 'BadgeGroup'],
+        deviceRef: '540x960',
+        outPath: nodeMultiOut,
+        transparent: true,
+        crop: true,
+        padding: 8,
+      });
+      // Multi-selection union height must be significantly taller than HeaderGroup alone
+      expect(nodeMultiRes.height).toBeGreaterThan(nodeSingleRes.height + 80);
+      const nodeMultiPng = decodePngRgba(await fs.readFile(nodeMultiOut));
+      expect(nodeMultiPng.pixelAt(1, 1)[3]).toBe(0);
+
+      // E. Flow Map with Transparency
+      const flowOut = path.join(tmpRoot, 'out', 'flow.png');
+      const flowRes = await renderFlowTarget({
+        project: proj,
+        backend,
+        flowViewMode: 'view',
+        transparent: true,
+        padding: 40,
+        outPath: flowOut,
+      });
+      expect(flowRes.width).toBeGreaterThan(450);
+      expect(flowRes.height).toBeGreaterThan(250);
+      const flowPng = decodePngRgba(await fs.readFile(flowOut));
+      expect(flowPng.colorType).toBe(6); // RGBA
+      expect(flowPng.pixelAt(2, 2)[3]).toBe(0); // Outer margin of Flow is transparent!
+
+      // F. Bridge HTTP POST /api/render/image with in-memory unsaved snapshot & 2x scale
+      const webDistDir = path.resolve(
+        process.cwd(),
+        'packages',
+        'web-editor',
+        'dist'
+      );
+      const { server } = createBridgeServer({
+        port: 0,
+        projectsRoot: tmpRoot,
+        webDistDir,
+      });
+      const port = await new Promise<number>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+          const addr = server.address();
+          if (addr && typeof addr === 'object') resolve(addr.port);
+          else reject(new Error('Failed to bind test bridge'));
+        });
+      });
+      cleanups.push(
+        () =>
+          new Promise<void>((resolve) => {
+            const srv = server as http.Server;
+            srv.close(() => resolve());
+            srv.closeAllConnections?.();
+          })
+      );
+
+      const headerNodeId = Object.values(
+        proj.screens[mainBuilt.screen.id].nodes
+      ).find((n) => n.name === 'HeaderGroup')!.id;
+
+      const httpRes = await fetch(`http://127.0.0.1:${port}/api/render/image`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target: 'nodes',
+          projectId: proj.id,
+          project: proj, // tests ephemeral RenderSessionStore snapshot path!
+          screenId: mainBuilt.screen.id,
+          nodeIds: [headerNodeId],
+          device: '540x960',
+          format: 'png',
+          scale: 2,
+          transparent: true,
+          crop: true,
+          padding: 10,
+        }),
+      });
+      expect(httpRes.status).toBe(200);
+      expect(httpRes.headers.get('content-type')).toBe('image/png');
+      const hdrW = Number(httpRes.headers.get('x-uistudio-width'));
+      const hdrH = Number(httpRes.headers.get('x-uistudio-height'));
+      expect(hdrW).toBeGreaterThanOrEqual(nodeSingleRes.width * 2 - 4);
+      expect(hdrH).toBeGreaterThanOrEqual(nodeSingleRes.height * 2 - 4);
+      const httpPng = decodePngRgba(Buffer.from(await httpRes.arrayBuffer()));
+      expect(httpPng.width).toBe(hdrW);
+      expect(httpPng.height).toBe(hdrH);
+      expect(httpPng.pixelAt(2, 2)[3]).toBe(0);
+    },
+    90000
   );
 });

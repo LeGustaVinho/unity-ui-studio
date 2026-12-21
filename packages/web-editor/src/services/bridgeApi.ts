@@ -794,7 +794,77 @@ export const bridgeApi = {
       method: 'POST',
     });
   },
+
+  async renderImage(
+    params: ImageRenderApiRequest,
+    signal?: AbortSignal
+  ): Promise<ImageRenderApiResponse> {
+    let res: Response;
+    try {
+      res = await fetch('/api/render/image', {
+        method: 'POST',
+        signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept-Language': getLocale(),
+          'X-UIStudio-Client-Id': BRIDGE_CLIENT_ID,
+        },
+        body: JSON.stringify(params),
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      throw new BridgeApiError(t('bridge.cannotReach'), 0, [
+        err instanceof Error ? err.message : String(err),
+      ]);
+    }
+    if (!res.ok) {
+      throw await parseErrorResponse(res);
+    }
+    const blob = await res.blob();
+    const width = Number(res.headers.get('X-UIStudio-Width') ?? 0);
+    const height = Number(res.headers.get('X-UIStudio-Height') ?? 0);
+    const scale = Number(res.headers.get('X-UIStudio-Scale') ?? 1);
+    const nodeCount = Number(res.headers.get('X-UIStudio-Node-Count') ?? 0);
+    return { blob, width, height, scale, nodeCount };
+  },
 };
+
+export interface ImageRenderApiRequest {
+  target: 'screen' | 'nodes' | 'template' | 'flow';
+  projectId: string;
+  project?: UIStudioProject;
+  screenId?: string;
+  alternativeId?: string | null;
+  templateId?: string;
+  nodeIds?: string[];
+  featureId?: string | null;
+  screenIds?: string[];
+  flowViewMode?: 'view' | 'edit';
+  previewAltByScreen?: Record<string, string | null>;
+  editorHiddenNodeIds?: string[];
+  showGrid?: boolean;
+  device?: string;
+  format?: 'png' | 'webp' | 'jpeg';
+  quality?: number;
+  scale?: number;
+  transparent?: boolean;
+  backdrop?: boolean;
+  bg?: string;
+  crop?: boolean;
+  padding?: number;
+  comments?: boolean;
+  annotate?: boolean;
+}
+
+export interface ImageRenderApiResponse {
+  blob: Blob;
+  width: number;
+  height: number;
+  scale: number;
+  nodeCount: number;
+}
 
 export interface WhatsNewNotice {
   previousVersion: string | null;

@@ -32,6 +32,7 @@ import {
   resolveNodeSoftMaskable,
 } from './MaskLayer';
 import { detectNodeSpecialFx } from '../../utils/specialFx';
+import type { NodeRenderScope } from '../../utils/renderScope';
 
 export interface NodeRelationIndex {
   toggleByGraphicId: Map<string, { toggleNodeId: string; comp: ToggleComponent }>;
@@ -323,6 +324,8 @@ interface NodeRendererProps {
   parentInteractable?: boolean;
   /** Editor-only visually hidden node IDs (never mutates Unity SetActive / node.active) */
   editorHiddenNodeIds?: ReadonlySet<string>;
+  /** Optional scoped render filter (used when exporting a UI node group / multi-selection) */
+  renderScope?: NodeRenderScope;
   showSpecialFxPlaceholders?: boolean;
   onNodePointerDown?: (e: React.PointerEvent, nodeId: string) => void;
   onNodeDoubleClick?: (e: React.MouseEvent, nodeId: string) => void;
@@ -354,6 +357,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   parentBlocksRaycasts = true,
   parentInteractable = true,
   editorHiddenNodeIds,
+  renderScope,
   showSpecialFxPlaceholders = true,
   onNodePointerDown,
   onNodeDoubleClick,
@@ -363,6 +367,8 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   const rect = layout[nodeId];
   if (!node || !rect || !node.active) return null;
   if (editorHiddenNodeIds?.has(nodeId)) return null;
+  if (renderScope && !renderScope.traverseIds.has(nodeId)) return null;
+  const paintSelf = !renderScope || renderScope.paintIds.has(nodeId);
 
   const rel = getNodeRelationIndex(nodes);
 
@@ -850,6 +856,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   return (
     <div
       data-node-id={nodeId}
+      data-render-painted={paintSelf ? '1' : '0'}
       style={style}
       onPointerDown={onPointerDownProp}
       onPointerMove={onPointerMoveProp}
@@ -861,7 +868,8 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
       onDoubleClick={onDoubleClickProp}
     >
       {/* Image Component */}
-      {imgComp &&
+      {paintSelf &&
+        imgComp &&
         imgComp.type === 'Image' &&
         !(maskConfig && !maskConfig.showMaskGraphic) &&
         !(maskingShape && !maskingShape.showMaskGraphic) && (
@@ -878,7 +886,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
         )}
 
       {/* RawImage Component */}
-      {rawImgComp && rawImgComp.type === 'RawImage' && (
+      {paintSelf && rawImgComp && rawImgComp.type === 'RawImage' && (
         <RawImageRenderer
           component={rawImgComp}
           texture={rawTextureObj}
@@ -888,7 +896,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
       )}
 
       {/* TMP_Text Component */}
-      {txtComp && txtComp.type === 'TMP_Text' && !hideForInputPlaceholder && (
+      {paintSelf && txtComp && txtComp.type === 'TMP_Text' && !hideForInputPlaceholder && (
         <TmpTextRenderer
           component={txtComp}
           font={fontObj}
@@ -921,6 +929,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
             parentBlocksRaycasts={effectiveBlocksRaycasts}
             parentInteractable={effectiveGroupInteractable}
             editorHiddenNodeIds={editorHiddenNodeIds}
+            renderScope={renderScope}
             showSpecialFxPlaceholders={showSpecialFxPlaceholders}
             onNodePointerDown={onNodePointerDown}
             onNodeDoubleClick={onNodeDoubleClick}
@@ -1092,6 +1101,7 @@ function areNodeRendererPropsEqual(
     prev.parentBlocksRaycasts !== next.parentBlocksRaycasts ||
     prev.parentInteractable !== next.parentInteractable ||
     prev.editorHiddenNodeIds !== next.editorHiddenNodeIds ||
+    prev.renderScope !== next.renderScope ||
     prev.showSpecialFxPlaceholders !== next.showSpecialFxPlaceholders ||
     !areClipBoundsEqual(prev.clipBounds, next.clipBounds)
   ) {

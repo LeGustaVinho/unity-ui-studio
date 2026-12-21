@@ -386,6 +386,26 @@ export function buildNodeContextMenuEntries({
       { type: 'separator' },
       {
         type: 'item',
+        id: 'multi-export-image',
+        label: t('contextMenu.exportSelectionAsImage'),
+        icon: <ImageIcon className="w-3.5 h-3.5" />,
+        disabled: validNonRoot.length === 0,
+        onSelect: () => {
+          const st = useStudioStore.getState();
+          st.openExportImageModal({
+            kind: 'nodes',
+            ...(st.editingPrefabId
+              ? { templateId: st.editingPrefabId }
+              : {
+                  screenId: st.activeScreenId ?? undefined,
+                  alternativeId: st.activeAlternativeId,
+                }),
+            nodeIds: validNonRoot,
+          });
+        },
+      },
+      {
+        type: 'item',
         id: 'multi-zoom',
         label: t('viewport.zoomToSelection'),
         icon: <Crosshair className="w-3.5 h-3.5" />,
@@ -981,6 +1001,41 @@ export function buildNodeContextMenuEntries({
   }
 
   entries.push(
+    {
+      type: 'item',
+      id: 'node-export-image',
+      label: t('contextMenu.exportAsImage'),
+      icon: <ImageIcon className="w-3.5 h-3.5" />,
+      onSelect: () => {
+        const st = useStudioStore.getState();
+        if (isRoot) {
+          if (st.editingPrefabId) {
+            st.openExportImageModal({
+              kind: 'template',
+              templateId: st.editingPrefabId,
+            });
+          } else if (st.activeScreenId) {
+            st.openExportImageModal({
+              kind: 'screen',
+              screenId: st.activeScreenId,
+              alternativeId: st.activeAlternativeId,
+            });
+          }
+          return;
+        }
+        st.openExportImageModal({
+          kind: 'nodes',
+          ...(st.editingPrefabId
+            ? { templateId: st.editingPrefabId }
+            : {
+                screenId: st.activeScreenId ?? undefined,
+                alternativeId: st.activeAlternativeId,
+              }),
+          nodeIds: [targetNodeId],
+          label: node.name,
+        });
+      },
+    },
     {
       type: 'item',
       id: 'node-copy-name',

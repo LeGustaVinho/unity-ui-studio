@@ -471,6 +471,32 @@ export interface HierarchyRevealRequest {
   nonce: number;
 }
 
+export type ExportImageTarget =
+  | {
+      kind: 'screen';
+      screenId: string;
+      alternativeId?: string | null;
+    }
+  | {
+      kind: 'nodes';
+      screenId?: string;
+      alternativeId?: string | null;
+      templateId?: string;
+      nodeIds: string[];
+      label?: string;
+    }
+  | {
+      kind: 'template';
+      templateId: string;
+    }
+  | {
+      kind: 'flow';
+      featureId?: string | null;
+      screenIds?: string[];
+      flowViewMode?: FlowViewMode;
+      previewAltByScreen?: Record<string, string | null>;
+    };
+
 export interface StudioState {
   project: UIStudioProject;
   past: UIStudioProject[];
@@ -537,6 +563,7 @@ export interface StudioState {
   agentPluginModalOpen: boolean;
   exportModalOpen: boolean;
   exportPreselectedFeatureIds: string[] | null;
+  exportImageTarget: ExportImageTarget | null;
   importUnityPrefabModal: {
     open: boolean;
     preselectedPrefabId: string | null;
@@ -661,6 +688,9 @@ export interface StudioState {
   setUnityScanFolders: (projectPath: string, scanFolders: string[]) => void;
   setExportModalOpen: (open: boolean) => void;
   openExportModalForFeatures: (featureIds: string[] | null) => void;
+  openExportImageModal: (target: ExportImageTarget) => void;
+  openExportImageForCurrentContext: () => void;
+  closeExportImageModal: () => void;
   openImportUnityPrefabModal: (opts?: {
     prefabId?: string | null;
     featureId?: string | null;
@@ -1490,6 +1520,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     agentPluginModalOpen: false,
     exportModalOpen: false,
     exportPreselectedFeatureIds: null,
+    exportImageTarget: null,
     importUnityPrefabModal: {
       open: false,
       preselectedPrefabId: null,
@@ -3244,6 +3275,73 @@ export const useStudioStore = create<StudioState>((set, get) => {
         exportModalOpen: true,
         exportPreselectedFeatureIds: featureIds,
       }),
+    openExportImageModal: (target) =>
+      set({
+        exportImageTarget: target,
+      }),
+    openExportImageForCurrentContext: () => {
+      const st = get();
+      if (st.mode === 'flow') {
+        set({
+          exportImageTarget: {
+            kind: 'flow',
+            featureId: st.flowFilterFeatureId,
+            flowViewMode: st.flowViewMode,
+          },
+        });
+        return;
+      }
+      if (st.editingPrefabId && st.project.prefabs[st.editingPrefabId]) {
+        const prefab = st.project.prefabs[st.editingPrefabId];
+        const nonRootSel = st.selectedNodeIds.filter(
+          (id) => id !== prefab.rootNodeId
+        );
+        if (nonRootSel.length > 0) {
+          set({
+            exportImageTarget: {
+              kind: 'nodes',
+              templateId: st.editingPrefabId,
+              nodeIds: nonRootSel,
+            },
+          });
+        } else {
+          set({
+            exportImageTarget: {
+              kind: 'template',
+              templateId: st.editingPrefabId,
+            },
+          });
+        }
+        return;
+      }
+      const screenId =
+        st.activeScreenId ?? Object.keys(st.project.screens)[0] ?? null;
+      if (!screenId) return;
+      const screen = st.project.screens[screenId];
+      const view = getScreenVariantView(screen, st.activeAlternativeId);
+      const nonRootSel = view
+        ? st.selectedNodeIds.filter((id) => id !== view.rootNodeId)
+        : [];
+      if (nonRootSel.length > 0 && st.mode === 'design') {
+        set({
+          exportImageTarget: {
+            kind: 'nodes',
+            screenId,
+            alternativeId: st.activeAlternativeId,
+            nodeIds: nonRootSel,
+          },
+        });
+      } else {
+        set({
+          exportImageTarget: {
+            kind: 'screen',
+            screenId,
+            alternativeId: st.activeAlternativeId,
+          },
+        });
+      }
+    },
+    closeExportImageModal: () => set({ exportImageTarget: null }),
     setNineSliceSpriteId: (nineSliceSpriteId) => set({ nineSliceSpriteId }),
 
     // Features & Screens/Popups

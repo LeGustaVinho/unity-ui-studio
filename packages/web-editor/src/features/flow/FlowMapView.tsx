@@ -47,6 +47,7 @@ import {
   Eye,
   Filter,
   FolderInput,
+  Image as ImageIcon,
   LayoutGrid,
   Link2,
   Maximize2,
@@ -1100,6 +1101,22 @@ export const FlowMapView: React.FC = () => {
 
           <button
             type="button"
+            data-testid="flow-export-image-btn"
+            onClick={() => {
+              useStudioStore.getState().openExportImageModal({
+                kind: 'flow',
+                featureId: flowFilterFeatureId,
+                flowViewMode,
+                previewAltByScreen,
+              });
+            }}
+            className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+          >
+            <ImageIcon className="w-3.5 h-3.5 text-blue-400" />
+            {t('flow.exportImage')}
+          </button>
+          <button
+            type="button"
             data-testid="flow-auto-arrange-btn"
             onClick={handleAutoArrange}
             className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
@@ -1264,6 +1281,19 @@ export const FlowMapView: React.FC = () => {
                 { type: 'separator' },
                 {
                   type: 'item',
+                  id: 'flow-pane-export-image',
+                  label: t('contextMenu.exportFlowAsImage'),
+                  icon: <ImageIcon className="w-3.5 h-3.5" />,
+                  onSelect: () =>
+                    st.openExportImageModal({
+                      kind: 'flow',
+                      featureId: flowFilterFeatureId,
+                      flowViewMode,
+                      previewAltByScreen,
+                    }),
+                },
+                {
+                  type: 'item',
                   id: 'flow-pane-play',
                   label: t('flow.testFlow'),
                   icon: <Play className="w-3.5 h-3.5" />,
@@ -1317,6 +1347,19 @@ export const FlowMapView: React.FC = () => {
                         },
                       ]
                     : []),
+                  {
+                    type: 'item',
+                    id: 'flow-multi-export-image',
+                    label: t('contextMenu.exportSelectedFlowAsImage'),
+                    icon: <ImageIcon className="w-3.5 h-3.5" />,
+                    onSelect: () =>
+                      st.openExportImageModal({
+                        kind: 'flow',
+                        screenIds: ids,
+                        flowViewMode,
+                        previewAltByScreen,
+                      }),
+                  },
                   {
                     type: 'item',
                     id: 'flow-multi-arrange',
@@ -1491,6 +1534,18 @@ export const FlowMapView: React.FC = () => {
                   icon: <Crosshair className="w-3.5 h-3.5" />,
                   onSelect: () => controllerRef.current?.fitNode(sc.id),
                 },
+                {
+                  type: 'item',
+                  id: 'flow-node-export-image',
+                  label: t('contextMenu.exportScreenAsImage'),
+                  icon: <ImageIcon className="w-3.5 h-3.5" />,
+                  onSelect: () =>
+                    st.openExportImageModal({
+                      kind: 'screen',
+                      screenId: sc.id,
+                      alternativeId: curPreviewAlt,
+                    }),
+                },
                 { type: 'separator' },
                 {
                   type: 'item',
@@ -1542,6 +1597,19 @@ export const FlowMapView: React.FC = () => {
                       },
                     ]
                   : []),
+                {
+                  type: 'item',
+                  id: 'flow-sel-export-image',
+                  label: t('contextMenu.exportSelectedFlowAsImage'),
+                  icon: <ImageIcon className="w-3.5 h-3.5" />,
+                  onSelect: () =>
+                    st.openExportImageModal({
+                      kind: 'flow',
+                      screenIds: ids,
+                      flowViewMode,
+                      previewAltByScreen,
+                    }),
+                },
                 {
                   type: 'item',
                   id: 'flow-sel-arrange',

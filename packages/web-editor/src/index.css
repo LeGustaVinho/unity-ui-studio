@@ -88,3 +88,14 @@ input[type="number"] {
 .flow-view-mode .react-flow__edgelabel-renderer {
   z-index: 2000 !important;
 }
+
+/* Headless / image export transparency mode: clear all shell & ReactFlow backgrounds */
+.uistudio-render-transparent,
+.uistudio-render-transparent body,
+.uistudio-render-transparent #root,
+.uistudio-render-transparent .react-flow,
+.uistudio-render-transparent .react-flow__renderer,
+.uistudio-render-transparent .react-flow__pane {
+  background: transparent !important;
+  background-color: transparent !important;
+}

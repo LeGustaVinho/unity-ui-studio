@@ -23,6 +23,7 @@ import { NineSliceEditorModal } from './components/modals/NineSliceEditorModal';
 import { UnitySyncModal } from './components/modals/UnitySyncModal';
 import { AgentPluginModal } from './components/modals/AgentPluginModal';
 import { ExportModal } from './components/modals/ExportModal';
+import { ExportImageModal } from './components/modals/ExportImageModal';
 import { ImportUnityPrefabModal } from './components/modals/ImportUnityPrefabModal';
 import { WorkspaceRootModal } from './components/modals/WorkspaceRootModal';
 import { StudioDialogModal } from './components/modals/StudioDialogModal';
@@ -150,6 +151,9 @@ export const App: React.FC = () => {
             break;
           case 'file.openExport':
             state.setExportModalOpen(true);
+            break;
+          case 'file.openExportImage':
+            state.openExportImageForCurrentContext();
             break;
           case 'file.openWorkspaceRoot':
             state.setWorkspaceModalOpen(true);
@@ -452,6 +456,11 @@ export const App: React.FC = () => {
         state.setExportModalOpen(true);
         return;
       }
+      if (mod && e.shiftKey && (keyLower === 'e' || e.code === 'KeyE')) {
+        e.preventDefault();
+        state.openExportImageForCurrentContext();
+        return;
+      }
       if (mod && e.shiftKey && (keyLower === 'u' || e.code === 'KeyU')) {
         e.preventDefault();
         state.setUnitySyncModalOpen(true);
@@ -627,6 +636,7 @@ export const App: React.FC = () => {
       const anyModalOpen =
         state.settingsModal.open ||
         state.exportModalOpen ||
+        Boolean(state.exportImageTarget) ||
         state.unitySyncModalOpen ||
         Boolean(state.nineSliceSpriteId) ||
         state.agentPluginModalOpen ||
@@ -823,6 +833,7 @@ export const App: React.FC = () => {
       <AgentPluginModal />
       <ImportUnityPrefabModal />
       <ExportModal />
+      <ExportImageModal />
       <StudioDialogModal />
       <UpdateModal />
       <WhatsNewModal manualTriggerCount={whatsNewTrigger} />

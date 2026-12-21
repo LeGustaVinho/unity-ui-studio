@@ -28,6 +28,7 @@ import {
   type SupportedLocale,
 } from '@unity-ui-studio/schema';
 import { tDesktop } from './i18n.js';
+import { ElectronRenderPool } from './desktopImageRenderer.js';
 import type {
   DesktopRuntimeHandle,
   ShellRuntimeContext,
@@ -95,6 +96,7 @@ export async function startDesktopRuntime(
   let currentLocale: SupportedLocale = 'en';
   let latestUpdateState: UpdateStatusSnapshot = ctx.updater.getSnapshot();
   let alwaysOnTop = false;
+  const electronRenderPool = new ElectronRenderPool(60_000);
 
   const savedConfig = loadWorkspaceConfig();
   currentLocale = savedConfig.locale ?? normalizeLocale(app.getLocale());
@@ -355,6 +357,11 @@ export async function startDesktopRuntime(
             label: t('menu.exportProject'),
             accelerator: 'CmdOrCtrl+E',
             click: () => dispatchRendererCommand('file.openExport'),
+          },
+          {
+            label: t('menu.exportImage'),
+            accelerator: 'CmdOrCtrl+Shift+E',
+            click: () => dispatchRendererCommand('file.openExportImage'),
           },
           { type: 'separator' },
           {
@@ -991,6 +998,7 @@ export async function startDesktopRuntime(
       bundledUnityPackageDir: ctx.bundledUnityPackageDir,
       bundledAgentPluginDir: resolvedAgentPluginDir,
       cliLauncherPath: resolvedCliLauncherPath,
+      customCapturePageFactory: electronRenderPool.createFactory(),
       appReleaseInfo: {
         currentVersion: ctx.effectiveVersion,
         bundledVersion: ctx.bundledVersion,
@@ -1105,6 +1113,7 @@ export async function startDesktopRuntime(
     },
     shutdown: async () => {
       unsubscribeUpdater();
+      electronRenderPool.dispose();
       if (ownedServer) {
         const srv = ownedServer;
         ownedServer = null;

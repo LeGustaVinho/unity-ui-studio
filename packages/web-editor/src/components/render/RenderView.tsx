@@ -23,6 +23,11 @@ import {
   hasPendingVisualAssetTasks,
   whenVisualAssetCacheIdle,
 } from '../../utils/visualAssetCache';
+import {
+  buildNodeRenderScope,
+  type NodeRenderScope,
+} from '../../utils/renderScope';
+import { FlowRenderView } from './FlowRenderView';
 
 export interface RenderNodeLayoutEntry {
   index: number;
@@ -46,6 +51,13 @@ export interface UIStudioRenderState {
   logicalWidth: number;
   logicalHeight: number;
   scaleFactor: number;
+  dynamicViewport?: boolean;
+  clip?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null;
   nodes: RenderNodeLayoutEntry[];
 }
 
@@ -53,6 +65,14 @@ declare global {
   interface Window {
     __uistudioRenderState?: UIStudioRenderState;
   }
+}
+
+interface EphemeralSessionData {
+  project?: UIStudioProject;
+  nodeIds?: string[];
+  screenIds?: string[];
+  previewAltByScreen?: Record<string, string | null>;
+  editorHiddenNodeIds?: string[];
 }
 
 function parseDeviceOverride(
@@ -126,7 +146,9 @@ async function waitForAllVisualAssets(rootEl: HTMLElement | null): Promise<void>
 
   // Preload hrefs referenced in SVG <image> elements and CSS border-image/background-image/mask-image URLs
   const svgImages = Array.from(rootEl.querySelectorAll('image'));
-  const cssAssetEls = Array.from(rootEl.querySelectorAll('[data-visual-asset-url]'));
+  const cssAssetEls = Array.from(
+    rootEl.querySelectorAll('[data-visual-asset-url]')
+  );
   const seenUrls = new Set<string>();
   const enqueueUrl = (href: string | null) => {
     if (!href || seenUrls.has(href)) return;
@@ -169,22 +191,194 @@ const ANNOTATION_COLORS = [
   '#fb7185',
 ];
 
+function computeCroppedDomClip(
+  rootEl: HTMLElement,
+  opts: {
+    targetKind: 'screen' | 'popup' | 'nodes' | 'template';
+    rootNodeId: string;
+    targetNodeIds: string[];
+    nodes: Record<string, UINode>;
+    padding: number;
+    frameOffset: number;
+    maxWidth: number;
+    maxHeight: number;
+  }
+): { x: number; y: number; width: number; height: number } | null {
+  const frameRect = rootEl.getBoundingClientRect();
+  if (frameRect.width <= 0 || frameRect.height <= 0) return null;
+
+  const targetRootSet = new Set(opts.targetNodeIds);
+  const paintedEls = Array.from(
+    rootEl.querySelectorAll<HTMLElement>('[data-node-id][data-render-painted="1"]')
+  );
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const isGraphicNode = (node: UINode | undefined): boolean => {
+    if (!node) return false;
+    return node.components.some(
+      (c) =>
+        c.enabled &&
+        (c.type === 'Image' || c.type === 'RawImage' || c.type === 'TMP_Text')
+    );
+  };
+
+  for (const el of paintedEls) {
+    const nid = el.getAttribute('data-node-id');
+    if (!nid) continue;
+    const node = opts.nodes[nid];
+    if (!node || !node.active) continue;
+
+    // For screen/popup crop, skip the empty full-screen Canvas root unless it has its own graphic
+    if (
+      (opts.targetKind === 'screen' || opts.targetKind === 'popup') &&
+      nid === opts.rootNodeId &&
+      !isGraphicNode(node)
+    ) {
+      continue;
+    }
+
+    // Include graphic nodes AND explicitly targeted container roots (for UI group / template crop)
+    const includeThis =
+      isGraphicNode(node) ||
+      (opts.targetKind === 'nodes' && targetRootSet.has(nid)) ||
+      (opts.targetKind === 'template' && nid === opts.rootNodeId);
+    if (!includeThis) continue;
+
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0.5 || r.height <= 0.5) continue;
+
+    // Respect clipping from ancestor overflow:hidden containers (Mask / RectMask2D / SoftMask)
+    let left = r.left;
+    let top = r.top;
+    let right = r.right;
+    let bottom = r.bottom;
+    let ancestor = el.parentElement;
+    while (ancestor && ancestor !== rootEl) {
+      const ov = window.getComputedStyle(ancestor).overflow;
+      if (ov === 'hidden' || ov === 'clip') {
+        const ar = ancestor.getBoundingClientRect();
+        left = Math.max(left, ar.left);
+        top = Math.max(top, ar.top);
+        right = Math.min(right, ar.right);
+        bottom = Math.min(bottom, ar.bottom);
+      }
+      ancestor = ancestor.parentElement;
+    }
+
+    if (right - left <= 0.5 || bottom - top <= 0.5) continue;
+
+    // Coordinates relative to outer viewport (where frameRef is inset by opts.frameOffset)
+    const rx1 = opts.frameOffset + (left - frameRect.left);
+    const ry1 = opts.frameOffset + (top - frameRect.top);
+    const rx2 = opts.frameOffset + (right - frameRect.left);
+    const ry2 = opts.frameOffset + (bottom - frameRect.top);
+
+    if (rx1 < minX) minX = rx1;
+    if (ry1 < minY) minY = ry1;
+    if (rx2 > maxX) maxX = rx2;
+    if (ry2 > maxY) maxY = ry2;
+  }
+
+  if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) {
+    return null;
+  }
+
+  const pad = Math.max(0, opts.padding);
+  const x = Math.max(0, Math.floor(minX - pad));
+  const y = Math.max(0, Math.floor(minY - pad));
+  const x2 = Math.min(opts.maxWidth, Math.ceil(maxX + pad));
+  const y2 = Math.min(opts.maxHeight, Math.ceil(maxY + pad));
+  const width = Math.max(1, x2 - x);
+  const height = Math.max(1, y2 - y);
+  return { x, y, width, height };
+}
+
 export const RenderView: React.FC = () => {
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
+  const targetParam = (params.get('target') || '').toLowerCase();
   const projectId = params.get('projectId') || '';
+  const sessionId = params.get('sessionId') || '';
   const screenId = params.get('screenId') || '';
   const templateId = params.get('templateId') || '';
   const alternativeId = params.get('alternativeId') || null;
+  const featureId = params.get('featureId') || null;
+  const flowModeParam = params.get('flowMode') === 'edit' ? 'edit' : 'view';
+  const gridParam = params.get('grid');
   const deviceParam = params.get('device');
   const backdropParam = params.get('backdrop');
   const bgParam = params.get('bg');
+  const cropParam = params.get('crop');
+  const rawPaddingParam = params.get('padding');
+  const paddingParam =
+    rawPaddingParam !== null && rawPaddingParam.trim() !== ''
+      ? Number(rawPaddingParam)
+      : NaN;
   const showComments = params.get('comments') === '1';
   const showAnnotate = params.get('annotate') === '1';
+  const queryNodeIds = useMemo(() => {
+    const raw = params.get('nodeIds');
+    if (!raw) return [];
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }, [params]);
+  const queryScreenIds = useMemo(() => {
+    const raw = params.get('screenIds');
+    if (!raw) return null;
+    const list = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return list.length > 0 ? list : null;
+  }, [params]);
+
+  const effectiveTarget: 'screen' | 'nodes' | 'template' | 'flow' =
+    targetParam === 'flow'
+      ? 'flow'
+      : targetParam === 'nodes'
+        ? 'nodes'
+        : targetParam === 'template' || (templateId && queryNodeIds.length === 0)
+          ? 'template'
+          : 'screen';
 
   const [project, setProject] = useState<UIStudioProject | null>(null);
+  const [sessionData, setSessionData] = useState<EphemeralSessionData | null>(
+    null
+  );
   const [error, setError] = useState<string | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const fontLoadVersion = useFontLoadVersion();
+
+  const resolvedNodeIds = useMemo(() => {
+    if (sessionData?.nodeIds && sessionData.nodeIds.length > 0) {
+      return sessionData.nodeIds;
+    }
+    return queryNodeIds;
+  }, [sessionData?.nodeIds, queryNodeIds]);
+
+  const resolvedScreenIds = useMemo(() => {
+    if (sessionData?.screenIds && sessionData.screenIds.length > 0) {
+      return sessionData.screenIds;
+    }
+    return queryScreenIds;
+  }, [sessionData?.screenIds, queryScreenIds]);
+
+  const editorHiddenSet = useMemo(() => {
+    const list = sessionData?.editorHiddenNodeIds;
+    if (!list || list.length === 0) return undefined;
+    return new Set(list);
+  }, [sessionData?.editorHiddenNodeIds]);
+
+  const isTransparentEarly =
+    bgParam === 'transparent' ||
+    (effectiveTarget === 'template' && !bgParam) ||
+    (effectiveTarget === 'nodes' && !bgParam) ||
+    (effectiveTarget === 'flow' && !bgParam);
 
   useEffect(() => {
     window.__uistudioRenderState = {
@@ -203,21 +397,42 @@ export const RenderView: React.FC = () => {
     document.body.style.margin = '0';
     document.body.style.padding = '0';
     document.body.style.overflow = 'hidden';
-    if (bgParam === 'transparent') {
+
+    const rootDom = document.getElementById('root');
+    if (isTransparentEarly) {
+      document.documentElement.classList.add('uistudio-render-transparent');
       document.documentElement.style.background = 'transparent';
       document.body.style.background = 'transparent';
+      if (rootDom) rootDom.style.background = 'transparent';
+    } else {
+      document.documentElement.classList.remove('uistudio-render-transparent');
     }
-  }, [bgParam]);
+  }, [isTransparentEarly]);
 
   useEffect(() => {
     let cancelled = false;
     async function load() {
-      if (!projectId) {
-        setError('Missing required query parameter: projectId');
-        return;
-      }
       try {
-        const loaded = await bridgeApi.loadProject(projectId);
+        let ephemeral: EphemeralSessionData | null = null;
+        if (sessionId) {
+          const res = await fetch(
+            `/api/render-sessions/${encodeURIComponent(sessionId)}`
+          );
+          if (!res.ok) {
+            throw new Error(`Render session not found (${res.status})`);
+          }
+          ephemeral = (await res.json()) as EphemeralSessionData;
+          if (!cancelled) setSessionData(ephemeral);
+        }
+
+        let loaded: UIStudioProject | null = ephemeral?.project ?? null;
+        if (!loaded) {
+          if (!projectId) {
+            throw new Error('Missing required query parameter: projectId');
+          }
+          loaded = await bridgeApi.loadProject(projectId);
+        }
+
         await ensureAllFontsLoaded(loaded.assets.fonts);
         if (!cancelled) {
           setProject(loaded);
@@ -232,10 +447,10 @@ export const RenderView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [projectId]);
+  }, [projectId, sessionId]);
 
   const resolved = useMemo(() => {
-    if (!project) return null;
+    if (!project || effectiveTarget === 'flow') return null;
 
     const device = parseDeviceOverride(deviceParam, project);
     const metrics = computeCanvasMetrics(
@@ -247,13 +462,47 @@ export const RenderView: React.FC = () => {
     if (templateId) {
       const prefab: PrefabAsset | undefined = project.prefabs[templateId];
       if (!prefab) {
-        return { ok: false as const, error: `Template not found: ${templateId}` };
+        return {
+          ok: false as const,
+          error: `Template not found: ${templateId}`,
+        };
       }
       const expanded = expandNodeTreeWithPrefabs(
         prefab.rootNodeId,
         prefab.nodes,
         project.prefabs
       );
+      // Center non-stretch standalone templates so corner-anchored prefabs never clip off-canvas
+      const rawRoot = expanded.nodes[prefab.rootNodeId];
+      if (rawRoot) {
+        const isStretchX =
+          Math.abs(rawRoot.rectTransform.anchorMax.x - rawRoot.rectTransform.anchorMin.x) > 0.01;
+        const isStretchY =
+          Math.abs(rawRoot.rectTransform.anchorMax.y - rawRoot.rectTransform.anchorMin.y) > 0.01;
+        if (!isStretchX || !isStretchY) {
+          expanded.nodes = {
+            ...expanded.nodes,
+            [prefab.rootNodeId]: {
+              ...rawRoot,
+              rectTransform: {
+                ...rawRoot.rectTransform,
+                anchorMin: {
+                  x: isStretchX ? rawRoot.rectTransform.anchorMin.x : 0.5,
+                  y: isStretchY ? rawRoot.rectTransform.anchorMin.y : 0.5,
+                },
+                anchorMax: {
+                  x: isStretchX ? rawRoot.rectTransform.anchorMax.x : 0.5,
+                  y: isStretchY ? rawRoot.rectTransform.anchorMax.y : 0.5,
+                },
+                anchoredPosition: {
+                  x: isStretchX ? rawRoot.rectTransform.anchoredPosition.x : 0,
+                  y: isStretchY ? rawRoot.rectTransform.anchoredPosition.y : 0,
+                },
+              },
+            },
+          };
+        }
+      }
       const layout = resolveTreeLayout(
         prefab.rootNodeId,
         expanded.nodes,
@@ -266,14 +515,34 @@ export const RenderView: React.FC = () => {
           measureText: measureBrowserText,
         }
       );
+
+      let renderScope: NodeRenderScope | undefined;
+      if (effectiveTarget === 'nodes' && resolvedNodeIds.length > 0) {
+        renderScope =
+          buildNodeRenderScope(
+            resolvedNodeIds,
+            expanded.nodes,
+            prefab.rootNodeId
+          ) ?? undefined;
+        if (!renderScope) {
+          return {
+            ok: false as const,
+            error: `None of the requested nodes were found in template: ${resolvedNodeIds.join(', ')}`,
+          };
+        }
+      }
+
       return {
         ok: true as const,
-        kind: 'template' as const,
+        kind: (effectiveTarget === 'nodes' ? 'nodes' : 'template') as
+          | 'nodes'
+          | 'template',
         metrics,
         device,
         rootNodeId: prefab.rootNodeId,
         expanded,
         layout,
+        renderScope,
         screen: null as ScreenDocument | null,
         alternative: null as ScreenAlternative | null,
         backdrop: null,
@@ -312,6 +581,25 @@ export const RenderView: React.FC = () => {
       }
     );
 
+    let renderScope: NodeRenderScope | undefined;
+    if (effectiveTarget === 'nodes') {
+      if (resolvedNodeIds.length === 0) {
+        return {
+          ok: false as const,
+          error: 'No nodeIds provided for target=nodes.',
+        };
+      }
+      renderScope =
+        buildNodeRenderScope(resolvedNodeIds, expanded.nodes, rootNodeId) ??
+        undefined;
+      if (!renderScope) {
+        return {
+          ok: false as const,
+          error: `None of the requested nodes were found in screen: ${resolvedNodeIds.join(', ')}`,
+        };
+      }
+    }
+
     let backdrop: {
       rootNodeId: string;
       nodes: Record<string, UINode>;
@@ -319,7 +607,9 @@ export const RenderView: React.FC = () => {
     } | null = null;
 
     const includeBackdrop =
-      screen.kind === 'popup' && backdropParam !== '0';
+      effectiveTarget !== 'nodes' &&
+      screen.kind === 'popup' &&
+      backdropParam !== '0';
     if (includeBackdrop && popupOptions?.previewBackdropScreenId) {
       const bgScreen = project.screens[popupOptions.previewBackdropScreenId];
       if (bgScreen) {
@@ -350,12 +640,16 @@ export const RenderView: React.FC = () => {
 
     return {
       ok: true as const,
-      kind: screen.kind,
+      kind: (effectiveTarget === 'nodes' ? 'nodes' : screen.kind) as
+        | 'screen'
+        | 'popup'
+        | 'nodes',
       metrics,
       device,
       rootNodeId,
       expanded,
       layout,
+      renderScope,
       screen,
       alternative: alt,
       backdrop,
@@ -363,44 +657,75 @@ export const RenderView: React.FC = () => {
     };
   }, [
     project,
+    effectiveTarget,
     screenId,
     templateId,
     alternativeId,
     deviceParam,
     backdropParam,
+    resolvedNodeIds,
     fontLoadVersion,
   ]);
 
+  const isTransparent =
+    bgParam === 'transparent' ||
+    (resolved?.ok &&
+      resolved.kind === 'popup' &&
+      backdropParam === '0' &&
+      !bgParam) ||
+    (resolved?.ok &&
+      (resolved.kind === 'template' || resolved.kind === 'nodes') &&
+      !bgParam) ||
+    (effectiveTarget === 'flow' && !bgParam);
+
+  useEffect(() => {
+    const rootDom = document.getElementById('root');
+    if (isTransparent) {
+      document.documentElement.classList.add('uistudio-render-transparent');
+      document.documentElement.style.background = 'transparent';
+      document.body.style.background = 'transparent';
+      if (rootDom) rootDom.style.background = 'transparent';
+    } else {
+      document.documentElement.classList.remove('uistudio-render-transparent');
+    }
+  }, [isTransparent]);
+
   const layoutEntries = useMemo<RenderNodeLayoutEntry[]>(() => {
     if (!resolved || !resolved.ok) return [];
-    const { rootNodeId, expanded, layout, metrics } = resolved;
+    const { rootNodeId, expanded, layout, metrics, renderScope } = resolved;
     const entries: RenderNodeLayoutEntry[] = [];
     const walk = (nodeId: string) => {
+      if (renderScope && !renderScope.traverseIds.has(nodeId)) return;
       const node = expanded.nodes[nodeId];
       const rect = layout[nodeId];
       if (!node || !rect) return;
-      const x = rect.canvasBounds.minX;
-      const y = metrics.canvasHeight - rect.canvasBounds.maxY;
-      const width = rect.canvasBounds.width;
-      const height = rect.canvasBounds.height;
-      const clippedByCanvas =
-        x < -0.5 ||
-        y < -0.5 ||
-        x + width > metrics.canvasWidth + 0.5 ||
-        y + height > metrics.canvasHeight + 0.5;
-      entries.push({
-        index: entries.length + 1,
-        id: node.id,
-        name: node.name,
-        parentId: node.parentId,
-        active: node.active && rect.activeInHierarchy,
-        components: node.components.filter((c) => c.enabled).map((c) => c.type),
-        x: Math.round(x * 100) / 100,
-        y: Math.round(y * 100) / 100,
-        width: Math.round(width * 100) / 100,
-        height: Math.round(height * 100) / 100,
-        clippedByCanvas,
-      });
+      const includeEntry = !renderScope || renderScope.paintIds.has(nodeId);
+      if (includeEntry) {
+        const x = rect.canvasBounds.minX;
+        const y = metrics.canvasHeight - rect.canvasBounds.maxY;
+        const width = rect.canvasBounds.width;
+        const height = rect.canvasBounds.height;
+        const clippedByCanvas =
+          x < -0.5 ||
+          y < -0.5 ||
+          x + width > metrics.canvasWidth + 0.5 ||
+          y + height > metrics.canvasHeight + 0.5;
+        entries.push({
+          index: entries.length + 1,
+          id: node.id,
+          name: node.name,
+          parentId: node.parentId,
+          active: node.active && rect.activeInHierarchy,
+          components: node.components
+            .filter((c) => c.enabled)
+            .map((c) => c.type),
+          x: Math.round(x * 100) / 100,
+          y: Math.round(y * 100) / 100,
+          width: Math.round(width * 100) / 100,
+          height: Math.round(height * 100) / 100,
+          clippedByCanvas,
+        });
+      }
       for (const cid of node.childrenIds) {
         walk(cid);
       }
@@ -409,7 +734,17 @@ export const RenderView: React.FC = () => {
     return entries;
   }, [resolved]);
 
+  const shouldCrop =
+    cropParam === '1' ||
+    (cropParam !== '0' && effectiveTarget === 'nodes');
+  const effectivePadding =
+    Number.isFinite(paddingParam) && paddingParam >= 0 ? paddingParam : 0;
+  // When cropping with padding, inset the render frame by effectivePadding so elements
+  // flush against any screen edge (x=0, y=0, right, bottom) still receive symmetric padding.
+  const frameInset = shouldCrop && effectivePadding > 0 ? effectivePadding : 0;
+
   useEffect(() => {
+    if (effectiveTarget === 'flow') return;
     if (error) {
       window.__uistudioRenderState = {
         ready: true,
@@ -441,21 +776,50 @@ export const RenderView: React.FC = () => {
     let cancelled = false;
     void waitForAllVisualAssets(frameRef.current).then(() => {
       if (cancelled) return;
+
+      const outerW = resolved.device.width + frameInset * 2;
+      const outerH = resolved.device.height + frameInset * 2;
+      let clip: { x: number; y: number; width: number; height: number } | null =
+        null;
+      if (shouldCrop && frameRef.current) {
+        clip = computeCroppedDomClip(frameRef.current, {
+          targetKind: resolved.kind,
+          rootNodeId: resolved.rootNodeId,
+          targetNodeIds: resolvedNodeIds,
+          nodes: resolved.expanded.nodes,
+          padding: effectivePadding,
+          frameOffset: frameInset,
+          maxWidth: outerW,
+          maxHeight: outerH,
+        });
+      }
+
       window.__uistudioRenderState = {
         ready: true,
         error: null,
-        width: resolved.device.width,
-        height: resolved.device.height,
+        width: outerW,
+        height: outerH,
         logicalWidth: resolved.metrics.canvasWidth,
         logicalHeight: resolved.metrics.canvasHeight,
         scaleFactor: resolved.metrics.scaleFactor,
+        dynamicViewport: frameInset > 0,
+        clip,
         nodes: layoutEntries,
       };
     });
     return () => {
       cancelled = true;
     };
-  }, [error, resolved, layoutEntries]);
+  }, [
+    effectiveTarget,
+    error,
+    resolved,
+    layoutEntries,
+    shouldCrop,
+    effectivePadding,
+    frameInset,
+    resolvedNodeIds,
+  ]);
 
   if (error || (resolved && !resolved.ok)) {
     return (
@@ -472,21 +836,45 @@ export const RenderView: React.FC = () => {
     );
   }
 
-  if (!project || !resolved || !resolved.ok) {
+  if (!project) {
     return null;
   }
 
-  const { metrics, device, rootNodeId, expanded, layout, screen, backdrop, popupOptions } =
-    resolved;
+  if (effectiveTarget === 'flow') {
+    const flowPadding =
+      Number.isFinite(paddingParam) && paddingParam >= 0 ? paddingParam : 48;
+    return (
+      <FlowRenderView
+        project={project}
+        featureId={featureId}
+        screenIds={resolvedScreenIds}
+        flowViewMode={flowModeParam}
+        previewAltByScreen={sessionData?.previewAltByScreen ?? {}}
+        isTransparent={Boolean(isTransparent)}
+        bgColor={bgParam && bgParam !== 'transparent' ? bgParam : '#121316'}
+        showGrid={gridParam === '1'}
+        padding={flowPadding}
+      />
+    );
+  }
 
-  const isTransparent =
-    bgParam === 'transparent' ||
-    (resolved.kind === 'popup' && backdropParam === '0' && !bgParam) ||
-    (resolved.kind === 'template' && !bgParam);
+  if (!resolved || !resolved.ok) {
+    return null;
+  }
 
-  const frameBg = isTransparent
-    ? 'transparent'
-    : bgParam || '#0f1219';
+  const {
+    metrics,
+    device,
+    rootNodeId,
+    expanded,
+    layout,
+    renderScope,
+    screen,
+    backdrop,
+    popupOptions,
+  } = resolved;
+
+  const frameBg = isTransparent ? 'transparent' : bgParam || '#0f1219';
 
   const visibleComments =
     showComments && screen
@@ -498,8 +886,8 @@ export const RenderView: React.FC = () => {
   return (
     <div
       style={{
-        width: `${device.width}px`,
-        height: `${device.height}px`,
+        width: `${device.width + frameInset * 2}px`,
+        height: `${device.height + frameInset * 2}px`,
         position: 'relative',
         overflow: 'hidden',
         background: frameBg,
@@ -509,9 +897,11 @@ export const RenderView: React.FC = () => {
         ref={frameRef}
         data-uistudio-render-frame="1"
         style={{
+          position: 'absolute',
+          left: `${frameInset}px`,
+          top: `${frameInset}px`,
           width: `${metrics.canvasWidth}px`,
           height: `${metrics.canvasHeight}px`,
-          position: 'relative',
           overflow: 'hidden',
           transformOrigin: '0 0',
           transform:
@@ -555,6 +945,8 @@ export const RenderView: React.FC = () => {
           fonts={project.assets.fonts}
           tmpStyles={project.assets.tmpStyles}
           referencePixelsPerUnit={metrics.referencePixelsPerUnit}
+          editorHiddenNodeIds={editorHiddenSet}
+          renderScope={renderScope}
         />
 
         {showComments && screen && visibleComments.length > 0 && (
@@ -589,7 +981,10 @@ export const RenderView: React.FC = () => {
             }}
           >
             {layoutEntries
-              .filter((e) => e.active && e.parentId !== null && e.width > 0 && e.height > 0)
+              .filter(
+                (e) =>
+                  e.active && e.parentId !== null && e.width > 0 && e.height > 0
+              )
               .map((entry) => {
                 const color =
                   ANNOTATION_COLORS[(entry.index - 1) % ANNOTATION_COLORS.length];

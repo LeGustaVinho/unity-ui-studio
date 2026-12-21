@@ -1291,6 +1291,21 @@ export const LeftSidebar: React.FC = () => {
                   }
                 },
               },
+              ...(item.loadedPrefab
+                ? [
+                    {
+                      type: 'item' as const,
+                      id: 'tpl-export-image',
+                      label: t('contextMenu.exportAsImage'),
+                      icon: <ImageIcon className="w-3.5 h-3.5" />,
+                      onSelect: () =>
+                        st.openExportImageModal({
+                          kind: 'template',
+                          templateId: item.id,
+                        }),
+                    },
+                  ]
+                : []),
               { type: 'separator' },
               {
                 type: 'item',
@@ -2417,6 +2432,18 @@ export const LeftSidebar: React.FC = () => {
                           },
                           {
                             type: 'item',
+                            id: 'feat-export-flow-image',
+                            label: t('contextMenu.exportFeatureFlowAsImage'),
+                            icon: <ImageIcon className="w-3.5 h-3.5" />,
+                            onSelect: () =>
+                              useStudioStore.getState().openExportImageModal({
+                                kind: 'flow',
+                                featureId: feat.id,
+                                flowViewMode: useStudioStore.getState().flowViewMode,
+                              }),
+                          },
+                          {
+                            type: 'item',
                             id: 'feat-filter-flow',
                             label: t('contextMenu.filterInFlow'),
                             icon: <GitBranch className="w-3.5 h-3.5" />,
@@ -2974,6 +3001,19 @@ export const LeftSidebar: React.FC = () => {
                                   { type: 'separator' },
                                   {
                                     type: 'item',
+                                    id: 'scr-export-image',
+                                    label: t('contextMenu.exportAsImage'),
+                                    icon: <ImageIcon className="w-3.5 h-3.5" />,
+                                    onSelect: () =>
+                                      st.openExportImageModal({
+                                        kind: 'screen',
+                                        screenId: sc.id,
+                                        alternativeId: null,
+                                      }),
+                                  },
+                                  { type: 'separator' },
+                                  {
+                                    type: 'item',
                                     id: 'scr-delete',
                                     label: t('contextMenu.delete'),
                                     icon: <Trash2 className="w-3.5 h-3.5" />,
@@ -3238,6 +3278,18 @@ export const LeftSidebar: React.FC = () => {
                                             icon: <Star className="w-3.5 h-3.5" />,
                                             onSelect: () =>
                                               promoteAlternativeToDefault(sc.id, alt.id),
+                                          },
+                                          {
+                                            type: 'item',
+                                            id: 'sb-alt-export-image',
+                                            label: t('contextMenu.exportAsImage'),
+                                            icon: <ImageIcon className="w-3.5 h-3.5" />,
+                                            onSelect: () =>
+                                              st.openExportImageModal({
+                                                kind: 'screen',
+                                                screenId: sc.id,
+                                                alternativeId: alt.id,
+                                              }),
                                           },
                                           { type: 'separator' },
                                           {

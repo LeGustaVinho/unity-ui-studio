@@ -628,14 +628,24 @@ uistudio render screen ShopMainScreen --out ./shop.png
 # AI visual inspection mode: numbered bounding boxes + companion computed layout JSON
 uistudio render screen RewardPopup --device 540x1080 --annotate --layout-out ./reward.layout.json --out ./reward-annotated.png
 
-# 2x Retina WebP on iPhone SE without popup backdrop
-uistudio render screen RewardPopup --device iphone-se --scale 2 --format webp --transparent --no-backdrop --out ./reward-2x.webp
+# 2x Retina WebP on iPhone SE without popup backdrop (tightly cropped)
+uistudio render screen RewardPopup --device iphone-se --scale 2 --format webp --transparent --no-backdrop --crop --padding 16 --out ./reward-2x.webp
 
-# Render a reusable template in isolation
-uistudio render template PrimaryActionButton --out ./button.png
+# Render a UI element hierarchy or multi-node group with transparency & tight cropping
+uistudio render node ShopMainScreen HeaderBar --scale 2 --padding 16 --out ./header.png
+uistudio render node ShopMainScreen Icon Title PriceBadge --out ./group.png
+uistudio render node ShopMainScreen HeaderBar --no-crop --out ./header-fullcanvas.png
+
+# Render a reusable template in isolation (transparent by default; add --crop to trim tightly)
+uistudio render template PrimaryActionButton --crop --padding 16 --out ./button.png
+
+# Render the Flow map (full project, specific feature, or subset of screens) with transparency
+uistudio render flow --transparent --scale 2 --out ./flow.png
+uistudio render flow --feature "Monster Market" --mode view --padding 48 --out ./shop-flow.png
+uistudio render flow --screens "ShopMainScreen,RewardPopup" --mode edit --out ./subset-flow.png
 
 # Batch-render the entire project in ONE browser session (fast!)
-uistudio render all --out-dir ./renders --include-alternatives --include-templates --layout-out
+uistudio render all --out-dir ./renders --include-alternatives --include-templates --include-flow --layout-out
 ```
 
 Browser auto-discovery order: `--browser-path` → `UISTUDIO_BROWSER_PATH` → installed Microsoft Edge / Google Chrome / Brave / Chromium.

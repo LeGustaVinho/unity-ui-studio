@@ -26,6 +26,7 @@ import {
   FolderOpen,
   FolderOutput,
   GitBranch,
+  Image as ImageIcon,
   Loader2,
   MessageSquare,
   Package,
@@ -634,6 +635,27 @@ export const ExportModal: React.FC = () => {
         </div>
 
         <div className="p-4 space-y-4 text-xs overflow-y-auto">
+          {/* Quick Link to Image Export (PNG / WebP with Transparency) */}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setOpen(false);
+              useStudioStore.getState().openExportImageForCurrentContext();
+            }}
+            className="w-full px-3 py-2 rounded-lg bg-zinc-900/90 hover:bg-zinc-800 border border-zinc-700/80 hover:border-blue-500/60 flex items-center justify-between gap-2 text-left transition cursor-pointer disabled:opacity-40"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <ImageIcon className="w-4 h-4 text-blue-400 shrink-0" />
+              <span className="font-semibold text-zinc-100 truncate">
+                {t('modal.export.openImageExport')}
+              </span>
+            </div>
+            <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-blue-600/20 text-blue-300 border border-blue-500/30 shrink-0">
+              PNG / WebP
+            </span>
+          </button>
+
           {/* Export Scope Selector */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">

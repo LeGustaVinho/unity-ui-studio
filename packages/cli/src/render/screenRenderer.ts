@@ -3,17 +3,27 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createBridgeServer } from '@unity-ui-studio/bridge-server';
+import {
+  CdpPageSession,
+  createBridgeServer,
+  HeadlessCdpBrowser,
+  RenderEngineError,
+  renderImageWithPage,
+  type ImageExportFormat,
+} from '@unity-ui-studio/bridge-server';
+import { expandNodeTreeWithPrefabs } from '@unity-ui-studio/layout-engine';
 import type { UIStudioProject } from '@unity-ui-studio/schema';
 import { StudioBackend } from '../core/client.js';
-import { preconditionError } from '../core/errors.js';
+import { CliError, preconditionError } from '../core/errors.js';
 import {
+  getScreenTargetNodes,
   resolveAlternativeRef,
   resolveDevicePresetRef,
+  resolveFeatureRef,
+  resolveNodeRef,
   resolveScreenRef,
   resolveTemplateRef,
 } from '../core/refs.js';
-import { CdpPageSession, HeadlessCdpBrowser } from './cdpClient.js';
 
 export interface RenderTargetOptions {
   project: UIStudioProject;
@@ -21,16 +31,37 @@ export interface RenderTargetOptions {
   screenRef?: string;
   alternativeRef?: string;
   templateRef?: string;
+  nodeRefs?: string[];
   deviceRef?: string;
   outPath: string;
-  format?: 'png' | 'jpeg' | 'webp';
+  format?: ImageExportFormat;
   quality?: number;
   scale?: number;
   transparent?: boolean;
   backdrop?: boolean;
   bg?: string;
+  crop?: boolean;
+  padding?: number;
   comments?: boolean;
   annotate?: boolean;
+  layoutOutPath?: string;
+  browserPath?: string;
+}
+
+export interface RenderFlowTargetOptions {
+  project: UIStudioProject;
+  backend: StudioBackend;
+  featureRef?: string;
+  screenRefs?: string[];
+  flowViewMode?: 'view' | 'edit';
+  showGrid?: boolean;
+  outPath: string;
+  format?: ImageExportFormat;
+  quality?: number;
+  scale?: number;
+  transparent?: boolean;
+  bg?: string;
+  padding?: number;
   layoutOutPath?: string;
   browserPath?: string;
 }
@@ -38,7 +69,7 @@ export interface RenderTargetOptions {
 export interface RenderedImageResult {
   outPath: string;
   layoutOutPath?: string;
-  format: 'png' | 'jpeg' | 'webp';
+  format: ImageExportFormat;
   width: number;
   height: number;
   logicalWidth: number;
@@ -132,22 +163,36 @@ async function acquireRenderHost(backend: StudioBackend): Promise<RenderHost> {
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     close: async () => {
+      const srv = server as http.Server;
       await new Promise<void>((resolve) => {
-        (server as http.Server).close(() => resolve());
+        const timer = setTimeout(resolve, 1500);
+        srv.close(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+        srv.closeAllConnections?.();
       });
     },
   };
 }
 
-interface PageRenderState {
-  ready: boolean;
-  error: string | null;
-  width: number;
-  height: number;
-  logicalWidth: number;
-  logicalHeight: number;
-  scaleFactor: number;
-  nodes: unknown[];
+function inferFormatFromExt(filePath: string): ImageExportFormat {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.jpg' || ext === '.jpeg') return 'jpeg';
+  if (ext === '.webp') return 'webp';
+  return 'png';
+}
+
+function wrapRenderError(err: unknown): never {
+  if (err instanceof RenderEngineError) {
+    throw new CliError(err.message, {
+      code: err.code,
+      exitCode: err.exitCode === 4 ? 4 : 1,
+      hint: err.hint,
+      details: err.details,
+    });
+  }
+  throw err;
 }
 
 async function renderOneWithSession(
@@ -156,69 +201,81 @@ async function renderOneWithSession(
   opts: RenderTargetOptions
 ): Promise<RenderedImageResult> {
   const device = resolveDevicePresetRef(opts.project, opts.deviceRef);
-  const query = new URLSearchParams({
-    __render: '1',
-    projectId: opts.project.id,
-    device: `${device.width}x${device.height}`,
-  });
+  const format = opts.format ?? inferFormatFromExt(opts.outPath);
+  const hasNodes = Boolean(opts.nodeRefs && opts.nodeRefs.length > 0);
+
+  let templateId: string | undefined;
+  let screenId: string | undefined;
+  let alternativeId: string | null = null;
+  let resolvedNodeIds: string[] | undefined;
 
   if (opts.templateRef) {
     const tpl = resolveTemplateRef(opts.project, opts.templateRef);
-    query.set('templateId', tpl.id);
+    templateId = tpl.id;
+    if (hasNodes) {
+      const expanded = expandNodeTreeWithPrefabs(
+        tpl.rootNodeId,
+        tpl.nodes,
+        opts.project.prefabs
+      );
+      resolvedNodeIds = opts.nodeRefs!.map(
+        (ref) => resolveNodeRef(tpl.rootNodeId, expanded.nodes, ref).id
+      );
+    }
   } else if (opts.screenRef) {
     const screen = resolveScreenRef(opts.project, opts.screenRef);
-    query.set('screenId', screen.id);
+    screenId = screen.id;
     if (opts.alternativeRef) {
       const alt = resolveAlternativeRef(screen, opts.alternativeRef);
-      query.set('alternativeId', alt.id);
+      alternativeId = alt.id;
+    }
+    if (hasNodes) {
+      const view = getScreenTargetNodes(screen, alternativeId);
+      const expanded = expandNodeTreeWithPrefabs(
+        view.rootNodeId,
+        view.nodes,
+        opts.project.prefabs
+      );
+      resolvedNodeIds = opts.nodeRefs!.map(
+        (ref) => resolveNodeRef(view.rootNodeId, expanded.nodes, ref).id
+      );
     }
   } else {
     throw new Error('render requires either screenRef or templateRef');
   }
 
-  if (opts.backdrop === false) query.set('backdrop', '0');
-  else if (opts.backdrop === true) query.set('backdrop', '1');
+  const target = hasNodes
+    ? 'nodes'
+    : templateId
+      ? 'template'
+      : 'screen';
 
-  if (opts.transparent) query.set('bg', 'transparent');
-  else if (opts.bg) query.set('bg', opts.bg);
-
-  if (opts.comments) query.set('comments', '1');
-  if (opts.annotate) query.set('annotate', '1');
-
-  const dpr = opts.scale && opts.scale > 0 ? opts.scale : 1;
-  await session.setViewport(device.width, device.height, dpr);
-  await session.setTransparentBackground(Boolean(opts.transparent));
-
-  const url = `${baseUrl}/render?${query.toString()}`;
-  await session.navigate(url, 20000);
-
-  // Poll until window.__uistudioRenderState?.ready === true
-  const deadline = Date.now() + 20000;
-  let state: PageRenderState | null = null;
-  while (Date.now() < deadline) {
-    state = await session.evaluate<PageRenderState | null>(
-      'window.__uistudioRenderState || null'
-    );
-    if (state?.ready) break;
-    await new Promise((r) => setTimeout(r, 40));
-  }
-
-  if (!state?.ready) {
-    throw new Error(`Timed out waiting for RenderView to finish rendering ${url}`);
-  }
-  if (state.error) {
-    throw new Error(`RenderView error: ${state.error}`);
-  }
-
-  const format = opts.format ?? inferFormatFromExt(opts.outPath);
-  const buffer = await session.captureScreenshot({
+  const result = await renderImageWithPage(session, {
+    baseUrl,
+    target,
+    projectId: opts.project.id,
+    screenId,
+    alternativeId,
+    templateId,
+    nodeIds: resolvedNodeIds,
+    device: `${device.width}x${device.height}`,
+    initialWidth: device.width,
+    initialHeight: device.height,
     format,
-    quality: opts.quality ?? (format === 'png' ? undefined : 92),
+    quality: opts.quality,
+    scale: opts.scale && opts.scale > 0 ? opts.scale : 1,
+    transparent: opts.transparent,
+    backdrop: opts.backdrop,
+    bg: opts.bg,
+    crop: opts.crop,
+    padding: opts.padding,
+    comments: opts.comments,
+    annotate: opts.annotate,
   });
 
   const absOut = path.resolve(opts.outPath);
   await fs.mkdir(path.dirname(absOut), { recursive: true });
-  await fs.writeFile(absOut, buffer);
+  await fs.writeFile(absOut, result.buffer);
 
   let absLayoutOut: string | undefined;
   if (opts.layoutOutPath) {
@@ -232,13 +289,14 @@ async function renderOneWithSession(
           screenRef: opts.screenRef ?? null,
           templateRef: opts.templateRef ?? null,
           alternativeRef: opts.alternativeRef ?? null,
-          width: Math.round(device.width * dpr),
-          height: Math.round(device.height * dpr),
-          logicalWidth: state.logicalWidth,
-          logicalHeight: state.logicalHeight,
-          scaleFactor: state.scaleFactor,
-          dpr,
-          nodes: state.nodes,
+          nodeRefs: opts.nodeRefs ?? null,
+          width: result.width,
+          height: result.height,
+          logicalWidth: result.logicalWidth,
+          logicalHeight: result.logicalHeight,
+          scaleFactor: result.scaleFactor,
+          dpr: result.dpr,
+          nodes: result.nodes,
         },
         null,
         2
@@ -250,34 +308,134 @@ async function renderOneWithSession(
   return {
     outPath: absOut,
     ...(absLayoutOut ? { layoutOutPath: absLayoutOut } : {}),
-    format,
-    width: Math.round(device.width * dpr),
-    height: Math.round(device.height * dpr),
-    logicalWidth: state.logicalWidth,
-    logicalHeight: state.logicalHeight,
-    scaleFactor: state.scaleFactor,
-    bytes: buffer.length,
-    nodeCount: Array.isArray(state.nodes) ? state.nodes.length : 0,
+    format: result.format,
+    width: result.width,
+    height: result.height,
+    logicalWidth: result.logicalWidth,
+    logicalHeight: result.logicalHeight,
+    scaleFactor: result.scaleFactor,
+    bytes: result.buffer.length,
+    nodeCount: result.nodeCount,
   };
 }
 
-function inferFormatFromExt(filePath: string): 'png' | 'jpeg' | 'webp' {
-  const ext = path.extname(filePath).toLowerCase();
-  if (ext === '.jpg' || ext === '.jpeg') return 'jpeg';
-  if (ext === '.webp') return 'webp';
-  return 'png';
+async function renderFlowWithSession(
+  session: CdpPageSession,
+  baseUrl: string,
+  opts: RenderFlowTargetOptions
+): Promise<RenderedImageResult> {
+  const format = opts.format ?? inferFormatFromExt(opts.outPath);
+  const featureId = opts.featureRef
+    ? resolveFeatureRef(opts.project, opts.featureRef).id
+    : null;
+  const screenIds =
+    opts.screenRefs && opts.screenRefs.length > 0
+      ? opts.screenRefs.map((ref) => resolveScreenRef(opts.project, ref).id)
+      : undefined;
+
+  const result = await renderImageWithPage(session, {
+    baseUrl,
+    target: 'flow',
+    projectId: opts.project.id,
+    featureId,
+    screenIds,
+    flowViewMode: opts.flowViewMode ?? 'view',
+    showGrid: opts.showGrid ?? false,
+    initialWidth: 1600,
+    initialHeight: 1200,
+    format,
+    quality: opts.quality,
+    scale: opts.scale && opts.scale > 0 ? opts.scale : 1,
+    transparent: opts.transparent ?? !opts.bg,
+    bg: opts.bg,
+    padding: opts.padding ?? 48,
+  });
+
+  const absOut = path.resolve(opts.outPath);
+  await fs.mkdir(path.dirname(absOut), { recursive: true });
+  await fs.writeFile(absOut, result.buffer);
+
+  let absLayoutOut: string | undefined;
+  if (opts.layoutOutPath) {
+    absLayoutOut = path.resolve(opts.layoutOutPath);
+    await fs.mkdir(path.dirname(absLayoutOut), { recursive: true });
+    await fs.writeFile(
+      absLayoutOut,
+      JSON.stringify(
+        {
+          projectId: opts.project.id,
+          target: 'flow',
+          featureId,
+          screenIds: screenIds ?? null,
+          flowViewMode: opts.flowViewMode ?? 'view',
+          width: result.width,
+          height: result.height,
+          dpr: result.dpr,
+          nodes: result.nodes,
+        },
+        null,
+        2
+      ) + '\n',
+      'utf8'
+    );
+  }
+
+  return {
+    outPath: absOut,
+    ...(absLayoutOut ? { layoutOutPath: absLayoutOut } : {}),
+    format: result.format,
+    width: result.width,
+    height: result.height,
+    logicalWidth: result.logicalWidth,
+    logicalHeight: result.logicalHeight,
+    scaleFactor: result.scaleFactor,
+    bytes: result.buffer.length,
+    nodeCount: result.nodeCount,
+  };
 }
 
 export async function renderSingleTarget(
   opts: RenderTargetOptions
 ): Promise<RenderedImageResult> {
   const host = await acquireRenderHost(opts.backend);
-  const browser = await HeadlessCdpBrowser.launch({
-    browserPath: opts.browserPath,
-  });
+  let browser: HeadlessCdpBrowser;
+  try {
+    browser = await HeadlessCdpBrowser.launch({
+      browserPath: opts.browserPath,
+    });
+  } catch (err) {
+    await host.close();
+    wrapRenderError(err);
+  }
   try {
     const session = await browser.createPageSession();
     return await renderOneWithSession(session, host.baseUrl, opts);
+  } catch (err) {
+    wrapRenderError(err);
+  } finally {
+    await browser.close();
+    await host.close();
+  }
+}
+
+export async function renderFlowTarget(
+  opts: RenderFlowTargetOptions
+): Promise<RenderedImageResult> {
+  const host = await acquireRenderHost(opts.backend);
+  let browser: HeadlessCdpBrowser;
+  try {
+    browser = await HeadlessCdpBrowser.launch({
+      browserPath: opts.browserPath,
+    });
+  } catch (err) {
+    await host.close();
+    wrapRenderError(err);
+  }
+  try {
+    const session = await browser.createPageSession();
+    return await renderFlowWithSession(session, host.baseUrl, opts);
+  } catch (err) {
+    wrapRenderError(err);
   } finally {
     await browser.close();
     await host.close();
@@ -301,8 +459,9 @@ export async function renderAllTargets(opts: {
   featureRefs?: string[];
   includeAlternatives?: boolean;
   includeTemplates?: boolean;
+  includeFlow?: boolean;
   deviceRef?: string;
-  format?: 'png' | 'jpeg' | 'webp';
+  format?: ImageExportFormat;
   scale?: number;
   transparent?: boolean;
   backdrop?: boolean;
@@ -311,10 +470,17 @@ export async function renderAllTargets(opts: {
   browserPath?: string;
 }): Promise<RenderedImageResult[]> {
   const host = await acquireRenderHost(opts.backend);
-  const browser = await HeadlessCdpBrowser.launch({
-    browserPath: opts.browserPath,
-  });
-  const ext = opts.format === 'jpeg' ? 'jpg' : opts.format === 'webp' ? 'webp' : 'png';
+  let browser: HeadlessCdpBrowser;
+  try {
+    browser = await HeadlessCdpBrowser.launch({
+      browserPath: opts.browserPath,
+    });
+  } catch (err) {
+    await host.close();
+    wrapRenderError(err);
+  }
+  const ext =
+    opts.format === 'jpeg' ? 'jpg' : opts.format === 'webp' ? 'webp' : 'png';
   const results: RenderedImageResult[] = [];
 
   try {
@@ -416,7 +582,52 @@ export async function renderAllTargets(opts: {
       }
     }
 
+    if (opts.includeFlow && Object.keys(opts.project.screens).length > 0) {
+      if (allowedFeatureIds && allowedFeatureIds.size > 0) {
+        for (const fid of allowedFeatureIds) {
+          const feat = opts.project.features[fid];
+          const hasScreens = Object.values(opts.project.screens).some(
+            (s) => s.featureId === fid
+          );
+          if (!feat || !hasScreens) continue;
+          const featName = sanitizeFileSegment(feat.name);
+          const flowOut = path.join(opts.outDir, '_flow', `Flow_${featName}.${ext}`);
+          results.push(
+            await renderFlowWithSession(session, host.baseUrl, {
+              project: opts.project,
+              backend: opts.backend,
+              featureRef: fid,
+              outPath: flowOut,
+              format: opts.format,
+              scale: opts.scale,
+              transparent: opts.transparent ?? true,
+              layoutOutPath: opts.layoutOut
+                ? path.join(opts.outDir, '_flow', `Flow_${featName}.layout.json`)
+                : undefined,
+            })
+          );
+        }
+      } else {
+        const flowOut = path.join(opts.outDir, '_flow', `Flow.${ext}`);
+        results.push(
+          await renderFlowWithSession(session, host.baseUrl, {
+            project: opts.project,
+            backend: opts.backend,
+            outPath: flowOut,
+            format: opts.format,
+            scale: opts.scale,
+            transparent: opts.transparent ?? true,
+            layoutOutPath: opts.layoutOut
+              ? path.join(opts.outDir, '_flow', `Flow.layout.json`)
+              : undefined,
+          })
+        );
+      }
+    }
+
     return results;
+  } catch (err) {
+    wrapRenderError(err);
   } finally {
     await browser.close();
     await host.close();
