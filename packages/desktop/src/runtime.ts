@@ -438,9 +438,14 @@ export async function startDesktopRuntime(
             click: () => {
               const win = ctx.getMainWindow();
               if (!win || win.isDestroyed()) return;
-              void win.webContents.executeJavaScript(
-                'window.__uistudioHistory?.undo()'
-              );
+              void win.webContents
+                .executeJavaScript('window.__uistudioHistory?.undo() === true')
+                .then((handled) => {
+                  if (!handled && !win.isDestroyed()) {
+                    win.webContents.undo();
+                  }
+                })
+                .catch(() => undefined);
             },
           },
           {
@@ -449,9 +454,14 @@ export async function startDesktopRuntime(
             click: () => {
               const win = ctx.getMainWindow();
               if (!win || win.isDestroyed()) return;
-              void win.webContents.executeJavaScript(
-                'window.__uistudioHistory?.redo()'
-              );
+              void win.webContents
+                .executeJavaScript('window.__uistudioHistory?.redo() === true')
+                .then((handled) => {
+                  if (!handled && !win.isDestroyed()) {
+                    win.webContents.redo();
+                  }
+                })
+                .catch(() => undefined);
             },
           },
           { type: 'separator' },

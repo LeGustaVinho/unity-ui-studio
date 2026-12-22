@@ -11,6 +11,7 @@ import {
   resolveDefaultDragSpeed,
   SCRUB_DRAG_THRESHOLD_PX,
 } from '../../utils/numberScrub';
+import { registerBeforeHistoryAction } from '../../utils/historyInputBridge';
 
 export interface ScrubNumberBaseProps {
   value: number;
@@ -312,6 +313,21 @@ export const ScrubNumberInput: React.FC<ScrubNumberInputProps> = React.memo(
         }
       };
     }, []);
+
+    // Exit draft mode cleanly when global Undo/Redo fires via macOS Electron menu accelerators
+    // (which intercept Cmd+Z before DOM onKeyDown reaches this input)
+    useEffect(() => {
+      if (!isFocused) return;
+      return registerBeforeHistoryAction(() => {
+        typingBatchOpenRef.current = false;
+        setIsFocused(false);
+        const el = inputRef.current;
+        if (el && document.activeElement === el) {
+          canceledEditRef.current = true;
+          el.blur();
+        }
+      });
+    }, [isFocused, inputRef]);
 
     const { isScrubbing, startPointerGesture } = useNumberScrub({
       value,

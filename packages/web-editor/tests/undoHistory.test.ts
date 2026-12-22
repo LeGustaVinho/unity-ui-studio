@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createBlankProject } from '@unity-ui-studio/schema';
+import { expandNodeTreeWithPrefabs } from '@unity-ui-studio/layout-engine';
 import { useStudioStore } from '../src/store/useStudioStore';
+import { registerBeforeHistoryAction } from '../src/utils/historyInputBridge';
 
 describe('Canvas Undo/Redo history (move, resize, rotate)', () => {
   beforeEach(() => {
@@ -187,5 +189,125 @@ describe('Canvas Undo/Redo history (move, resize, rotate)', () => {
     expect(useStudioStore.getState().project.canvasConfig.sortingOrder).toBe(0);
     useStudioStore.getState().redo();
     expect(useStudioStore.getState().project.canvasConfig.sortingOrder).toBe(12);
+  });
+
+  it('preserves Prefab Instance child selection (single & multi-select) across Undo and Redo', () => {
+    const store = useStudioStore.getState();
+    // Create a Button (has a child TMP_Text label) and convert it into a reusable Template/Prefab
+    const btnId = store.addWidgetNode('Button', undefined, { x: 0, y: 0 })!;
+    expect(btnId).toBeTruthy();
+    useStudioStore.getState().groupNodeAsPrefab(btnId, 'ActionButton');
+
+    const afterGroup = useStudioStore.getState();
+    const screen = afterGroup.project.screens[afterGroup.activeScreenId!];
+    const expanded = expandNodeTreeWithPrefabs(
+      screen.rootNodeId,
+      screen.nodes,
+      afterGroup.project.prefabs
+    );
+    const expandedChildId = Object.keys(expanded.nodes).find(
+      (id) => id.includes('::') && expanded.instanceOwnership[id] && !expanded.instanceOwnership[id].isInstanceRoot
+    )!;
+    expect(expandedChildId).toBeTruthy();
+
+    // Also add a regular sibling node for multi-selection testing
+    const regularNodeId = useStudioStore.getState().addWidgetNode('Image', undefined, { x: 80, y: 40 })!;
+    expect(regularNodeId).toBeTruthy();
+
+    // 1. Single-select the Prefab Instance child, edit its text/name, and Undo/Redo
+    useStudioStore.getState().selectNodes([expandedChildId]);
+    expect(useStudioStore.getState().selectedNodeIds).toEqual([expandedChildId]);
+
+    useStudioStore.getState().updateNodeMeta(expandedChildId, { name: 'EditedLabel' });
+    useStudioStore.getState().undo();
+    expect(useStudioStore.getState().selectedNodeIds).toEqual([expandedChildId]);
+    expect(useStudioStore.getState().nodeSelectionAnchorId).toBe(expandedChildId);
+
+    useStudioStore.getState().redo();
+    expect(useStudioStore.getState().selectedNodeIds).toEqual([expandedChildId]);
+    expect(useStudioStore.getState().nodeSelectionAnchorId).toBe(expandedChildId);
+
+    // 2. Multi-select Prefab Instance child + regular node, nudge both, and Undo/Redo
+    useStudioStore.getState().selectNodes([expandedChildId, regularNodeId], {
+      anchorId: regularNodeId,
+    });
+    useStudioStore.getState().nudgeSelectedNodes(15, -10);
+    useStudioStore.getState().undo();
+    expect(useStudioStore.getState().selectedNodeIds).toEqual([
+      expandedChildId,
+      regularNodeId,
+    ]);
+    expect(useStudioStore.getState().nodeSelectionAnchorId).toBe(regularNodeId);
+
+    useStudioStore.getState().redo();
+    expect(useStudioStore.getState().selectedNodeIds).toEqual([
+      expandedChildId,
+      regularNodeId,
+    ]);
+    expect(useStudioStore.getState().nodeSelectionAnchorId).toBe(regularNodeId);
+  });
+
+  it('clears stale editingPrefabId when undoing past prefab creation and reconciles selection cleanly', () => {
+    const btnId = useStudioStore.getState().addWidgetNode('Button', undefined, { x: 0, y: 0 })!;
+    useStudioStore.getState().groupNodeAsPrefab(btnId, 'TempCard');
+    const prefabId = Object.keys(useStudioStore.getState().project.prefabs)[0];
+    expect(prefabId).toBeTruthy();
+
+    useStudioStore.getState().openPrefabForEditing(prefabId);
+    expect(useStudioStore.getState().editingPrefabId).toBe(prefabId);
+
+    // Undo the groupNodeAsPrefab action -> prefab no longer exists in prev snapshot
+    useStudioStore.getState().undo();
+    const afterUndo = useStudioStore.getState();
+    expect(afterUndo.editingPrefabId).toBeNull();
+    const screen = afterUndo.project.screens[afterUndo.activeScreenId!];
+    expect(afterUndo.selectedNodeIds.length).toBeGreaterThan(0);
+    expect(screen.nodes[afterUndo.selectedNodeIds[0]]).toBeTruthy();
+  });
+
+  it('flushes registered Inspector draft input listeners before Undo/Redo (macOS Electron Cmd+Z bridge)', () => {
+    const nodeId = useStudioStore.getState().addWidgetNode('Image', undefined, { x: 10, y: 20 })!;
+    expect(useStudioStore.getState().selectedNodeIds).toEqual([nodeId]);
+
+    const events: string[] = [];
+    let draftFocused = true;
+    let typingBatchOpen = true;
+    useStudioStore.getState().beginHistoryBatch();
+    useStudioStore.getState().updateNodeRectTransform(nodeId, (rt) => ({
+      ...rt,
+      anchoredPosition: { x: 250, y: 20 },
+    }));
+
+    const unregister = registerBeforeHistoryAction((kind) => {
+      events.push(`before:${kind}`);
+      draftFocused = false;
+      typingBatchOpen = false;
+    });
+
+    try {
+      // Simulate Electron macOS Edit->Undo invoking undo() without DOM keydown reaching ScrubNumberInput
+      useStudioStore.getState().undo();
+      expect(events).toEqual(['before:undo']);
+      expect(draftFocused).toBe(false);
+      expect(typingBatchOpen).toBe(false);
+
+      const sAfterUndo = useStudioStore.getState();
+      expect(sAfterUndo.selectedNodeIds).toEqual([nodeId]);
+      expect(
+        sAfterUndo.project.screens[sAfterUndo.activeScreenId!].nodes[nodeId]
+          .rectTransform.anchoredPosition.x
+      ).toBe(10);
+
+      useStudioStore.getState().redo();
+      expect(events).toEqual(['before:undo', 'before:redo']);
+      const sAfterRedo = useStudioStore.getState();
+      expect(sAfterRedo.selectedNodeIds).toEqual([nodeId]);
+      expect(
+        sAfterRedo.project.screens[sAfterRedo.activeScreenId!].nodes[nodeId]
+          .rectTransform.anchoredPosition.x
+      ).toBe(250);
+    } finally {
+      unregister();
+    }
   });
 });

@@ -384,12 +384,26 @@ export const App: React.FC = () => {
 
   // Figma-familiar global keyboard shortcuts + Electron Edit menu bridge
   useEffect(() => {
+    const runGlobalHistoryAction = (kind: 'undo' | 'redo'): boolean => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        useDialogStore.getState().activeDialog ||
+        Boolean(activeEl?.closest?.('[role="dialog"]'))
+      ) {
+        return false;
+      }
+      const state = useStudioStore.getState();
+      if (kind === 'undo') state.undo();
+      else state.redo();
+      return true;
+    };
+
     const win = window as unknown as {
-      __uistudioHistory?: { undo: () => void; redo: () => void };
+      __uistudioHistory?: { undo: () => boolean; redo: () => boolean };
     };
     win.__uistudioHistory = {
-      undo: () => useStudioStore.getState().undo(),
-      redo: () => useStudioStore.getState().redo(),
+      undo: () => runGlobalHistoryAction('undo'),
+      redo: () => runGlobalHistoryAction('redo'),
     };
 
     const lastNudgeBurst = {
@@ -424,14 +438,15 @@ export const App: React.FC = () => {
       const keyLower = e.key.toLowerCase();
 
       if (mod && (keyLower === 'z' || e.code === 'KeyZ')) {
-        e.preventDefault();
-        if (e.shiftKey) state.redo();
-        else state.undo();
+        if (runGlobalHistoryAction(e.shiftKey ? 'redo' : 'undo')) {
+          e.preventDefault();
+        }
         return;
       }
       if (mod && (keyLower === 'y' || e.code === 'KeyY')) {
-        e.preventDefault();
-        state.redo();
+        if (runGlobalHistoryAction('redo')) {
+          e.preventDefault();
+        }
         return;
       }
       if (mod && (keyLower === 's' || e.code === 'KeyS')) {

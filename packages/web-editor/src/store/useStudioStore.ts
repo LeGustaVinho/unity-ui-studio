@@ -107,6 +107,7 @@ import {
   isForeignOsPath,
 } from '../utils/platformPaths';
 import { resolveNudgeTargets } from '../utils/nodeNudge';
+import { flushBeforeHistoryAction } from '../utils/historyInputBridge';
 
 /**
  * Applies a Unity catalog summary incrementally to a project draft:
@@ -1261,6 +1262,91 @@ export const useStudioStore = create<StudioState>((set, get) => {
       editingPrefabId,
       isDraft
     );
+  };
+
+  const reconcileHistoryTransitionState = (targetProject: UIStudioProject) => {
+    const {
+      activeScreenId,
+      activeAlternativeId,
+      editingPrefabId,
+      selectedScreenIds,
+      selectedNodeIds,
+      nodeSelectionAnchorId,
+      activeFeatureId,
+    } = get();
+    const nextActiveScreenId =
+      activeScreenId && targetProject.screens[activeScreenId]
+        ? activeScreenId
+        : Object.keys(targetProject.screens)[0] ?? null;
+    const nextActiveAltId =
+      nextActiveScreenId &&
+      activeAlternativeId &&
+      targetProject.screens[nextActiveScreenId]?.alternatives?.[
+        activeAlternativeId
+      ]
+        ? activeAlternativeId
+        : null;
+    const nextEditingPrefabId =
+      editingPrefabId && targetProject.prefabs[editingPrefabId]
+        ? editingPrefabId
+        : null;
+    const validScreenIds = selectedScreenIds.filter((id) =>
+      Boolean(targetProject.screens[id])
+    );
+    const container = getActiveEditableContainer(
+      targetProject,
+      nextActiveScreenId,
+      nextActiveAltId,
+      nextEditingPrefabId,
+      false
+    );
+    const fallbackScreen = nextActiveScreenId
+      ? targetProject.screens[nextActiveScreenId]
+      : null;
+    // Validate against the expanded tree so Prefab/Template Instance children
+    // ("instanceRootId::sourceNodeId") stay selected across Undo/Redo!
+    const expandedNodes = container
+      ? getCachedExpandedTree(
+          container.rootNodeId,
+          container.nodes,
+          targetProject.prefabs
+        ).nodes
+      : null;
+    const validSelection = expandedNodes
+      ? selectedNodeIds.filter((id) => Boolean(expandedNodes[id]))
+      : [];
+    const nextSelectedNodeIds =
+      selectedNodeIds.length === 0
+        ? []
+        : validSelection.length > 0
+          ? validSelection
+          : container
+            ? [container.rootNodeId]
+            : fallbackScreen
+              ? [fallbackScreen.rootNodeId]
+              : [];
+    const nextNodeSelectionAnchorId =
+      nextSelectedNodeIds.length === 0
+        ? null
+        : nodeSelectionAnchorId &&
+            nextSelectedNodeIds.includes(nodeSelectionAnchorId)
+          ? nodeSelectionAnchorId
+          : nextSelectedNodeIds[0] ?? null;
+    return {
+      activeScreenId: nextActiveScreenId,
+      activeAlternativeId: nextActiveAltId,
+      editingPrefabId: nextEditingPrefabId,
+      activeFeatureId: fallbackScreen?.featureId ?? activeFeatureId,
+      selectedScreenIds:
+        validScreenIds.length > 0
+          ? validScreenIds
+          : nextActiveScreenId
+            ? [nextActiveScreenId]
+            : [],
+      screenSelectionAnchorId: nextActiveScreenId,
+      selectedNodeIds: nextSelectedNodeIds,
+      nodeSelectionAnchorId: nextNodeSelectionAnchorId,
+    };
   };
 
   const computeCurrentLayout = (
@@ -2797,15 +2883,18 @@ export const useStudioStore = create<StudioState>((set, get) => {
     },
 
     undo: () => {
+      flushBeforeHistoryAction('undo');
       if (historyBatchActive) {
         const snap = historyBatchSnapshot;
         historyBatchActive = false;
         historyBatchSnapshot = null;
         if (snap && snap !== get().project) {
           const current = get().project;
+          const reconciled = reconcileHistoryTransitionState(snap);
           set((s) => ({
             project: snap,
             future: [current, ...s.future.slice(0, MAX_HISTORY - 1)],
+            ...reconciled,
           }));
           scheduleAutoSave();
           return;
@@ -2813,109 +2902,33 @@ export const useStudioStore = create<StudioState>((set, get) => {
       }
       historyBatchActive = false;
       historyBatchSnapshot = null;
-      const { past, project, future, selectedNodeIds } = get();
+      const { past, project, future } = get();
       if (past.length === 0) return;
       const prev = past[past.length - 1];
-      const { activeScreenId, activeAlternativeId, selectedScreenIds } = get();
-      const nextActiveScreenId =
-        activeScreenId && prev.screens[activeScreenId]
-          ? activeScreenId
-          : Object.keys(prev.screens)[0] ?? null;
-      const nextActiveAltId =
-        nextActiveScreenId &&
-        activeAlternativeId &&
-        prev.screens[nextActiveScreenId]?.alternatives?.[activeAlternativeId]
-          ? activeAlternativeId
-          : null;
-      const validScreenIds = selectedScreenIds.filter((id) =>
-        Boolean(prev.screens[id])
-      );
-      const container = resolveContainer(prev);
-      const fallbackScreen = nextActiveScreenId
-        ? prev.screens[nextActiveScreenId]
-        : null;
-      const validSelection = container
-        ? selectedNodeIds.filter((id) => Boolean(container.nodes[id]))
-        : [];
+      const reconciled = reconcileHistoryTransitionState(prev);
       set({
         project: prev,
         past: past.slice(0, -1),
         future: [project, ...future.slice(0, MAX_HISTORY - 1)],
-        activeScreenId: nextActiveScreenId,
-        activeAlternativeId: nextActiveAltId,
-        activeFeatureId: fallbackScreen?.featureId ?? get().activeFeatureId,
-        selectedScreenIds:
-          validScreenIds.length > 0
-            ? validScreenIds
-            : nextActiveScreenId
-              ? [nextActiveScreenId]
-              : [],
-        screenSelectionAnchorId: nextActiveScreenId,
-        selectedNodeIds:
-          selectedNodeIds.length === 0
-            ? []
-            : validSelection.length > 0
-              ? validSelection
-              : container
-                ? [container.rootNodeId]
-                : fallbackScreen
-                  ? [fallbackScreen.rootNodeId]
-                  : [],
+        ...reconciled,
       });
       scheduleAutoSave();
     },
 
     redo: () => {
+      flushBeforeHistoryAction('redo');
       if (historyBatchActive) {
         get().endHistoryBatch();
       }
-      const { past, project, future, selectedNodeIds, activeScreenId, activeAlternativeId, selectedScreenIds } = get();
+      const { past, project, future } = get();
       if (future.length === 0) return;
       const next = future[0];
-      const nextActiveScreenId =
-        activeScreenId && next.screens[activeScreenId]
-          ? activeScreenId
-          : Object.keys(next.screens)[0] ?? null;
-      const nextActiveAltId =
-        nextActiveScreenId &&
-        activeAlternativeId &&
-        next.screens[nextActiveScreenId]?.alternatives?.[activeAlternativeId]
-          ? activeAlternativeId
-          : null;
-      const validScreenIds = selectedScreenIds.filter((id) =>
-        Boolean(next.screens[id])
-      );
-      const container = resolveContainer(next);
-      const fallbackScreen = nextActiveScreenId
-        ? next.screens[nextActiveScreenId]
-        : null;
-      const validSelection = container
-        ? selectedNodeIds.filter((id) => Boolean(container.nodes[id]))
-        : [];
+      const reconciled = reconcileHistoryTransitionState(next);
       set({
         project: next,
         past: [...past.slice(-MAX_HISTORY + 1), project],
         future: future.slice(1),
-        activeScreenId: nextActiveScreenId,
-        activeAlternativeId: nextActiveAltId,
-        activeFeatureId: fallbackScreen?.featureId ?? get().activeFeatureId,
-        selectedScreenIds:
-          validScreenIds.length > 0
-            ? validScreenIds
-            : nextActiveScreenId
-              ? [nextActiveScreenId]
-              : [],
-        screenSelectionAnchorId: nextActiveScreenId,
-        selectedNodeIds:
-          selectedNodeIds.length === 0
-            ? []
-            : validSelection.length > 0
-              ? validSelection
-              : container
-                ? [container.rootNodeId]
-                : fallbackScreen
-                  ? [fallbackScreen.rootNodeId]
-                  : [],
+        ...reconciled,
       });
       scheduleAutoSave();
     },
