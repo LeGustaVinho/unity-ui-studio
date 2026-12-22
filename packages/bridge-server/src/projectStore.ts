@@ -95,6 +95,19 @@ export interface LoadProjectWithMigrationResult {
   migration?: ProjectMigrationReport;
 }
 
+export interface LocalBinaryAssetFileInfo {
+  relPath: string;
+  absPath: string;
+  sizeBytes: number;
+}
+
+export interface ConsistentProjectSnapshotFiles {
+  projectId: string;
+  projectDir: string;
+  jsonFiles: Record<string, string>;
+  localBinaryFiles: LocalBinaryAssetFileInfo[];
+}
+
 export type PathInspectionResult =
   | {
       kind: 'single-project';
@@ -532,11 +545,15 @@ export class LocalProjectStore {
     }
   }
 
+  invalidateProjectCache(dir: string): void {
+    this.invalidateCacheUnderDir(dir);
+  }
+
   /**
    * Lists all persistence JSON files belonging to a project directory
    * (excluding local binary uploads under assets/sprites/ and assets/fonts/).
    */
-  private async listProjectPersistenceJsonFiles(
+  async listProjectPersistenceJsonFiles(
     projectDir: string
   ): Promise<string[]> {
     const resolvedDir = path.resolve(projectDir);
@@ -760,15 +777,15 @@ export class LocalProjectStore {
   // -------------------------------------------------------------------------
 
   /**
-   * Serializes mutating operations per project so concurrent incremental writes
-   * (`saveScreen`, `saveTemplate`, `saveProjectMeta`, `saveProject`, `deleteProject`)
-   * never overwrite each other's `preserved/` blobs or `project.uistudio.json`.
+   * Serializes operations per project directory so concurrent writes, backups,
+   * and restores never race on `preserved/` blobs or `project.uistudio.json`.
    */
-  private withProjectWriteLock<T>(
+  withProjectLock<T>(
     projectId: string,
-    fn: () => Promise<T>
+    fn: () => Promise<T>,
+    explicitDir?: string
   ): Promise<T> {
-    const key = path.resolve(this.getProjectDir(projectId));
+    const key = path.resolve(explicitDir ?? this.getProjectDir(projectId));
     const prev = this.projectWriteLocks.get(key) ?? Promise.resolve();
     const next = prev.then(fn, fn);
     const cleanup = next.then(
@@ -785,6 +802,108 @@ export class LocalProjectStore {
     );
     this.projectWriteLocks.set(key, cleanup);
     return next;
+  }
+
+  private withProjectWriteLock<T>(
+    projectId: string,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    return this.withProjectLock(projectId, fn);
+  }
+
+  /**
+   * Captures a consistent point-in-time copy of all JSON persistence files and
+   * local binary asset descriptors for a project under its per-project write lock,
+   * releasing the lock immediately before heavier backup compression/IO runs.
+   */
+  async readConsistentProjectSnapshot(
+    projectId: string
+  ): Promise<ConsistentProjectSnapshotFiles | null> {
+    let projectDir = this.getProjectDirIfKnown(projectId);
+    if (!projectDir) {
+      await this.listProjects();
+      projectDir = this.getProjectDirIfKnown(projectId);
+    }
+    if (!projectDir) return null;
+
+    const resolvedDir = path.resolve(projectDir);
+    return await this.withProjectLock(
+      projectId,
+      async () => {
+        const manifestPath = path.join(resolvedDir, 'project.uistudio.json');
+        try {
+          await fs.access(manifestPath);
+        } catch {
+          return null;
+        }
+
+        const absJsonFiles = await this.listProjectPersistenceJsonFiles(resolvedDir);
+        const jsonEntries = await mapWithConcurrency(
+          absJsonFiles,
+          24,
+          async (absPath): Promise<[string, string] | null> => {
+            try {
+              const rel = toPosix(path.relative(resolvedDir, absPath));
+              const content = await fs.readFile(absPath, 'utf8');
+              return [rel, content];
+            } catch {
+              return null;
+            }
+          }
+        );
+
+        const jsonFiles: Record<string, string> = {};
+        for (const entry of jsonEntries) {
+          if (entry) {
+            jsonFiles[entry[0]] = entry[1];
+          }
+        }
+
+        const localBinaryFiles: LocalBinaryAssetFileInfo[] = [];
+        const binarySubdirs = [
+          path.join(resolvedDir, 'assets', 'sprites'),
+          path.join(resolvedDir, 'assets', 'fonts'),
+        ];
+        for (const subDir of binarySubdirs) {
+          const walk = async (dir: string): Promise<void> => {
+            let entries;
+            try {
+              entries = await fs.readdir(dir, { withFileTypes: true });
+            } catch {
+              return;
+            }
+            for (const entry of entries) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                await walk(full);
+              } else if (entry.isFile()) {
+                try {
+                  const st = await fs.stat(full);
+                  localBinaryFiles.push({
+                    relPath: toPosix(path.relative(resolvedDir, full)),
+                    absPath: path.resolve(full),
+                    sizeBytes: st.size,
+                  });
+                } catch {
+                  // ignore transient race
+                }
+              }
+            }
+          };
+          await walk(subDir);
+        }
+
+        localBinaryFiles.sort((a, b) => a.relPath.localeCompare(b.relPath));
+
+        return {
+          projectId,
+          projectDir: resolvedDir,
+          jsonFiles,
+          localBinaryFiles,
+        };
+      },
+      resolvedDir
+    );
   }
 
   private async readPreservedPool(

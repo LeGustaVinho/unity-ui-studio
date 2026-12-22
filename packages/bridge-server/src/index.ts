@@ -13,13 +13,27 @@ const defaultUnityProjectPath = detectLocalUnityProject(studioRoot);
 
 const port = Number(process.env.PORT ?? 4173);
 
-const { server, getProjectsRoot } = createBridgeServer({
+const { server, getProjectsRoot, backupManager } = createBridgeServer({
   port,
   defaultUnityProjectPath,
   webDistDir,
   bundledUnityPackageDir,
   bundledAgentPluginDir,
   cliLauncherPath,
+});
+
+const shutdownBridge = async () => {
+  await backupManager.dispose(1500).catch(() => undefined);
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 2000).unref();
+};
+process.once('SIGINT', () => {
+  void shutdownBridge();
+});
+process.once('SIGTERM', () => {
+  void shutdownBridge();
 });
 
 server.listen(port, () => {

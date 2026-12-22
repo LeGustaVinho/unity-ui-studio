@@ -95,6 +95,8 @@ export async function startDesktopRuntime(
   ctx: ShellRuntimeContext
 ): Promise<DesktopRuntimeHandle> {
   let ownedServer: http.Server | null = null;
+  let ownedBackupManager: { dispose: (timeoutMs?: number) => Promise<void> } | null =
+    null;
   let getActiveProjectsRoot: () => string | null = () => null;
   let activeUrl = `http://127.0.0.1:${ctx.bridgePort}`;
   let currentLocale: SupportedLocale = 'en';
@@ -1001,7 +1003,7 @@ export async function startDesktopRuntime(
       // ignore unreadable manifest
     }
 
-    const { server, getProjectsRoot } = createBridgeServer({
+    const { server, getProjectsRoot, backupManager } = createBridgeServer({
       port: ctx.bridgePort,
       defaultUnityProjectPath,
       webDistDir: ctx.webDistDir,
@@ -1034,6 +1036,7 @@ export async function startDesktopRuntime(
     });
 
     ownedServer = server;
+    ownedBackupManager = backupManager;
     ctx.registerServerHandle(server);
     return `http://127.0.0.1:${ctx.bridgePort}`;
   }
@@ -1129,6 +1132,11 @@ export async function startDesktopRuntime(
       }
       unsubscribeUpdater();
       electronRenderPool.dispose();
+      if (ownedBackupManager) {
+        const bm = ownedBackupManager;
+        ownedBackupManager = null;
+        await bm.dispose(1500).catch(() => undefined);
+      }
       if (ownedServer) {
         const srv = ownedServer;
         ownedServer = null;

@@ -829,6 +829,62 @@ export const bridgeApi = {
     const nodeCount = Number(res.headers.get('X-UIStudio-Node-Count') ?? 0);
     return { blob, width, height, scale, nodeCount };
   },
+
+  async getBackupsOverview(): Promise<BackupsOverviewResponse> {
+    return await fetchJson<BackupsOverviewResponse>('/api/backups');
+  },
+
+  async listProjectBackups(projectId: string): Promise<BackupProjectStatusResponse> {
+    return await fetchJson<BackupProjectStatusResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/backups`
+    );
+  },
+
+  async createProjectBackup(
+    projectId: string,
+    force = true
+  ): Promise<{ ok: boolean; status: BackupProjectStatusResponse }> {
+    return await fetchJson<{ ok: boolean; status: BackupProjectStatusResponse }>(
+      `/api/projects/${encodeURIComponent(projectId)}/backups`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ force }),
+      }
+    );
+  },
+
+  async restoreProjectBackup(
+    projectId: string,
+    snapshotId: string,
+    options?: { targetDir?: string; createPreRestoreBackup?: boolean }
+  ): Promise<RestoreProjectBackupResponse> {
+    return await fetchJson<RestoreProjectBackupResponse>(
+      `/api/projects/${encodeURIComponent(projectId)}/backups/${encodeURIComponent(
+        snapshotId
+      )}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(options?.targetDir ? { targetDir: options.targetDir } : {}),
+          createPreRestoreBackup: options?.createPreRestoreBackup !== false,
+        }),
+      }
+    );
+  },
+
+  async deleteProjectBackup(
+    projectId: string,
+    snapshotId: string
+  ): Promise<{ ok: boolean; status: BackupProjectStatusResponse }> {
+    return await fetchJson<{ ok: boolean; status: BackupProjectStatusResponse }>(
+      `/api/projects/${encodeURIComponent(projectId)}/backups/${encodeURIComponent(
+        snapshotId
+      )}`,
+      {
+        method: 'DELETE',
+      }
+    );
+  },
 };
 
 export interface ImageRenderApiRequest {
@@ -923,4 +979,85 @@ export interface AgentInstallBatchResponse {
   cliHintWritten: string | null;
   results: AgentInstallActionResult[];
   status: AgentPluginStatusReport;
+}
+
+export type BackupTriggerKind =
+  | 'interval'
+  | 'open-baseline'
+  | 'manual'
+  | 'pre-delete'
+  | 'pre-restore'
+  | 'shutdown';
+
+export interface BackupSnapshotSummary {
+  snapshotId: string;
+  filename: string;
+  projectId: string;
+  projectName: string;
+  sourceDir: string;
+  storageFormat: 'sharded-v2' | 'sharded-v1' | 'monolithic';
+  createdAt: string;
+  projectUpdatedAt: string;
+  trigger: BackupTriggerKind;
+  contentHash: string;
+  archiveSha256: string;
+  sizeBytes: number;
+  stats: {
+    featureCount: number;
+    screenCount: number;
+    prefabCount: number;
+    jsonFileCount: number;
+    localAssetCount: number;
+    uncompressedJsonBytes: number;
+  };
+  localAssetHashes: string[];
+}
+
+export interface BackupProjectStatusResponse {
+  projectId: string;
+  backupsRootDir: string;
+  projectBackupDir: string;
+  intervalMs: number;
+  maxSnapshotsPerProject: number;
+  enabled: boolean;
+  lastError: string | null;
+  snapshots: BackupSnapshotSummary[];
+}
+
+export interface BackedUpProjectSummary {
+  projectId: string;
+  projectName: string;
+  sourceDir: string;
+  backupDir: string;
+  snapshotCount: number;
+  latestSnapshotAt: string | null;
+  totalSizeBytes: number;
+  existsInWorkspace: boolean;
+}
+
+export interface BackupsOverviewResponse {
+  backupsRootDir: string;
+  intervalMs: number;
+  maxSnapshotsPerProject: number;
+  enabled: boolean;
+  projects: BackedUpProjectSummary[];
+}
+
+export interface RestoreProjectBackupResponse {
+  ok: true;
+  restore: {
+    ok: true;
+    projectId: string;
+    projectName: string;
+    snapshotId: string;
+    restoredDir: string;
+    restoredJsonFiles: number;
+    restoredLocalAssets: number;
+    preRestoreSnapshotId?: string;
+  };
+  project: UIStudioProject | null;
+  projectDir: string;
+  projects: BridgeProjectSummary[];
+  recentProjects: RecentProjectEntry[];
+  backupStatus: BackupProjectStatusResponse;
 }

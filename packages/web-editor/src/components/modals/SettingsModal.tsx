@@ -6,6 +6,7 @@ import {
   Copy,
   FolderOpen,
   Globe,
+  History,
   Info,
   Keyboard,
   Monitor,
@@ -40,6 +41,27 @@ import {
 import type { NavigationInputMode } from '../../utils/viewportNavigation';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { openContextMenuFromEvent } from '../../store/useContextMenuStore';
+import {
+  bridgeApi,
+  type BackupProjectStatusResponse,
+  type BackupsOverviewResponse,
+  type BackupTriggerKind,
+} from '../../services/bridgeApi';
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatBackupTimestamp(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString();
+  } catch {
+    return iso;
+  }
+}
 
 const ASPECT_RATIO_CHIPS: ReadonlyArray<{
   label: string;
@@ -103,7 +125,11 @@ export const SettingsModal: React.FC = () => {
 
   // Screen Sizes & Aspect Ratios state
   const project = useStudioStore((s) => s.project);
+  const bridgeOnline = useStudioStore((s) => s.bridgeOnline);
   const renameProject = useStudioStore((s) => s.renameProject);
+  const restoreProjectFromBackup = useStudioStore(
+    (s) => s.restoreProjectFromBackup
+  );
   const savedDevicePresets = useStudioStore((s) => s.savedDevicePresets);
   const setActiveDevicePreset = useStudioStore((s) => s.setActiveDevicePreset);
   const addDevicePreset = useStudioStore((s) => s.addDevicePreset);
@@ -147,6 +173,56 @@ export const SettingsModal: React.FC = () => {
     'all' | DevicePreset['category']
   >('all');
   const [catalogSearch, setCatalogSearch] = useState('');
+
+  // Backups & Recovery tab state (loaded lazily only when user opens Backups tab)
+  const [backupStatus, setBackupStatus] =
+    useState<BackupProjectStatusResponse | null>(null);
+  const [backupsOverview, setBackupsOverview] =
+    useState<BackupsOverviewResponse | null>(null);
+  const [backupsLoading, setBackupsLoading] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [restoringSnapshotId, setRestoringSnapshotId] = useState<string | null>(
+    null
+  );
+
+  const loadBackupsData = async () => {
+    if (!bridgeOnline) return;
+    setBackupsLoading(true);
+    try {
+      const [status, overview] = await Promise.all([
+        bridgeApi.listProjectBackups(project.id),
+        bridgeApi.getBackupsOverview(),
+      ]);
+      setBackupStatus(status);
+      setBackupsOverview(overview);
+    } catch {
+      // ignore transient error
+    } finally {
+      setBackupsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!settingsModal.open || activeTab !== 'backups' || !bridgeOnline) return;
+    let cancelled = false;
+    setBackupsLoading(true);
+    void Promise.all([
+      bridgeApi.listProjectBackups(project.id),
+      bridgeApi.getBackupsOverview(),
+    ])
+      .then(([status, overview]) => {
+        if (cancelled) return;
+        setBackupStatus(status);
+        setBackupsOverview(overview);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setBackupsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsModal.open, activeTab, bridgeOnline, project.id]);
 
   useEffect(() => {
     if (settingsModal.open) {
@@ -466,6 +542,7 @@ export const SettingsModal: React.FC = () => {
     { id: 'general', label: t('settings.tab.general'), icon: Globe },
     { id: 'editor', label: t('settings.tab.editor'), icon: Sliders },
     { id: 'screens', label: t('settings.tab.screens'), icon: Smartphone },
+    { id: 'backups', label: t('settings.tab.backups'), icon: History },
     { id: 'about', label: t('settings.tab.about'), icon: Info },
   ];
 
@@ -1365,6 +1442,400 @@ export const SettingsModal: React.FC = () => {
                     })}
                   </div>
                 </section>
+              </div>
+            )}
+
+            {/* BACKUPS & RECOVERY TAB */}
+            {activeTab === 'backups' && (
+              <div className="space-y-4">
+                {!bridgeOnline ? (
+                  <section className="rounded-lg bg-zinc-900/60 border border-zinc-800 p-5 text-xs text-zinc-400">
+                    {t('settings.backups.offlineNotice')}
+                  </section>
+                ) : (
+                  <>
+                    {/* Policy & Backup Directory */}
+                    <section className="rounded-lg bg-zinc-900/60 border border-zinc-800 p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <h3 className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
+                            <History className="w-3.5 h-3.5 text-emerald-400" />
+                            {t('settings.backups.title')}
+                          </h3>
+                          <p className="text-[11px] text-zinc-400 mt-1">
+                            {t('settings.backups.subtitle', {
+                              minutes: Math.max(
+                                1,
+                                Math.round(
+                                  (backupStatus?.intervalMs ?? 300_000) / 60_000
+                                )
+                              ),
+                              max: backupStatus?.maxSnapshotsPerProject ?? 12,
+                            })}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void loadBackupsData()}
+                            disabled={backupsLoading}
+                            className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[11px] font-medium text-zinc-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            title={t('settings.backups.refresh')}
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${
+                                backupsLoading ? 'animate-spin' : ''
+                              }`}
+                            />
+                            {t('settings.backups.refresh')}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="settings-create-backup-btn"
+                            disabled={creatingBackup}
+                            onClick={async () => {
+                              setCreatingBackup(true);
+                              try {
+                                const res = await bridgeApi.createProjectBackup(
+                                  project.id,
+                                  true
+                                );
+                                setBackupStatus(res.status);
+                                const ov = await bridgeApi
+                                  .getBackupsOverview()
+                                  .catch(() => null);
+                                if (ov) setBackupsOverview(ov);
+                                showToast(t('settings.backups.createdToast'));
+                              } catch (err) {
+                                showToast(
+                                  t('settings.backups.createFailedToast', {
+                                    error:
+                                      err instanceof Error
+                                        ? err.message
+                                        : String(err),
+                                  })
+                                );
+                              } finally {
+                                setCreatingBackup(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-[11px] font-medium text-white flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            {creatingBackup
+                              ? t('settings.backups.creating')
+                              : t('settings.backups.createNow')}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-medium text-zinc-400">
+                          {t('settings.backups.folderLabel')}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div
+                            className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs font-mono text-zinc-300 truncate"
+                            title={
+                              backupStatus?.projectBackupDir ??
+                              backupsOverview?.backupsRootDir ??
+                              ''
+                            }
+                          >
+                            {backupStatus?.projectBackupDir ??
+                              backupsOverview?.backupsRootDir ??
+                              '...'}
+                          </div>
+                          {window.uistudioDesktop?.revealPath ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const dir =
+                                  backupStatus?.projectBackupDir ??
+                                  backupsOverview?.backupsRootDir;
+                                if (dir) {
+                                  void window.uistudioDesktop?.revealPath?.(dir);
+                                }
+                              }}
+                              className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+                            >
+                              <FolderOpen className="w-3.5 h-3.5" />
+                              {t('settings.backups.openFolder')}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const dir =
+                                  backupStatus?.projectBackupDir ??
+                                  backupsOverview?.backupsRootDir;
+                                if (dir) {
+                                  void copyTextToClipboard(dir);
+                                  showToast(t('contextMenu.toastCopied'));
+                                }
+                              }}
+                              className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              {t('settings.backups.copyPath')}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {backupStatus?.lastError && (
+                        <div className="rounded-md bg-amber-950/40 border border-amber-700/40 px-3 py-2 text-[11px] text-amber-200">
+                          {t('settings.backups.lastError', {
+                            error: backupStatus.lastError,
+                          })}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Current Project Snapshots */}
+                    <section className="rounded-lg bg-zinc-900/60 border border-zinc-800 p-4 space-y-3">
+                      <h3 className="text-xs font-semibold text-zinc-100">
+                        {t('settings.backups.currentProjectTitle', {
+                          name: project.name,
+                          count: backupStatus?.snapshots.length ?? 0,
+                          max: backupStatus?.maxSnapshotsPerProject ?? 12,
+                        })}
+                      </h3>
+
+                      {!backupStatus || backupStatus.snapshots.length === 0 ? (
+                        <p className="text-[11px] text-zinc-400">
+                          {t('settings.backups.emptyCurrent', {
+                            minutes: Math.max(
+                              1,
+                              Math.round(
+                                (backupStatus?.intervalMs ?? 300_000) / 60_000
+                              )
+                            ),
+                          })}
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-zinc-800/80 border border-zinc-800 rounded-lg overflow-hidden bg-zinc-950/50">
+                          {backupStatus.snapshots.map((snap) => {
+                            const formattedDate = formatBackupTimestamp(
+                              snap.createdAt
+                            );
+                            const triggerKey =
+                              `settings.backups.trigger.${snap.trigger}` as `settings.backups.trigger.${BackupTriggerKind}`;
+                            const isRestoring =
+                              restoringSnapshotId === snap.snapshotId;
+                            return (
+                              <div
+                                key={snap.snapshotId}
+                                className="flex items-center justify-between gap-3 px-3 py-2.5 hover:bg-zinc-900/60"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-xs font-medium text-zinc-100">
+                                      {formattedDate}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-[10px] font-medium text-zinc-300">
+                                      {t(triggerKey)}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                                    {t('settings.backups.statsSummary', {
+                                      screens: snap.stats.screenCount,
+                                      templates: snap.stats.prefabCount,
+                                      size: formatBytes(snap.sizeBytes),
+                                    })}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={isRestoring}
+                                    onClick={async () => {
+                                      const confirmed = await openConfirmDialog({
+                                        title: t(
+                                          'settings.backups.confirmRestoreTitle'
+                                        ),
+                                        message: t(
+                                          'settings.backups.confirmRestoreMessage',
+                                          {
+                                            name: project.name,
+                                            date: formattedDate,
+                                          }
+                                        ),
+                                        confirmLabel: t(
+                                          'settings.backups.confirmRestoreBtn'
+                                        ),
+                                        tone: 'warning',
+                                      });
+                                      if (!confirmed) return;
+                                      setRestoringSnapshotId(snap.snapshotId);
+                                      try {
+                                        const res =
+                                          await restoreProjectFromBackup(
+                                            project.id,
+                                            snap.snapshotId
+                                          );
+                                        if (res.ok) {
+                                          await loadBackupsData();
+                                        }
+                                      } finally {
+                                        setRestoringSnapshotId(null);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 rounded-md bg-zinc-800 hover:bg-blue-600/80 border border-zinc-700 hover:border-blue-500 text-[11px] font-medium text-zinc-100 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    {isRestoring
+                                      ? t('settings.backups.restoring')
+                                      : t('settings.backups.restore')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={t('settings.backups.deleteSnapshot')}
+                                    onClick={async () => {
+                                      const confirmed = await openConfirmDialog({
+                                        title: t(
+                                          'settings.backups.confirmDeleteTitle'
+                                        ),
+                                        message: t(
+                                          'settings.backups.confirmDeleteMessage',
+                                          { date: formattedDate }
+                                        ),
+                                        tone: 'danger',
+                                      });
+                                      if (!confirmed) return;
+                                      try {
+                                        const res =
+                                          await bridgeApi.deleteProjectBackup(
+                                            project.id,
+                                            snap.snapshotId
+                                          );
+                                        setBackupStatus(res.status);
+                                        const ov = await bridgeApi
+                                          .getBackupsOverview()
+                                          .catch(() => null);
+                                        if (ov) setBackupsOverview(ov);
+                                      } catch (err) {
+                                        showToast(
+                                          err instanceof Error
+                                            ? err.message
+                                            : String(err)
+                                        );
+                                      }
+                                    }}
+                                    className="p-1.5 rounded-md hover:bg-red-950/60 text-zinc-500 hover:text-red-300 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Other Backed-Up Projects (including accidentally deleted projects) */}
+                    {backupsOverview &&
+                      backupsOverview.projects.some(
+                        (p) => p.projectId !== project.id
+                      ) && (
+                        <section className="rounded-lg bg-zinc-900/60 border border-zinc-800 p-4 space-y-3">
+                          <div>
+                            <h3 className="text-xs font-semibold text-zinc-100">
+                              {t('settings.backups.otherProjectsTitle', {
+                                count: backupsOverview.projects.filter(
+                                  (p) => p.projectId !== project.id
+                                ).length,
+                              })}
+                            </h3>
+                            <p className="text-[11px] text-zinc-400 mt-0.5">
+                              {t('settings.backups.otherProjectsDesc')}
+                            </p>
+                          </div>
+                          <div className="divide-y divide-zinc-800/80 border border-zinc-800 rounded-lg overflow-hidden bg-zinc-950/50">
+                            {backupsOverview.projects
+                              .filter((p) => p.projectId !== project.id)
+                              .map((entry) => (
+                                <div
+                                  key={entry.projectId}
+                                  className="flex items-center justify-between gap-3 px-3 py-2.5"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-xs font-medium text-zinc-100 truncate">
+                                        {entry.projectName}
+                                      </span>
+                                      {!entry.existsInWorkspace && (
+                                        <span className="px-1.5 py-0.5 rounded bg-amber-950/60 border border-amber-700/40 text-[10px] font-medium text-amber-200 shrink-0">
+                                          {t('settings.backups.deletedBadge')}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                                      {t('settings.backups.snapshotsCount', {
+                                        count: entry.snapshotCount,
+                                        size: formatBytes(entry.totalSizeBytes),
+                                      })}
+                                      {entry.latestSnapshotAt
+                                        ? ` · ${formatBackupTimestamp(
+                                            entry.latestSnapshotAt
+                                          )}`
+                                        : ''}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={
+                                      restoringSnapshotId === entry.projectId
+                                    }
+                                    onClick={async () => {
+                                      const confirmed = await openConfirmDialog({
+                                        title: t(
+                                          'settings.backups.confirmRestoreTitle'
+                                        ),
+                                        message: t(
+                                          'settings.backups.confirmRestoreMessage',
+                                          {
+                                            name: entry.projectName,
+                                            date: entry.latestSnapshotAt
+                                              ? formatBackupTimestamp(
+                                                  entry.latestSnapshotAt
+                                                )
+                                              : 'latest',
+                                          }
+                                        ),
+                                        confirmLabel: t(
+                                          'settings.backups.restoreLatest'
+                                        ),
+                                        tone: 'warning',
+                                      });
+                                      if (!confirmed) return;
+                                      setRestoringSnapshotId(entry.projectId);
+                                      try {
+                                        const res =
+                                          await restoreProjectFromBackup(
+                                            entry.projectId,
+                                            'latest'
+                                          );
+                                        if (res.ok) {
+                                          await loadBackupsData();
+                                        }
+                                      } finally {
+                                        setRestoringSnapshotId(null);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 rounded-md bg-zinc-800 hover:bg-blue-600/80 border border-zinc-700 hover:border-blue-500 text-[11px] font-medium text-zinc-100 flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+                                  >
+                                    <RotateCcw className="w-3 h-3" />
+                                    {t('settings.backups.restoreLatest')}
+                                  </button>
+                                </div>
+                              ))}
+                          </div>
+                        </section>
+                      )}
+                  </>
+                )}
               </div>
             )}
 

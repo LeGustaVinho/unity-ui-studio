@@ -29,7 +29,7 @@ Every `--json` / `--format compact-json` response follows:
 
 ## Complete Command Map (All Command Groups)
 
-### 1. `status`, `workspace`, `project`
+### 1. `status`, `workspace`, `project`, `backup`
 ```bash
 uistudio status
 uistudio workspace get
@@ -43,6 +43,11 @@ uistudio project rename "<newName>"
 uistudio project delete [projectRef] --yes
 uistudio project import <file.uistudio.json>
 uistudio project export-json [--out <file.json>]
+
+uistudio backup info
+uistudio backup list [-p <projectRef>]
+uistudio backup create [-p <projectRef>] [--if-changed]
+uistudio backup restore <snapshotId|latest> [-p <projectRef>] [--target-dir "<absPath>"] [--no-pre-restore-backup]
 ```
 
 ### 2. `canvas` & `device`

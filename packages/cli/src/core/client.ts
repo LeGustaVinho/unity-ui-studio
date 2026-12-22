@@ -2,15 +2,20 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  type BackupProjectStatus,
+  type BackupSnapshotResult,
+  type BackupsOverview,
   buildUnityExportBundle,
   ensureWorkspaceGitignore,
   exportDirectToUnityProject,
   getDefaultWorkspaceConfigPath,
   LocalProjectStore,
+  ProjectBackupManager,
   type ProjectMigrationReport,
   type ProjectSummary,
   resolveInitialProjectsRoot,
   resolveLocalPlatformPath,
+  type RestoreBackupResult,
   saveWorkspaceConfig,
   UnityCatalogManager,
 } from '@unity-ui-studio/bridge-server';
@@ -807,6 +812,90 @@ export class StudioBackend {
     if (res.status === 404) return null;
     const data = await parseHttpJson<{ prefab: PrefabAsset }>(res);
     return data.prefab ?? null;
+  }
+
+  private createOfflineBackupManager(): ProjectBackupManager {
+    return new ProjectBackupManager({
+      getStore: () => this.store,
+      getProjectsRoot: () => this.projectsRoot,
+      enabled: true,
+    });
+  }
+
+  async getBackupsOverview(): Promise<BackupsOverview> {
+    if (this.mode === 'bridge') {
+      const res = await fetchWithTimeout(`${this.bridgeUrl}/api/backups`);
+      return await parseHttpJson<BackupsOverview>(res);
+    }
+    return await this.createOfflineBackupManager().listBackedUpProjects();
+  }
+
+  async listProjectBackups(projectId: string): Promise<BackupProjectStatus> {
+    if (this.mode === 'bridge') {
+      const res = await fetchWithTimeout(
+        `${this.bridgeUrl}/api/projects/${encodeURIComponent(projectId)}/backups`
+      );
+      return await parseHttpJson<BackupProjectStatus>(res);
+    }
+    return await this.createOfflineBackupManager().listSnapshots(projectId);
+  }
+
+  async createProjectBackup(
+    projectId: string,
+    force = true
+  ): Promise<{ result: BackupSnapshotResult; status: BackupProjectStatus }> {
+    if (this.mode === 'bridge') {
+      const res = await fetchWithTimeout(
+        `${this.bridgeUrl}/api/projects/${encodeURIComponent(projectId)}/backups`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ force }),
+        }
+      );
+      const data = await parseHttpJson<{
+        result: BackupSnapshotResult;
+        status: BackupProjectStatus;
+      }>(res);
+      return { result: data.result, status: data.status };
+    }
+    this.requireStore();
+    const mgr = this.createOfflineBackupManager();
+    const result = await mgr.createSnapshot(projectId, {
+      trigger: 'manual',
+      force,
+    });
+    const status = await mgr.listSnapshots(projectId);
+    return { result, status };
+  }
+
+  async restoreProjectBackup(
+    projectId: string,
+    snapshotId: string,
+    options?: { targetDir?: string; createPreRestoreBackup?: boolean }
+  ): Promise<{ restore: RestoreBackupResult; backupStatus: BackupProjectStatus }> {
+    if (this.mode === 'bridge') {
+      const res = await fetchWithTimeout(
+        `${this.bridgeUrl}/api/projects/${encodeURIComponent(
+          projectId
+        )}/backups/${encodeURIComponent(snapshotId)}/restore`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            ...(options?.targetDir ? { targetDir: options.targetDir } : {}),
+            createPreRestoreBackup: options?.createPreRestoreBackup !== false,
+          }),
+        }
+      );
+      const data = await parseHttpJson<{
+        restore: RestoreBackupResult;
+        backupStatus: BackupProjectStatus;
+      }>(res);
+      return { restore: data.restore, backupStatus: data.backupStatus };
+    }
+    const mgr = this.createOfflineBackupManager();
+    const restore = await mgr.restoreSnapshot(projectId, snapshotId, options);
+    const backupStatus = await mgr.listSnapshots(restore.projectId);
+    return { restore, backupStatus };
   }
 }
 

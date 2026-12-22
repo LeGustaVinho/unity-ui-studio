@@ -31,10 +31,36 @@ import {
 } from '@unity-ui-studio/schema';
 import { tBridge } from './i18n.js';
 import {
+  type ConsistentProjectSnapshotFiles,
   type ExtraReferencedAssetsInput,
+  type LocalBinaryAssetFileInfo,
   LocalProjectStore,
   type ProjectMetaPatch,
 } from './projectStore.js';
+import {
+  BACKUP_ENVELOPE_FORMAT,
+  BACKUP_FILE_SUFFIX,
+  BACKUP_INDEX_FORMAT,
+  DEFAULT_BACKUP_INTERVAL_MS,
+  DEFAULT_MAX_SNAPSHOTS_PER_PROJECT,
+  getDefaultBackupsRootDir,
+  isBackupDirIsolatedFromPersistence,
+  ProjectBackupManager,
+  validateSnapshotFilesStrict,
+  type BackedUpProjectSummary,
+  type BackupLocalAssetRef,
+  type BackupProjectIndex,
+  type BackupProjectStatus,
+  type BackupSnapshotResult,
+  type BackupSnapshotStats,
+  type BackupSnapshotSummary,
+  type BackupsOverview,
+  type BackupTrigger,
+  type BackupVerificationResult,
+  type ProjectBackupEnvelope,
+  type ProjectBackupManagerOptions,
+  type RestoreBackupResult,
+} from './projectBackupManager.js';
 import { ensureWorkspaceGitignore } from './workspaceGitignore.js';
 import { UnityCatalogManager } from './unityCatalogManager.js';
 import { UnitySyncOrchestrator } from './unitySyncOrchestrator.js';
@@ -116,8 +142,10 @@ export {
 export { BRIDGE_TRANSLATIONS, tBridge } from './i18n.js';
 export {
   LocalProjectStore,
+  type ConsistentProjectSnapshotFiles,
   type ExtraReferencedAssetsInput,
   type LoadProjectWithMigrationResult,
+  type LocalBinaryAssetFileInfo,
   type LocalProjectStoreOptions,
   type PathInspectionResult,
   type ProjectLoadProgress,
@@ -128,6 +156,30 @@ export {
   type ShardedProjectManifest,
   type ShardedV2ProjectManifest,
 } from './projectStore.js';
+export {
+  BACKUP_ENVELOPE_FORMAT,
+  BACKUP_FILE_SUFFIX,
+  BACKUP_INDEX_FORMAT,
+  DEFAULT_BACKUP_INTERVAL_MS,
+  DEFAULT_MAX_SNAPSHOTS_PER_PROJECT,
+  getDefaultBackupsRootDir,
+  isBackupDirIsolatedFromPersistence,
+  ProjectBackupManager,
+  validateSnapshotFilesStrict,
+  type BackedUpProjectSummary,
+  type BackupLocalAssetRef,
+  type BackupProjectIndex,
+  type BackupProjectStatus,
+  type BackupSnapshotResult,
+  type BackupSnapshotStats,
+  type BackupSnapshotSummary,
+  type BackupsOverview,
+  type BackupTrigger,
+  type BackupVerificationResult,
+  type ProjectBackupEnvelope,
+  type ProjectBackupManagerOptions,
+  type RestoreBackupResult,
+} from './projectBackupManager.js';
 export {
   buildManagedGitignoreBlock,
   ensureWorkspaceGitignore,
@@ -247,6 +299,14 @@ export interface BridgeServerOptions {
   unityPackageCacheDir?: string;
   /** Optional custom headless capture page factory (e.g. Electron hidden BrowserWindow CDP). */
   customCapturePageFactory?: RenderCaptureSessionFactory;
+  /** Optional explicit root directory for rotating project backups (always outside persistence). */
+  backupsRootDir?: string;
+  /** Periodic automatic backup interval in milliseconds (default: 5 minutes). */
+  backupIntervalMs?: number;
+  /** Maximum rotating snapshots kept per project (default: 12). */
+  maxBackupsPerProject?: number;
+  /** Disable automatic background backups (primarily for focused tests). */
+  disableAutoBackups?: boolean;
 }
 
 /**
@@ -292,6 +352,19 @@ export function createBridgeServer(options: BridgeServerOptions) {
       }
     }
   };
+
+  const backupManager = new ProjectBackupManager({
+    getStore: () => activeStore,
+    getProjectsRoot: () => activeProjectsRoot,
+    backupsRootDir: options.backupsRootDir,
+    intervalMs: options.backupIntervalMs,
+    maxSnapshotsPerProject: options.maxBackupsPerProject,
+    enabled: !options.disableAutoBackups,
+  });
+  backupManager.start();
+  server.on('close', () => {
+    backupManager.stop();
+  });
 
   const getBridgeBaseUrl = () => {
     const addr = server.address();
@@ -862,6 +935,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
           return;
         }
         const loaded = loadRes.project;
+        backupManager.markProjectTouched(loaded.id, 'open');
         if (loadRes.migration) {
           broadcast('project:migrated', {
             projectId: loaded.id,
@@ -895,6 +969,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         store.registerExternalProject(proj.id, targetDir);
         await registerExternalProjectDir(proj.id, targetDir, configFilePath);
         const saved = await store.saveProjectAtDir(proj, targetDir);
+        backupManager.markProjectTouched(saved.id, 'open');
         const recentProjects = await recordRecentProject(
           { id: saved.id, name: saved.name, dirPath: targetDir },
           configFilePath
@@ -934,6 +1009,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         tBridge(locale, 'project.untitled');
       const fresh = createBlankProject(folderFallbackName);
       const saved = await store.saveProjectAtDir(fresh, inspection.dirPath);
+      backupManager.markProjectTouched(saved.id, 'write');
       const isOutsideRoot =
         !activeProjectsRoot ||
         !isPathWithinRoot(inspection.dirPath, path.resolve(activeProjectsRoot));
@@ -1010,6 +1086,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         { id: saved.id, name: saved.name, dirPath: projectDir },
         configFilePath
       );
+      backupManager.markProjectTouched(saved.id, 'write');
 
       broadcast('project:created', {
         projectId: saved.id,
@@ -1054,6 +1131,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
       return;
     }
     const project = loadRes.project;
+    backupManager.markProjectTouched(project.id, 'open');
     if (loadRes.migration) {
       broadcast('project:migrated', {
         projectId: project.id,
@@ -1088,6 +1166,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         return;
       }
       if (!dryRun) {
+        backupManager.markProjectTouched(req.params.id, 'write');
         broadcast('project:migrated', {
           projectId: req.params.id,
           migration,
@@ -1159,6 +1238,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
       if (meta.unityLink !== undefined) {
         missingUnityGuidExpiry.clear();
       }
+      backupManager.markProjectTouched(saved.id, 'write');
       broadcast('project:saved', {
         projectId: saved.id,
         updatedAt: saved.updatedAt,
@@ -1188,6 +1268,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
           configFilePath
         ).catch(() => undefined);
       }
+      backupManager.markProjectTouched(saved.id, 'write');
       broadcast('project:saved', {
         projectId: saved.id,
         updatedAt: saved.updatedAt,
@@ -1350,6 +1431,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
           .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
         return;
       }
+      backupManager.markProjectTouched(req.params.id, 'write');
       broadcast('screen:saved', {
         projectId: req.params.id,
         screenId: req.params.screenId,
@@ -1391,6 +1473,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
           .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
         return;
       }
+      backupManager.markProjectTouched(req.params.id, 'write');
       broadcast('template:saved', {
         projectId: req.params.id,
         templateId: req.params.templateId,
@@ -1408,6 +1491,11 @@ export function createBridgeServer(options: BridgeServerOptions) {
     if (!store) return;
     const unlinkOnly =
       req.query?.unlinkOnly === '1' || req.query?.unlinkOnly === 'true';
+    if (!unlinkOnly) {
+      await backupManager
+        .createSnapshot(req.params.id, { trigger: 'pre-delete' })
+        .catch(() => undefined);
+    }
     await store.deleteProject(req.params.id, unlinkOnly);
     await removeExternalProjectDir(req.params.id, configFilePath);
     await removeRecentProject(req.params.id, configFilePath);
@@ -1439,6 +1527,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         buf,
         spriteId
       );
+      backupManager.markProjectTouched(req.params.id, 'write');
       res.status(201).json({ sprite: asset });
     } catch (err) {
       res.status(500).json({ error: String(err) });
@@ -1465,6 +1554,7 @@ export function createBridgeServer(options: BridgeServerOptions) {
         buf,
         fontId
       );
+      backupManager.markProjectTouched(req.params.id, 'write');
       res.status(201).json({ font: asset });
     } catch (err) {
       res.status(500).json({ error: String(err) });
@@ -1488,6 +1578,158 @@ export function createBridgeServer(options: BridgeServerOptions) {
       res.sendFile(resolved, { dotfiles: 'allow' });
     } catch {
       res.status(404).json({ error: tBridge(locale, 'error.assetNotFound') });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Rotating Project Backups & Recovery (outside primary persistence root)
+  // ---------------------------------------------------------------------------
+  app.get('/api/backups', async (_req, res) => {
+    try {
+      const overview = await backupManager.listBackedUpProjects();
+      res.json(overview);
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.get('/api/projects/:id/backups', async (req, res) => {
+    try {
+      const status = await backupManager.listSnapshots(req.params.id);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/projects/:id/backups', async (req, res) => {
+    const store = requireStore(req, res);
+    if (!store) return;
+    try {
+      const force = req.body?.force !== false;
+      const result = await backupManager.createSnapshot(req.params.id, {
+        trigger: 'manual',
+        force,
+      });
+      if (result.status === 'skipped-missing') {
+        res
+          .status(404)
+          .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
+        return;
+      }
+      if (result.status === 'skipped-corrupt' || result.status === 'error') {
+        res.status(400).json({
+          error: result.status === 'skipped-corrupt' ? result.reason : result.error,
+          result,
+        });
+        return;
+      }
+      const status = await backupManager.listSnapshots(req.params.id);
+      res.status(result.status === 'created' ? 201 : 200).json({
+        ok: true,
+        result,
+        status,
+      });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.post('/api/projects/:id/backups/:snapshotId/restore', async (req, res) => {
+    const locale = getRequestLocale(req);
+    const store = ensureStoreForExternalProjects();
+    try {
+      let targetDir: string | undefined;
+      if (typeof req.body?.targetDir === 'string' && req.body.targetDir.trim()) {
+        const pathRes = resolveLocalPlatformPath(req.body.targetDir);
+        if (!pathRes.ok) {
+          res
+            .status(400)
+            .json({ error: tBridge(locale, 'error.workspaceAbsoluteExample') });
+          return;
+        }
+        targetDir = pathRes.resolved;
+      }
+
+      const restore = await backupManager.restoreSnapshot(
+        req.params.id,
+        req.params.snapshotId,
+        {
+          targetDir,
+          createPreRestoreBackup: req.body?.createPreRestoreBackup !== false,
+        }
+      );
+
+      const isOutsideRoot =
+        !activeProjectsRoot ||
+        !isPathWithinRoot(restore.restoredDir, path.resolve(activeProjectsRoot));
+      if (isOutsideRoot) {
+        store.registerExternalProject(restore.projectId, restore.restoredDir);
+        await registerExternalProjectDir(
+          restore.projectId,
+          restore.restoredDir,
+          configFilePath
+        );
+      }
+
+      // Rescan workspace before loading so restored custom-named folders are indexed
+      const projects = await store.listProjects();
+      const loaded = await store.loadProject(restore.projectId);
+      const hydrated = loaded ? hydrateProjectAssets(loaded) : null;
+      const recentProjects = await recordRecentProject(
+        {
+          id: restore.projectId,
+          name: hydrated?.name ?? restore.projectName,
+          dirPath: restore.restoredDir,
+        },
+        configFilePath
+      );
+      const backupStatus = await backupManager.listSnapshots(restore.projectId);
+
+      broadcast('project:restored', {
+        projectId: restore.projectId,
+        snapshotId: restore.snapshotId,
+        projectDir: restore.restoredDir,
+        updatedAt: hydrated?.updatedAt ?? new Date().toISOString(),
+        originClientId: getOriginClientId(req),
+      });
+
+      res.json({
+        ok: true,
+        restore,
+        project: hydrated,
+        projectDir: restore.restoredDir,
+        projects,
+        recentProjects,
+        backupStatus,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isNotFound = msg.toLowerCase().includes('not found');
+      res.status(isNotFound ? 404 : 400).json({
+        error: isNotFound
+          ? tBridge(locale, 'error.backupSnapshotNotFound')
+          : tBridge(locale, 'error.backupRestoreFailed', { error: msg }),
+      });
+    }
+  });
+
+  app.delete('/api/projects/:id/backups/:snapshotId', async (req, res) => {
+    try {
+      const deleted = await backupManager.deleteSnapshot(
+        req.params.id,
+        req.params.snapshotId
+      );
+      if (!deleted) {
+        res.status(404).json({
+          error: tBridge(getRequestLocale(req), 'error.backupSnapshotNotFound'),
+        });
+        return;
+      }
+      const status = await backupManager.listSnapshots(req.params.id);
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
     }
   });
 
@@ -2527,5 +2769,6 @@ export function createBridgeServer(options: BridgeServerOptions) {
     getProjectsRoot: () => activeProjectsRoot,
     unityCatalog,
     syncOrchestrator,
+    backupManager,
   };
 }

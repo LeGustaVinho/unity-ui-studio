@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
 import { registerAssetFlowCommentCommands } from './commands/assetFlowCommands.js';
+import { registerBackupCommands } from './commands/backupCommands.js';
 import { registerIoRenderWebAndAiCommands } from './commands/ioRenderWebCommands.js';
 import { registerNodeComponentTemplateCommands } from './commands/nodeCommands.js';
 import { registerProjectAndWorkspaceCommands } from './commands/projectCommands.js';
@@ -54,6 +55,7 @@ export function createCliProgram(): Command {
   registerScreenAndAlternativeCommands(program);
   registerNodeComponentTemplateCommands(program);
   registerAssetFlowCommentCommands(program);
+  registerBackupCommands(program);
   registerIoRenderWebAndAiCommands(program);
 
   return program;

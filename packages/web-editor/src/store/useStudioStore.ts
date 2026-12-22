@@ -237,7 +237,7 @@ import {
 
 export type WorkspaceMode = 'design' | 'flow' | 'play';
 export type LeftTab = 'features' | 'hierarchy' | 'assets' | 'comments';
-export type SettingsTab = 'general' | 'editor' | 'screens' | 'about';
+export type SettingsTab = 'general' | 'editor' | 'screens' | 'backups' | 'about';
 
 export interface ProjectLoadingState {
   active: boolean;
@@ -626,6 +626,11 @@ export interface StudioState {
   dismissProjectLoading: () => void;
   renameProject: (newName: string, projectId?: string) => Promise<void>;
   deleteProjectById: (id: string, unlinkOnly?: boolean) => Promise<void>;
+  restoreProjectFromBackup: (
+    projectId: string,
+    snapshotId: string,
+    targetDir?: string
+  ) => Promise<{ ok: true; restoredDir: string } | { ok: false; error: string }>;
   importProjectJson: (jsonText: string) =>
     | { ok: true; projectName: string; screenCount: number; prefabCount: number }
     | { ok: false; error: string; details?: string[] };
@@ -1935,6 +1940,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
               } else if (
                 (msg.event === 'project:saved' ||
                   msg.event === 'project:migrated' ||
+                  msg.event === 'project:restored' ||
                   msg.event === 'screen:saved' ||
                   msg.event === 'template:saved' ||
                   msg.event === 'project:created' ||
@@ -2071,8 +2077,27 @@ export const useStudioStore = create<StudioState>((set, get) => {
                           : effectiveReloaded.featureOrder[0] ??
                             Object.keys(effectiveReloaded.features)[0] ??
                             null;
+                      if (msg.event === 'project:restored') {
+                        if (saveTimer) {
+                          clearTimeout(saveTimer);
+                          saveTimer = null;
+                        }
+                        saveQueued = false;
+                      }
                       set({
                         project: effectiveReloaded,
+                        ...(msg.event === 'project:restored'
+                          ? {
+                              past: [],
+                              future: [],
+                              selectedNodeIds: keepScreen
+                                ? [effectiveReloaded.screens[keepScreen].rootNodeId]
+                                : [],
+                              activeCommentId: null,
+                              hoveredCommentId: null,
+                              saveStatus: 'saved' as const,
+                            }
+                          : {}),
                         activeFeatureId: keepFeature,
                         activeScreenId: keepScreen,
                         selectedScreenIds: keepScreen ? [keepScreen] : [],
@@ -2493,6 +2518,73 @@ export const useStudioStore = create<StudioState>((set, get) => {
             error: err instanceof Error ? err.message : String(err),
           })
         );
+      }
+    },
+
+    restoreProjectFromBackup: async (projectId, snapshotId, targetDir) => {
+      if (!get().bridgeOnline) {
+        return { ok: false, error: 'Bridge Server offline' };
+      }
+      // Cancel any pending debounced autosave so stale state cannot overwrite the restore
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      saveQueued = false;
+      try {
+        const res = await bridgeApi.restoreProjectBackup(projectId, snapshotId, {
+          targetDir,
+          createPreRestoreBackup: true,
+        });
+        if (res.project) {
+          const restored = applyCatalogSummaryToProjectInMemory(
+            res.project,
+            cachedUnityCatalogSummary
+          );
+          const featId =
+            restored.featureOrder?.[0] ?? Object.keys(restored.features)[0] ?? null;
+          const scrId = featId
+            ? restored.features[featId]?.screenIds[0] ??
+              Object.keys(restored.screens)[0] ??
+              null
+            : Object.keys(restored.screens)[0] ?? null;
+          lastSavedProjectRef = restored;
+          set({
+            project: restored,
+            past: [],
+            future: [],
+            activeFeatureId: featId,
+            activeScreenId: scrId,
+            selectedScreenIds: scrId ? [scrId] : [],
+            screenSelectionAnchorId: scrId,
+            screenSelectionFocused: false,
+            activeAlternativeId: null,
+            editingPrefabId: null,
+            activeCommentId: null,
+            hoveredCommentId: null,
+            selectedNodeIds: scrId ? [restored.screens[scrId].rootNodeId] : [],
+            activeProjectDir: res.projectDir,
+            projectList: res.projects,
+            recentProjects: res.recentProjects,
+            saveStatus: 'saved',
+          });
+          ensureAllFontsLoaded(restored.assets.fonts);
+        } else {
+          set({
+            projectList: res.projects,
+            recentProjects: res.recentProjects,
+          });
+        }
+        get().showToast(
+          t('settings.backups.restoredToast', { name: res.restore.projectName })
+        );
+        return { ok: true, restoredDir: res.restore.restoredDir };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        get().showToast(
+          t('settings.backups.restoreFailedToast', { error: message })
+        );
+        return { ok: false, error: message };
       }
     },
 

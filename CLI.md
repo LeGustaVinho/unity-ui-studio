@@ -261,6 +261,11 @@ uistudio project delete [projectRef] --yes
 uistudio project migrate [projectRef] [--all] [--dry-run]
 uistudio project import <file.uistudio.json>
 uistudio project export-json [--out <file.json>]
+
+uistudio backup info                           # show backup root (outside workspace), 5 min / 12-snapshot policy & all backed-up projects
+uistudio backup list [-p <projectRef>]         # list rotating snapshots for a project (works even after accidental deletion)
+uistudio backup create [-p <projectRef>] [--if-changed]
+uistudio backup restore <snapshotId|latest> [-p <projectRef>] [--target-dir "<absPath>"] [--no-pre-restore-backup]
 ```
 
 ### Canvas Scaler & Device Presets

@@ -44,6 +44,8 @@ export const bridgeEn = {
     'project and unityProjectPath are required',
   'error.openPathRequired': 'A valid project folder or .uistudio.json file path is required.',
   'error.openPathNotFound': 'Path does not exist on disk: "{path}"',
+  'error.backupSnapshotNotFound': 'Backup snapshot not found',
+  'error.backupRestoreFailed': 'Failed to restore backup snapshot: {error}',
   'project.untitled': 'Untitled UI Project',
 
   // Unity Sync Orchestrator steps
@@ -222,6 +224,8 @@ export const bridgePt: Record<BridgeTranslationKey, string> = {
   'error.openPathRequired':
     'É obrigatório informar uma pasta de projeto ou um arquivo .uistudio.json válido.',
   'error.openPathNotFound': 'O caminho não existe no disco: "{path}"',
+  'error.backupSnapshotNotFound': 'Snapshot de backup não encontrado',
+  'error.backupRestoreFailed': 'Falha ao restaurar snapshot de backup: {error}',
   'project.untitled': 'Projeto UI Sem Título',
 
   // Unity Sync Orchestrator steps
@@ -402,6 +406,8 @@ export const bridgeEs: Record<BridgeTranslationKey, string> = {
   'error.openPathRequired':
     'Se requiere una carpeta de proyecto o un archivo .uistudio.json válido.',
   'error.openPathNotFound': 'La ruta no existe en el disco: "{path}"',
+  'error.backupSnapshotNotFound': 'Snapshot de respaldo no encontrado',
+  'error.backupRestoreFailed': 'Error al restaurar el snapshot de respaldo: {error}',
   'project.untitled': 'Proyecto UI Sin Título',
 
   // Unity Sync Orchestrator steps
