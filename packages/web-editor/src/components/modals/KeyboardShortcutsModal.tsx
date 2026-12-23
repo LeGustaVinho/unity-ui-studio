@@ -122,6 +122,14 @@ export const KeyboardShortcutsModal: React.FC = () => {
           labelKey: 'shortcuts.tidyUp',
           keys: isMac ? ['⌃', '⌥', '⇧', 'T'] : ['Ctrl', 'Alt', 'Shift', 'T'],
         },
+        {
+          labelKey: 'shortcuts.wrapLayoutGroup',
+          keys: ['Shift', 'A'],
+        },
+        {
+          labelKey: 'shortcuts.measureDistances',
+          keys: [isMac ? '⌥' : 'Alt', 'Hover'],
+        },
       ],
     },
   ];

@@ -558,4 +558,167 @@ describe('Figma-style Alignment, Distribution, Spacing & Tidy Up', () => {
     expect(Math.round(afterV.n1.canvasBounds.minY - afterV.n3.canvasBounds.maxY)).toBe(16);
     expect(Math.round(afterV.n2.canvasBounds.minY - afterV.n4.canvasBounds.maxY)).toBe(16);
   });
+
+  it('supports Key Object alignment and Group-to-Parent alignment', () => {
+    const { rootId, scrId } = (() => {
+      const s = useStudioStore.getState();
+      const sid = s.activeScreenId!;
+      return { scrId: sid, rootId: s.project.screens[sid].rootNodeId };
+    })();
+    const panelId = useStudioStore.getState().addWidgetNode('Image', rootId, { x: 0, y: 0 })!;
+    useStudioStore.getState().updateNodeRectTransform(panelId, (rt) => ({
+      ...rt,
+      sizeDelta: { x: 600, y: 300 },
+    }));
+    const a = useStudioStore.getState().addWidgetNode('Image', panelId, { x: -120, y: 40 })!;
+    const b = useStudioStore.getState().addWidgetNode('Image', panelId, { x: 60, y: -30 })!;
+    useStudioStore.getState().updateNodeRectTransform(a, (rt) => ({ ...rt, sizeDelta: { x: 100, y: 60 } }));
+    useStudioStore.getState().updateNodeRectTransform(b, (rt) => ({ ...rt, sizeDelta: { x: 100, y: 60 } }));
+
+    // Key Object mode: A stays at y=40, B aligns top to A (y=40)
+    useStudioStore.getState().alignNodes([a, b], 'top', { reference: 'keyObject' });
+    const getPos = (id: string) =>
+      useStudioStore.getState().project.screens[scrId].nodes[id].rectTransform.anchoredPosition;
+    expect(getPos(a)).toEqual({ x: -120, y: 40 });
+    expect(getPos(b)).toEqual({ x: 60, y: 40 });
+
+    // Parent mode (moveAsGroup): centers the combined pair horizontally in Panel (preserving 180px center-to-center distance!)
+    useStudioStore.getState().alignNodes([a, b], 'centerH', { reference: 'parent' });
+    expect(getPos(a).x).toBe(-90);
+    expect(getPos(b).x).toBe(90);
+  });
+
+  it('supports Space Between / Space Evenly in Parent, Swap, Mirror, and 8px Grid Snap', () => {
+    const s0 = useStudioStore.getState();
+    const scrId = s0.activeScreenId!;
+    const rootId = s0.project.screens[scrId].rootNodeId;
+    const panelId = s0.addWidgetNode('Image', rootId, { x: 0, y: 0 })!;
+    s0.updateNodeRectTransform(panelId, (rt) => ({ ...rt, sizeDelta: { x: 400, y: 200 } }));
+
+    const a = useStudioStore.getState().addWidgetNode('Image', panelId, { x: -43.4, y: 11.7 })!;
+    const b = useStudioStore.getState().addWidgetNode('Image', panelId, { x: 77.2, y: -19.3 })!;
+    useStudioStore.getState().updateNodeRectTransform(a, (rt) => ({ ...rt, sizeDelta: { x: 80, y: 40 } }));
+    useStudioStore.getState().updateNodeRectTransform(b, (rt) => ({ ...rt, sizeDelta: { x: 80, y: 40 } }));
+    const getNode = (id: string) => useStudioStore.getState().project.screens[scrId].nodes[id];
+
+    // Snap to 8px grid (-43.4 -> -40, 11.7 -> 8)
+    useStudioStore.getState().snapNodesToGrid([a], 8);
+    expect(getNode(a).rectTransform.anchoredPosition).toEqual({ x: -40, y: 8 });
+    expect(getNode(a).rectTransform.sizeDelta).toEqual({ x: 80, y: 40 });
+
+    // Space Between in 400px panel with two 80px items -> left at -160, right at +160
+    useStudioStore.getState().distributeNodes([a, b], 'spaceBetweenH');
+    expect(getNode(a).rectTransform.anchoredPosition.x).toBe(-160);
+    expect(getNode(b).rectTransform.anchoredPosition.x).toBe(160);
+
+    // Swap positions -> A and B trade places!
+    useStudioStore.getState().swapNodePositions([a, b]);
+    expect(getNode(a).rectTransform.anchoredPosition.x).toBe(160);
+    expect(getNode(b).rectTransform.anchoredPosition.x).toBe(-160);
+
+    // Mirror horizontally -> swaps them back around group center without touching scale!
+    useStudioStore.getState().mirrorNodePositions([a, b], 'horizontal');
+    expect(getNode(a).rectTransform.anchoredPosition.x).toBe(-160);
+    expect(getNode(b).rectTransform.anchoredPosition.x).toBe(160);
+    expect(getNode(a).rectTransform.scale).toEqual({ x: 1, y: 1 });
+
+    // Space Evenly in 400px panel with two 80px items -> gap = (400 - 160)/3 = 80 -> centers at -80 and +80
+    useStudioStore.getState().distributeNodes([a, b], 'spaceEvenlyH');
+    expect(getNode(a).rectTransform.anchoredPosition.x).toBe(-80);
+    expect(getNode(b).rectTransform.anchoredPosition.x).toBe(80);
+  });
+
+  it('supports Unity Sync Anchor, Stretch X/Y/Both, Corners to Anchors, Match Largest, Wrap in LayoutGroup, and Bake LayoutGroup', () => {
+    const s0 = useStudioStore.getState();
+    const scrId = s0.activeScreenId!;
+    const rootId = s0.project.screens[scrId].rootNodeId;
+    const panelId = s0.addWidgetNode('Image', rootId, { x: 0, y: 0 })!;
+    s0.updateNodeRectTransform(panelId, (rt) => ({ ...rt, sizeDelta: { x: 500, y: 300 } }));
+
+    const btn1 = useStudioStore.getState().addWidgetNode('Image', panelId, { x: -120, y: 0 })!;
+    const btn2 = useStudioStore.getState().addWidgetNode('Image', panelId, { x: 20, y: 0 })!;
+    const btn3 = useStudioStore.getState().addWidgetNode('Image', panelId, { x: 160, y: 0 })!;
+    useStudioStore.getState().updateNodeRectTransform(btn1, (rt) => ({ ...rt, sizeDelta: { x: 80, y: 50 } }));
+    useStudioStore.getState().updateNodeRectTransform(btn2, (rt) => ({ ...rt, sizeDelta: { x: 120, y: 70 } }));
+    useStudioStore.getState().updateNodeRectTransform(btn3, (rt) => ({ ...rt, sizeDelta: { x: 90, y: 50 } }));
+    const getNode = (id: string) => useStudioStore.getState().project.screens[scrId].nodes[id];
+
+    // Align Right + Sync Anchor in 1 Undo step
+    const pastBefore = useStudioStore.getState().past.length;
+    useStudioStore.getState().alignNodes([btn1], 'right', { syncAnchor: true });
+    expect(useStudioStore.getState().past.length).toBe(pastBefore + 1);
+    expect(getNode(btn1).rectTransform.anchorMin.x).toBe(1);
+    expect(getNode(btn1).rectTransform.anchorMax.x).toBe(1);
+    expect(getNode(btn1).rectTransform.anchoredPosition.x).toBe(-40);
+
+    // Match Largest width across all 3 -> all become 120px wide
+    useStudioStore.getState().matchNodesSize([btn1, btn2, btn3], 'width', 'largest');
+    expect(getNode(btn1).rectTransform.sizeDelta.x).toBe(120);
+    expect(getNode(btn3).rectTransform.sizeDelta.x).toBe(120);
+
+    // Stretch Horizontal on btn1 -> anchorMin.x=0, anchorMax.x=1, sizeDelta.x=0, Y untouched
+    useStudioStore.getState().stretchNodesToParent([btn1], 'horizontal');
+    expect(getNode(btn1).rectTransform.anchorMin.x).toBe(0);
+    expect(getNode(btn1).rectTransform.anchorMax.x).toBe(1);
+    expect(getNode(btn1).rectTransform.sizeDelta.x).toBe(0);
+    expect(getNode(btn1).rectTransform.sizeDelta.y).toBe(50);
+
+    // Corners to Anchors on btn2 after moving offset
+    useStudioStore.getState().updateNodeRectTransform(btn2, (rt) => ({
+      ...rt,
+      anchorMin: { x: 0, y: 0 },
+      anchorMax: { x: 1, y: 1 },
+      anchoredPosition: { x: 15, y: -10 },
+      sizeDelta: { x: -40, y: -20 },
+    }));
+    useStudioStore.getState().cornersToAnchors([btn2]);
+    expect(getNode(btn2).rectTransform.anchoredPosition).toEqual({ x: 0, y: 0 });
+    expect(getNode(btn2).rectTransform.sizeDelta).toEqual({ x: 0, y: 0 });
+
+    // Wrap in LayoutGroup (Auto) -> infers HorizontalLayoutGroup
+    useStudioStore.getState().updateNodeRectTransform(btn1, (rt) => ({
+      ...rt,
+      anchorMin: { x: 0.5, y: 0.5 },
+      anchorMax: { x: 0.5, y: 0.5 },
+      anchoredPosition: { x: -140, y: 0 },
+      sizeDelta: { x: 80, y: 50 },
+    }));
+    useStudioStore.getState().updateNodeRectTransform(btn2, (rt) => ({
+      ...rt,
+      anchorMin: { x: 0.5, y: 0.5 },
+      anchorMax: { x: 0.5, y: 0.5 },
+      anchoredPosition: { x: 0, y: 0 },
+      sizeDelta: { x: 80, y: 50 },
+    }));
+    useStudioStore.getState().updateNodeRectTransform(btn3, (rt) => ({
+      ...rt,
+      anchorMin: { x: 0.5, y: 0.5 },
+      anchorMax: { x: 0.5, y: 0.5 },
+      anchoredPosition: { x: 140, y: 0 },
+      sizeDelta: { x: 80, y: 50 },
+    }));
+
+    const lgId = useStudioStore.getState().wrapNodesInLayoutGroup([btn3, btn1, btn2], 'auto');
+    expect(lgId).toBeTruthy();
+    const lgNode = getNode(lgId!);
+    expect(lgNode.childrenIds).toEqual([btn1, btn2, btn3]); // sorted visually left-to-right!
+    const hlg = lgNode.components.find((c) => c.type === 'HorizontalLayoutGroup');
+    expect(hlg).toBeDefined();
+    if (hlg && hlg.type === 'HorizontalLayoutGroup') {
+      expect(hlg.spacing).toBe(60); // (0 - 40) - (-140 + 40) = 60px gap!
+    }
+
+    // Bake LayoutGroup -> removes HorizontalLayoutGroup while preserving child positions
+    const baked = useStudioStore.getState().bakeLayoutGroup(lgId!);
+    expect(baked).toBe(true);
+    expect(
+      getNode(lgId!).components.some((c) => c.type === 'HorizontalLayoutGroup')
+    ).toBe(false);
+    expect(getNode(btn1).rectTransform.anchoredPosition.x).toBeLessThan(
+      getNode(btn2).rectTransform.anchoredPosition.x
+    );
+    expect(getNode(btn2).rectTransform.anchoredPosition.x).toBeLessThan(
+      getNode(btn3).rectTransform.anchoredPosition.x
+    );
+  });
 });

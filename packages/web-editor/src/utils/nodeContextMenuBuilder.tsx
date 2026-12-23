@@ -11,6 +11,7 @@ import {
   AlignVerticalSpaceAround,
   ArrowDown,
   ArrowDownToLine,
+  ArrowLeftRight,
   ArrowUp,
   ArrowUpToLine,
   Box,
@@ -244,7 +245,7 @@ export function buildNodeContextMenuEntries({
         id: 'multi-distribute',
         label: t('contextMenu.distribute'),
         icon: <AlignHorizontalSpaceAround className="w-3.5 h-3.5" />,
-        disabled: validNonRoot.length < 3,
+        disabled: validNonRoot.length < 2,
         items: [
           {
             type: 'item',
@@ -252,6 +253,7 @@ export function buildNodeContextMenuEntries({
             label: t('contextMenu.distributeH'),
             icon: <AlignHorizontalSpaceAround className="w-3.5 h-3.5" />,
             shortcut: 'Ctrl+Alt+H',
+            disabled: validNonRoot.length < 3,
             onSelect: () => state.distributeNodes(validNonRoot, 'horizontal'),
           },
           {
@@ -260,7 +262,37 @@ export function buildNodeContextMenuEntries({
             label: t('contextMenu.distributeV'),
             icon: <AlignVerticalSpaceAround className="w-3.5 h-3.5" />,
             shortcut: 'Ctrl+Alt+V',
+            disabled: validNonRoot.length < 3,
             onSelect: () => state.distributeNodes(validNonRoot, 'vertical'),
+          },
+          { type: 'separator' },
+          {
+            type: 'item',
+            id: 'dist-between-h',
+            label: t('alignment.spaceBetweenH'),
+            disabled: validNonRoot.length < 2,
+            onSelect: () => state.distributeNodes(validNonRoot, 'spaceBetweenH'),
+          },
+          {
+            type: 'item',
+            id: 'dist-between-v',
+            label: t('alignment.spaceBetweenV'),
+            disabled: validNonRoot.length < 2,
+            onSelect: () => state.distributeNodes(validNonRoot, 'spaceBetweenV'),
+          },
+          {
+            type: 'item',
+            id: 'dist-evenly-h',
+            label: t('alignment.spaceEvenlyH'),
+            disabled: validNonRoot.length < 2,
+            onSelect: () => state.distributeNodes(validNonRoot, 'spaceEvenlyH'),
+          },
+          {
+            type: 'item',
+            id: 'dist-evenly-v',
+            label: t('alignment.spaceEvenlyV'),
+            disabled: validNonRoot.length < 2,
+            onSelect: () => state.distributeNodes(validNonRoot, 'spaceEvenlyV'),
           },
           { type: 'separator' },
           {
@@ -269,8 +301,20 @@ export function buildNodeContextMenuEntries({
             label: t('alignment.tidyUp'),
             icon: <LayoutGrid className="w-3.5 h-3.5" />,
             shortcut: 'Ctrl+Alt+Shift+T',
+            disabled: validNonRoot.length < 3,
             onSelect: () => state.tidyUpNodes(validNonRoot),
           },
+          ...(validNonRoot.length === 2
+            ? [
+                {
+                  type: 'item' as const,
+                  id: 'dist-swap',
+                  label: t('alignment.swapPositions'),
+                  icon: <ArrowLeftRight className="w-3.5 h-3.5" />,
+                  onSelect: () => state.swapNodePositions(validNonRoot),
+                },
+              ]
+            : []),
         ],
       },
       {
@@ -299,6 +343,15 @@ export function buildNodeContextMenuEntries({
             onSelect: () => state.matchNodesSize(validNonRoot, 'both'),
           },
         ],
+      },
+      {
+        type: 'item',
+        id: 'wrap-multi-lg',
+        label: t('alignment.wrapLayoutAuto'),
+        icon: <LayoutGrid className="w-3.5 h-3.5" />,
+        shortcut: 'Shift+A',
+        disabled: !canEditNodes || validNonRoot.length === 0,
+        onSelect: () => state.wrapNodesInLayoutGroup(validNonRoot, 'auto'),
       },
       {
         type: 'item',

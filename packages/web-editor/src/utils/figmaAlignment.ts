@@ -1,5 +1,10 @@
-import type { UINode, Vec2 } from '@unity-ui-studio/schema';
-import type { ComputedRect } from '@unity-ui-studio/layout-engine';
+import type { RectTransformData, UINode, Vec2 } from '@unity-ui-studio/schema';
+import {
+  applyStretchOffsets,
+  type ComputedRect,
+  getStretchOffsets,
+  isAxisStretched,
+} from '@unity-ui-studio/layout-engine';
 import {
   canvasDeltaToParentLocal,
   resolveTransformTargets,
@@ -13,11 +18,24 @@ export type FigmaAlignmentMode =
   | 'centerV'
   | 'bottom';
 
+export type AlignmentReferenceMode =
+  | 'auto'
+  | 'selection'
+  | 'keyObject'
+  | 'parent'
+  | 'canvas';
+
 export type FigmaDistributionAxis =
   | 'horizontal'
   | 'vertical'
   | 'horizontalCenters'
-  | 'verticalCenters';
+  | 'verticalCenters'
+  | 'spaceBetweenH'
+  | 'spaceBetweenV'
+  | 'spaceEvenlyH'
+  | 'spaceEvenlyV';
+
+export type MatchSizeStrategy = 'first' | 'largest' | 'smallest' | 'parent';
 
 export interface CanvasBoundsBox {
   minX: number;
@@ -35,14 +53,41 @@ export interface SelectionSpacingInfo {
 
 export interface AlignmentAvailability {
   targetIds: string[];
-  /** True when exactly 1 movable node is selected (Figma aligns relative to its parent container or Canvas). */
+  /** True when alignment will target a parent container or Canvas rather than selection bounds. */
   alignsToParent: boolean;
+  /** Effective resolved reference mode taking selection count into account. */
+  effectiveReference: Exclude<AlignmentReferenceMode, 'auto'>;
+  /** Human-readable name of the reference container (e.g., parent node name or null for Canvas/Selection). */
+  referenceNodeName: string | null;
+  /** Active Key Object ID when reference === 'keyObject' and 2+ targets are selected. */
+  keyObjectId: string | null;
   canAlignX: boolean;
   canAlignY: boolean;
   canDistribute: boolean;
+  canSpaceInParent: boolean;
   canTidyUp: boolean;
+  canSwap: boolean;
+  canMirror: boolean;
   canMatchSize: boolean;
+  canStretch: boolean;
+  canWrapLayoutGroup: boolean;
   spacing: SelectionSpacingInfo;
+}
+
+export interface AlignmentTransformOptions {
+  reference?: AlignmentReferenceMode;
+  /** When aligning 2+ objects to parent/canvas, move them together preserving relative spacing (default true). */
+  moveAsGroup?: boolean;
+}
+
+export interface InferredLayoutGroupConfig {
+  kind: 'horizontal' | 'vertical' | 'grid';
+  orderedIds: string[];
+  spacingX: number;
+  spacingY: number;
+  cellWidth: number;
+  cellHeight: number;
+  columnCount: number;
 }
 
 interface PositionedItem {
@@ -148,61 +193,34 @@ function clusterIntoVisualRows<T extends { b: ComputedRect['canvasBounds'] }>(
   return rows;
 }
 
-/**
- * Figma-style contextual alignment:
- * - Single object selected: aligns the object to its parent container's edges/center
- *   (or to `canvasBounds` when aligning a movable root such as a Popup).
- * - Multiple objects selected (2+): aligns all objects to the combined selection bounding box.
- * Properly accounts for Y-up canvas space, stretched anchors, arbitrary pivots,
- * parent rotation/scale matrices, and LayoutGroup-driven axes.
- */
-export function computeAlignmentTransforms(
+function resolveContainerBounds(
   targetIds: string[],
-  alignment: FigmaAlignmentMode,
   nodes: Record<string, UINode>,
   layout: Record<string, ComputedRect>,
   canvasBounds?: CanvasBoundsBox | null
-): Record<string, Vec2> {
-  const updates: Record<string, Vec2> = {};
-  if (targetIds.length === 0) return updates;
-
-  // Single selection -> align to parent container (or Canvas for movable root like Popup)
-  if (targetIds.length === 1) {
-    const id = targetIds[0];
-    const node = nodes[id];
-    const rect = layout[id];
-    if (!node || !rect) return updates;
-
-    const pb: CanvasBoundsBox | null =
-      node.parentId && layout[node.parentId]
-        ? layout[node.parentId].canvasBounds
-        : canvasBounds ?? null;
-    if (!pb) return updates;
-
-    const b = rect.canvasBounds;
-    const pMidX = (pb.minX + pb.maxX) / 2;
-    const pMidY = (pb.minY + pb.maxY) / 2;
-
-    let dx = 0;
-    let dy = 0;
-    if (alignment === 'left') dx = pb.minX - b.minX;
-    else if (alignment === 'centerH') dx = pMidX - (b.minX + b.maxX) / 2;
-    else if (alignment === 'right') dx = pb.maxX - b.maxX;
-    else if (alignment === 'top') dy = pb.maxY - b.maxY;
-    else if (alignment === 'centerV') dy = pMidY - (b.minY + b.maxY) / 2;
-    else if (alignment === 'bottom') dy = pb.minY - b.minY;
-
-    const nextPos = computeNextAnchoredPosition(node, rect, dx, dy, layout);
-    if (nextPos) updates[id] = nextPos;
-    return updates;
+): { bounds: CanvasBoundsBox | null; parentNodeId: string | null } {
+  if (targetIds.length === 0) {
+    return { bounds: canvasBounds ?? null, parentNodeId: null };
   }
+  const firstParentId = nodes[targetIds[0]]?.parentId ?? null;
+  if (firstParentId && layout[firstParentId]) {
+    return {
+      bounds: layout[firstParentId].canvasBounds,
+      parentNodeId: firstParentId,
+    };
+  }
+  return { bounds: canvasBounds ?? null, parentNodeId: null };
+}
 
-  // Multi-selection -> align to combined selection bounding box
+function computeUnionBox(
+  ids: string[],
+  layout: Record<string, ComputedRect>
+): CanvasBoundsBox | null {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (const id of targetIds) {
+  for (const id of ids) {
     const rect = layout[id];
     if (!rect) continue;
     const b = rect.canvasBounds;
@@ -211,25 +229,150 @@ export function computeAlignmentTransforms(
     if (b.minY < minY) minY = b.minY;
     if (b.maxY > maxY) maxY = b.maxY;
   }
-  if (!Number.isFinite(minX)) return updates;
+  if (!Number.isFinite(minX)) return null;
+  return { minX, maxX, minY, maxY };
+}
 
-  const midX = (minX + maxX) / 2;
-  const midY = (minY + maxY) / 2;
+function deltaToAlignBox(
+  box: CanvasBoundsBox,
+  ref: CanvasBoundsBox,
+  alignment: FigmaAlignmentMode
+): { dx: number; dy: number } {
+  const refMidX = (ref.minX + ref.maxX) / 2;
+  const refMidY = (ref.minY + ref.maxY) / 2;
+  let dx = 0;
+  let dy = 0;
+  if (alignment === 'left') dx = ref.minX - box.minX;
+  else if (alignment === 'centerH') dx = refMidX - (box.minX + box.maxX) / 2;
+  else if (alignment === 'right') dx = ref.maxX - box.maxX;
+  else if (alignment === 'top') dy = ref.maxY - box.maxY;
+  else if (alignment === 'centerV') dy = refMidY - (box.minY + box.maxY) / 2;
+  else if (alignment === 'bottom') dy = ref.minY - box.minY;
+  return { dx, dy };
+}
+
+/**
+ * Resolves the effective reference mode given user preference and selection count.
+ */
+export function resolveEffectiveAlignmentReference(
+  reference: AlignmentReferenceMode,
+  targetCount: number,
+  hasParentNode: boolean
+): Exclude<AlignmentReferenceMode, 'auto'> {
+  if (reference === 'canvas') return 'canvas';
+  if (reference === 'parent') return hasParentNode ? 'parent' : 'canvas';
+  if (reference === 'keyObject') {
+    if (targetCount >= 2) return 'keyObject';
+    return hasParentNode ? 'parent' : 'canvas';
+  }
+  if (reference === 'selection') return 'selection';
+  // 'auto' (Figma standard)
+  if (targetCount >= 2) return 'selection';
+  return hasParentNode ? 'parent' : 'canvas';
+}
+
+/**
+ * Figma + Illustrator/Affinity-style contextual alignment:
+ * - `'auto'`: 1 object -> parent container (or Canvas for Popup root); 2+ objects -> selection bounds.
+ * - `'selection'`: 2+ objects -> combined selection bounding box.
+ * - `'keyObject'`: keeps `targetIds[0]` stationary and aligns `targetIds[1..]` to it.
+ * - `'parent'` / `'canvas'`: aligns single object or shifts a multi-selection group as a unit
+ *   (preserving relative spacing when `moveAsGroup !== false`) to parent or Canvas bounds.
+ */
+export function computeAlignmentTransforms(
+  targetIds: string[],
+  alignment: FigmaAlignmentMode,
+  nodes: Record<string, UINode>,
+  layout: Record<string, ComputedRect>,
+  canvasBounds?: CanvasBoundsBox | null,
+  options?: AlignmentTransformOptions
+): Record<string, Vec2> {
+  const updates: Record<string, Vec2> = {};
+  if (targetIds.length === 0) return updates;
+
+  const { bounds: parentBox, parentNodeId } = resolveContainerBounds(
+    targetIds,
+    nodes,
+    layout,
+    canvasBounds
+  );
+  const effectiveRef = resolveEffectiveAlignmentReference(
+    options?.reference ?? 'auto',
+    targetIds.length,
+    Boolean(parentNodeId)
+  );
+  const moveAsGroup = options?.moveAsGroup !== false;
+
+  // Parent or Canvas reference
+  if (effectiveRef === 'parent' || effectiveRef === 'canvas') {
+    const refBox =
+      effectiveRef === 'canvas' ? canvasBounds ?? parentBox : parentBox;
+    if (!refBox) return updates;
+
+    if (targetIds.length === 1) {
+      const id = targetIds[0];
+      const node = nodes[id];
+      const rect = layout[id];
+      if (!node || !rect) return updates;
+      const { dx, dy } = deltaToAlignBox(rect.canvasBounds, refBox, alignment);
+      const nextPos = computeNextAnchoredPosition(node, rect, dx, dy, layout);
+      if (nextPos) updates[id] = nextPos;
+      return updates;
+    }
+
+    if (moveAsGroup) {
+      const groupBox = computeUnionBox(targetIds, layout);
+      if (!groupBox) return updates;
+      const { dx, dy } = deltaToAlignBox(groupBox, refBox, alignment);
+      for (const id of targetIds) {
+        const node = nodes[id];
+        const rect = layout[id];
+        if (!node || !rect) continue;
+        const nextPos = computeNextAnchoredPosition(node, rect, dx, dy, layout);
+        if (nextPos) updates[id] = nextPos;
+      }
+      return updates;
+    }
+
+    for (const id of targetIds) {
+      const node = nodes[id];
+      const rect = layout[id];
+      if (!node || !rect) continue;
+      const { dx, dy } = deltaToAlignBox(rect.canvasBounds, refBox, alignment);
+      const nextPos = computeNextAnchoredPosition(node, rect, dx, dy, layout);
+      if (nextPos) updates[id] = nextPos;
+    }
+    return updates;
+  }
+
+  // Key Object reference (first selected stays fixed; others align to it)
+  if (effectiveRef === 'keyObject') {
+    if (targetIds.length < 2) return updates;
+    const keyRect = layout[targetIds[0]];
+    if (!keyRect) return updates;
+    const keyBox = keyRect.canvasBounds;
+    for (let i = 1; i < targetIds.length; i++) {
+      const id = targetIds[i];
+      const node = nodes[id];
+      const rect = layout[id];
+      if (!node || !rect) continue;
+      const { dx, dy } = deltaToAlignBox(rect.canvasBounds, keyBox, alignment);
+      const nextPos = computeNextAnchoredPosition(node, rect, dx, dy, layout);
+      if (nextPos) updates[id] = nextPos;
+    }
+    return updates;
+  }
+
+  // Selection bounding box (2+ objects)
+  if (targetIds.length < 2) return updates;
+  const selBox = computeUnionBox(targetIds, layout);
+  if (!selBox) return updates;
 
   for (const id of targetIds) {
     const node = nodes[id];
     const rect = layout[id];
     if (!node || !rect) continue;
-    const b = rect.canvasBounds;
-    let dx = 0;
-    let dy = 0;
-    if (alignment === 'left') dx = minX - b.minX;
-    else if (alignment === 'centerH') dx = midX - (b.minX + b.maxX) / 2;
-    else if (alignment === 'right') dx = maxX - b.maxX;
-    else if (alignment === 'top') dy = maxY - b.maxY;
-    else if (alignment === 'centerV') dy = midY - (b.minY + b.maxY) / 2;
-    else if (alignment === 'bottom') dy = minY - b.minY;
-
+    const { dx, dy } = deltaToAlignBox(rect.canvasBounds, selBox, alignment);
     const nextPos = computeNextAnchoredPosition(node, rect, dx, dy, layout);
     if (nextPos) updates[id] = nextPos;
   }
@@ -238,18 +381,26 @@ export function computeAlignmentTransforms(
 }
 
 /**
- * Figma-style distribution for 3+ selected objects:
- * - 'horizontal' / 'vertical': equalizes empty spacing (gap) between outer bounds.
- * - 'horizontalCenters' / 'verticalCenters': equalizes distance between object centers.
+ * Figma + Flexbox/Affinity distribution:
+ * - 'horizontal' / 'vertical' / 'horizontalCenters' / 'verticalCenters' (3+ objects)
+ * - 'spaceBetweenH' / 'spaceBetweenV' / 'spaceEvenlyH' / 'spaceEvenlyV' (2+ objects inside parent/Canvas)
  */
 export function computeDistributionTransforms(
   targetIds: string[],
   axis: FigmaDistributionAxis,
   nodes: Record<string, UINode>,
-  layout: Record<string, ComputedRect>
+  layout: Record<string, ComputedRect>,
+  canvasBounds?: CanvasBoundsBox | null
 ): Record<string, Vec2> {
   const updates: Record<string, Vec2> = {};
-  if (targetIds.length < 3) return updates;
+  const isContainerDist =
+    axis === 'spaceBetweenH' ||
+    axis === 'spaceBetweenV' ||
+    axis === 'spaceEvenlyH' ||
+    axis === 'spaceEvenlyV';
+
+  if (!isContainerDist && targetIds.length < 3) return updates;
+  if (isContainerDist && targetIds.length < 2) return updates;
 
   const items: PositionedItem[] = targetIds
     .filter((id) => Boolean(nodes[id] && layout[id]))
@@ -259,7 +410,54 @@ export function computeDistributionTransforms(
       rect: layout[id],
       b: layout[id].canvasBounds,
     }));
-  if (items.length < 3) return updates;
+  if (!isContainerDist && items.length < 3) return updates;
+  if (isContainerDist && items.length < 2) return updates;
+
+  // Container-based distributions (Space Between / Space Evenly in Parent or Canvas)
+  if (isContainerDist) {
+    const { bounds: pb } = resolveContainerBounds(
+      targetIds,
+      nodes,
+      layout,
+      canvasBounds
+    );
+    if (!pb) return updates;
+
+    if (axis === 'spaceBetweenH' || axis === 'spaceEvenlyH') {
+      items.sort((a, b) => a.b.minX - b.b.minX || b.b.maxY - a.b.maxY);
+      const containerW = pb.maxX - pb.minX;
+      const sumW = items.reduce((acc, it) => acc + it.b.width, 0);
+      const isEvenly = axis === 'spaceEvenlyH';
+      const gap = isEvenly
+        ? (containerW - sumW) / (items.length + 1)
+        : (containerW - sumW) / (items.length - 1);
+      let cursor = isEvenly ? pb.minX + gap : pb.minX;
+      for (const it of items) {
+        const dx = cursor - it.b.minX;
+        const nextPos = computeNextAnchoredPosition(it.node, it.rect, dx, 0, layout);
+        if (nextPos) updates[it.id] = nextPos;
+        cursor += it.b.width + gap;
+      }
+      return updates;
+    }
+
+    // spaceBetweenV / spaceEvenlyV (Y-up: top-to-bottom)
+    items.sort((a, b) => b.b.maxY - a.b.maxY || a.b.minX - b.b.minX);
+    const containerH = pb.maxY - pb.minY;
+    const sumH = items.reduce((acc, it) => acc + it.b.height, 0);
+    const isEvenly = axis === 'spaceEvenlyV';
+    const gap = isEvenly
+      ? (containerH - sumH) / (items.length + 1)
+      : (containerH - sumH) / (items.length - 1);
+    let cursorTop = isEvenly ? pb.maxY - gap : pb.maxY;
+    for (const it of items) {
+      const dy = cursorTop - it.b.maxY;
+      const nextPos = computeNextAnchoredPosition(it.node, it.rect, 0, dy, layout);
+      if (nextPos) updates[it.id] = nextPos;
+      cursorTop -= it.b.height + gap;
+    }
+    return updates;
+  }
 
   if (axis === 'horizontal') {
     items.sort((a, b) => a.b.minX - b.b.minX || b.b.maxY - a.b.maxY);
@@ -280,7 +478,6 @@ export function computeDistributionTransforms(
   }
 
   if (axis === 'vertical') {
-    // Y-up: sort top-most (highest maxY) to bottom-most
     items.sort((a, b) => b.b.maxY - a.b.maxY || a.b.minX - b.b.minX);
     const first = items[0].b;
     const last = items[items.length - 1].b;
@@ -342,6 +539,348 @@ export function computeDistributionTransforms(
     if (nextPos) updates[it.id] = nextPos;
   }
   return updates;
+}
+
+/**
+ * Swaps the visual centers of two selected objects (e.g., Cancel <-> Confirm buttons).
+ */
+export function computeSwapPositionsTransforms(
+  idA: string,
+  idB: string,
+  nodes: Record<string, UINode>,
+  layout: Record<string, ComputedRect>
+): Record<string, Vec2> {
+  const updates: Record<string, Vec2> = {};
+  const nodeA = nodes[idA];
+  const nodeB = nodes[idB];
+  const rectA = layout[idA];
+  const rectB = layout[idB];
+  if (!nodeA || !nodeB || !rectA || !rectB) return updates;
+
+  const midAX = (rectA.canvasBounds.minX + rectA.canvasBounds.maxX) / 2;
+  const midAY = (rectA.canvasBounds.minY + rectA.canvasBounds.maxY) / 2;
+  const midBX = (rectB.canvasBounds.minX + rectB.canvasBounds.maxX) / 2;
+  const midBY = (rectB.canvasBounds.minY + rectB.canvasBounds.maxY) / 2;
+
+  const nextA = computeNextAnchoredPosition(
+    nodeA,
+    rectA,
+    midBX - midAX,
+    midBY - midAY,
+    layout
+  );
+  const nextB = computeNextAnchoredPosition(
+    nodeB,
+    rectB,
+    midAX - midBX,
+    midAY - midBY,
+    layout
+  );
+  if (nextA) updates[idA] = nextA;
+  if (nextB) updates[idB] = nextB;
+  return updates;
+}
+
+/**
+ * Mirrors the visual positions of 2+ selected objects horizontally or vertically
+ * around the combined selection center WITHOUT flipping scale/text.
+ */
+export function computeMirrorPositionsTransforms(
+  targetIds: string[],
+  axis: 'horizontal' | 'vertical',
+  nodes: Record<string, UINode>,
+  layout: Record<string, ComputedRect>
+): Record<string, Vec2> {
+  const updates: Record<string, Vec2> = {};
+  if (targetIds.length < 2) return updates;
+  const union = computeUnionBox(targetIds, layout);
+  if (!union) return updates;
+
+  const midX = (union.minX + union.maxX) / 2;
+  const midY = (union.minY + union.maxY) / 2;
+
+  for (const id of targetIds) {
+    const node = nodes[id];
+    const rect = layout[id];
+    if (!node || !rect) continue;
+    const b = rect.canvasBounds;
+    const curX = (b.minX + b.maxX) / 2;
+    const curY = (b.minY + b.maxY) / 2;
+    const dx = axis === 'horizontal' ? 2 * midX - curX - curX : 0;
+    const dy = axis === 'vertical' ? 2 * midY - curY - curY : 0;
+    const nextPos = computeNextAnchoredPosition(node, rect, dx, dy, layout);
+    if (nextPos) updates[id] = nextPos;
+  }
+
+  return updates;
+}
+
+/**
+ * Snaps RectTransform position and size (or stretch offsets when stretched)
+ * to the nearest multiple of `gridStep` (1px pixel-perfect, 4px, or 8px grid).
+ */
+export function computeSnapToGridTransforms(
+  targetIds: string[],
+  gridStep: number,
+  nodes: Record<string, UINode>,
+  layout: Record<string, ComputedRect>
+): Record<string, RectTransformData> {
+  const updates: Record<string, RectTransformData> = {};
+  const step = Math.max(1, Math.round(gridStep));
+  const snap = (v: number) => {
+    const res = Math.round(v / step) * step;
+    return Object.is(res, -0) ? 0 : res;
+  };
+
+  for (const id of targetIds) {
+    const node = nodes[id];
+    const rect = layout[id];
+    if (!node || !rect) continue;
+    const driven = rect.drivenBy;
+    const rt = node.rectTransform;
+    let nextRt: RectTransformData = {
+      anchorMin: { ...rt.anchorMin },
+      anchorMax: { ...rt.anchorMax },
+      anchoredPosition: { ...rt.anchoredPosition },
+      sizeDelta: { ...rt.sizeDelta },
+      pivot: { ...rt.pivot },
+      rotationZ: rt.rotationZ,
+      scale: { ...rt.scale },
+    };
+
+    const stretchedX = isAxisStretched(rt.anchorMin.x, rt.anchorMax.x);
+    const stretchedY = isAxisStretched(rt.anchorMin.y, rt.anchorMax.y);
+    const offsets = getStretchOffsets(rt);
+
+    if (stretchedX && !driven?.posX && !driven?.width) {
+      nextRt = applyStretchOffsets(nextRt, {
+        left: snap(offsets.left),
+        right: snap(offsets.right),
+      });
+    } else {
+      if (!driven?.posX) nextRt.anchoredPosition.x = snap(rt.anchoredPosition.x);
+      if (!driven?.width) nextRt.sizeDelta.x = Math.max(step, snap(rt.sizeDelta.x));
+    }
+
+    if (stretchedY && !driven?.posY && !driven?.height) {
+      nextRt = applyStretchOffsets(nextRt, {
+        top: snap(offsets.top),
+        bottom: snap(offsets.bottom),
+      });
+    } else {
+      if (!driven?.posY) nextRt.anchoredPosition.y = snap(rt.anchoredPosition.y);
+      if (!driven?.height) nextRt.sizeDelta.y = Math.max(step, snap(rt.sizeDelta.y));
+    }
+
+    const changed =
+      nextRt.anchoredPosition.x !== rt.anchoredPosition.x ||
+      nextRt.anchoredPosition.y !== rt.anchoredPosition.y ||
+      nextRt.sizeDelta.x !== rt.sizeDelta.x ||
+      nextRt.sizeDelta.y !== rt.sizeDelta.y;
+    if (changed) {
+      updates[id] = nextRt;
+    }
+  }
+
+  return updates;
+}
+
+/**
+ * Computes responsive Unity anchors matching a single-node alignment direction
+ * while preserving the orthogonal axis anchors untouched.
+ */
+export function computeAlignedAnchorTarget(
+  alignment: FigmaAlignmentMode,
+  currentRt: RectTransformData
+): { anchorMin: Vec2; anchorMax: Vec2 } {
+  const anchorMin = { ...currentRt.anchorMin };
+  const anchorMax = { ...currentRt.anchorMax };
+  if (alignment === 'left') {
+    anchorMin.x = 0;
+    anchorMax.x = 0;
+  } else if (alignment === 'centerH') {
+    anchorMin.x = 0.5;
+    anchorMax.x = 0.5;
+  } else if (alignment === 'right') {
+    anchorMin.x = 1;
+    anchorMax.x = 1;
+  } else if (alignment === 'top') {
+    anchorMin.y = 1;
+    anchorMax.y = 1;
+  } else if (alignment === 'centerV') {
+    anchorMin.y = 0.5;
+    anchorMax.y = 0.5;
+  } else if (alignment === 'bottom') {
+    anchorMin.y = 0;
+    anchorMax.y = 0;
+  }
+  return { anchorMin, anchorMax };
+}
+
+/**
+ * Stretches a RectTransform to fill its parent along X, Y, or both axes (Unity uGUI Stretch),
+ * leaving the orthogonal axis untouched.
+ */
+export function computeStretchToParentRect(
+  rt: RectTransformData,
+  axis: 'horizontal' | 'vertical' | 'both'
+): RectTransformData {
+  const next: RectTransformData = {
+    anchorMin: { ...rt.anchorMin },
+    anchorMax: { ...rt.anchorMax },
+    anchoredPosition: { ...rt.anchoredPosition },
+    sizeDelta: { ...rt.sizeDelta },
+    pivot: { ...rt.pivot },
+    rotationZ: rt.rotationZ,
+    scale: { ...rt.scale },
+  };
+  if (axis === 'horizontal' || axis === 'both') {
+    next.anchorMin.x = 0;
+    next.anchorMax.x = 1;
+    next.anchoredPosition.x = 0;
+    next.sizeDelta.x = 0;
+  }
+  if (axis === 'vertical' || axis === 'both') {
+    next.anchorMin.y = 0;
+    next.anchorMax.y = 1;
+    next.anchoredPosition.y = 0;
+    next.sizeDelta.y = 0;
+  }
+  return next;
+}
+
+/**
+ * Inverse of "Anchors to Corners": snaps the RectTransform's corners tightly
+ * onto its current anchor rectangle (zeroes offsets on stretched axes, zeroes anchoredPos on point axes).
+ */
+export function computeCornersToAnchorsRect(
+  rt: RectTransformData
+): RectTransformData {
+  const stretchedX = isAxisStretched(rt.anchorMin.x, rt.anchorMax.x);
+  const stretchedY = isAxisStretched(rt.anchorMin.y, rt.anchorMax.y);
+  return {
+    anchorMin: { ...rt.anchorMin },
+    anchorMax: { ...rt.anchorMax },
+    anchoredPosition: { x: 0, y: 0 },
+    sizeDelta: {
+      x: stretchedX ? 0 : rt.sizeDelta.x,
+      y: stretchedY ? 0 : rt.sizeDelta.y,
+    },
+    pivot: { ...rt.pivot },
+    rotationZ: rt.rotationZ,
+    scale: { ...rt.scale },
+  };
+}
+
+/**
+ * Infers the best Unity LayoutGroup type (Horizontal / Vertical / Grid), visual child order,
+ * and average spacing from a selection (equivalent to Figma's Shift+A Auto Layout).
+ */
+export function detectPreferredLayoutGroupConfig(
+  targetIds: string[],
+  layout: Record<string, ComputedRect>
+): InferredLayoutGroupConfig {
+  const entries = targetIds
+    .filter((id) => Boolean(layout[id]))
+    .map((id) => ({ id, b: layout[id].canvasBounds }));
+
+  if (entries.length <= 1) {
+    const b = entries[0]?.b;
+    return {
+      kind: 'horizontal',
+      orderedIds: entries.map((e) => e.id),
+      spacingX: 12,
+      spacingY: 12,
+      cellWidth: Math.max(16, Math.round(b?.width ?? 100)),
+      cellHeight: Math.max(16, Math.round(b?.height ?? 100)),
+      columnCount: 1,
+    };
+  }
+
+  const rows = clusterIntoVisualRows(entries);
+  const maxCols = Math.max(...rows.map((r) => r.items.length));
+  const cellWidth = Math.max(
+    16,
+    Math.round(Math.max(...entries.map((e) => e.b.width)))
+  );
+  const cellHeight = Math.max(
+    16,
+    Math.round(Math.max(...entries.map((e) => e.b.height)))
+  );
+
+  // Single horizontal row
+  if (rows.length === 1) {
+    const row = rows[0].items;
+    const hGaps: number[] = [];
+    for (let i = 0; i < row.length - 1; i++) {
+      hGaps.push(row[i + 1].b.minX - row[i].b.maxX);
+    }
+    const avgGap =
+      hGaps.length > 0
+        ? Math.max(0, Math.round(hGaps.reduce((a, b) => a + b, 0) / hGaps.length))
+        : 12;
+    return {
+      kind: 'horizontal',
+      orderedIds: row.map((r) => r.id),
+      spacingX: avgGap,
+      spacingY: avgGap,
+      cellWidth,
+      cellHeight,
+      columnCount: row.length,
+    };
+  }
+
+  // Single vertical column
+  if (rows.every((r) => r.items.length === 1)) {
+    const col = rows.map((r) => r.items[0]);
+    const vGaps: number[] = [];
+    for (let i = 0; i < col.length - 1; i++) {
+      vGaps.push(col[i].b.minY - col[i + 1].b.maxY);
+    }
+    const avgGap =
+      vGaps.length > 0
+        ? Math.max(0, Math.round(vGaps.reduce((a, b) => a + b, 0) / vGaps.length))
+        : 12;
+    return {
+      kind: 'vertical',
+      orderedIds: col.map((c) => c.id),
+      spacingX: avgGap,
+      spacingY: avgGap,
+      cellWidth,
+      cellHeight,
+      columnCount: 1,
+    };
+  }
+
+  // 2D Grid
+  const hGaps: number[] = [];
+  for (const row of rows) {
+    for (let c = 0; c < row.items.length - 1; c++) {
+      hGaps.push(row.items[c + 1].b.minX - row.items[c].b.maxX);
+    }
+  }
+  const vGaps: number[] = [];
+  for (let r = 0; r < rows.length - 1; r++) {
+    vGaps.push(rows[r].minY - rows[r + 1].maxY);
+  }
+  const spacingX =
+    hGaps.length > 0
+      ? Math.max(0, Math.round(hGaps.reduce((a, b) => a + b, 0) / hGaps.length))
+      : 12;
+  const spacingY =
+    vGaps.length > 0
+      ? Math.max(0, Math.round(vGaps.reduce((a, b) => a + b, 0) / vGaps.length))
+      : 12;
+
+  return {
+    kind: 'grid',
+    orderedIds: rows.flatMap((r) => r.items.map((it) => it.id)),
+    spacingX,
+    spacingY,
+    cellWidth,
+    cellHeight,
+    columnCount: maxCols,
+  };
 }
 
 function summarizeGaps(gaps: number[]): number | 'mixed' | null {
@@ -666,8 +1205,8 @@ export function computeTidyUpTransforms(
 }
 
 /**
- * Summarizes which Figma alignment/distribution actions are currently available
- * for the given selection (drives Inspector toolbar disabled states & tooltips).
+ * Summarizes which Figma + Unity alignment/distribution actions are currently available
+ * for the given selection (drives Inspector toolbar disabled states, target badges, and tooltips).
  */
 export function computeAlignmentAvailability(
   selectedNodeIds: string[],
@@ -675,7 +1214,8 @@ export function computeAlignmentAvailability(
   layout: Record<string, ComputedRect>,
   editableRootId: string | null,
   isFullScreenLocked: boolean,
-  canvasBounds?: CanvasBoundsBox | null
+  canvasBounds?: CanvasBoundsBox | null,
+  reference: AlignmentReferenceMode = 'auto'
 ): AlignmentAvailability {
   const targetIds = resolveAlignableTargets(
     selectedNodeIds,
@@ -684,37 +1224,83 @@ export function computeAlignmentAvailability(
     editableRootId,
     isFullScreenLocked
   );
-  const alignsToParent = targetIds.length === 1;
+  const { bounds: parentBox, parentNodeId } = resolveContainerBounds(
+    targetIds,
+    nodes,
+    layout,
+    canvasBounds
+  );
+  const effectiveReference = resolveEffectiveAlignmentReference(
+    reference,
+    targetIds.length,
+    Boolean(parentNodeId)
+  );
+  const alignsToParent =
+    effectiveReference === 'parent' || effectiveReference === 'canvas';
+
+  const keyObjectId =
+    effectiveReference === 'keyObject' && targetIds.length >= 2
+      ? targetIds[0]
+      : null;
+
+  let referenceNodeName: string | null = null;
+  if (effectiveReference === 'parent' && parentNodeId) {
+    referenceNodeName = nodes[parentNodeId]?.name ?? null;
+  } else if (effectiveReference === 'keyObject' && keyObjectId) {
+    referenceNodeName = nodes[keyObjectId]?.name ?? null;
+  }
 
   let canAlignX = false;
   let canAlignY = false;
 
-  if (alignsToParent) {
+  if (targetIds.length === 1) {
     const id = targetIds[0];
-    const node = nodes[id];
     const rect = layout[id];
-    const hasContainer = Boolean(
-      (node?.parentId && layout[node.parentId]) || canvasBounds
-    );
-    if (hasContainer && rect) {
+    const hasRef =
+      effectiveReference === 'parent'
+        ? Boolean(parentBox)
+        : effectiveReference === 'canvas'
+          ? Boolean(canvasBounds ?? parentBox)
+          : false;
+    if (hasRef && rect) {
       canAlignX = !rect.drivenBy?.posX;
       canAlignY = !rect.drivenBy?.posY;
     }
   } else if (targetIds.length >= 2) {
-    canAlignX = targetIds.some((id) => !layout[id]?.drivenBy?.posX);
-    canAlignY = targetIds.some((id) => !layout[id]?.drivenBy?.posY);
+    const movableIds =
+      effectiveReference === 'keyObject' ? targetIds.slice(1) : targetIds;
+    canAlignX = movableIds.some((id) => !layout[id]?.drivenBy?.posX);
+    canAlignY = movableIds.some((id) => !layout[id]?.drivenBy?.posY);
   }
 
   const spacing = analyzeSelectionSpacing(targetIds, layout);
+  const canStretch = targetIds.some(
+    (id) =>
+      id !== editableRootId &&
+      !layout[id]?.drivenBy?.anchors &&
+      Boolean(nodes[id]?.parentId)
+  );
+  const canWrapLayoutGroup = targetIds.some(
+    (id) => id !== editableRootId && Boolean(nodes[id]?.parentId)
+  );
 
   return {
     targetIds,
     alignsToParent,
+    effectiveReference,
+    referenceNodeName,
+    keyObjectId,
     canAlignX,
     canAlignY,
     canDistribute: targetIds.length >= 3 && (canAlignX || canAlignY),
+    canSpaceInParent:
+      targetIds.length >= 2 && Boolean(parentBox) && (canAlignX || canAlignY),
     canTidyUp: targetIds.length >= 3 && (canAlignX || canAlignY),
+    canSwap: targetIds.length === 2 && (canAlignX || canAlignY),
+    canMirror: targetIds.length >= 2 && (canAlignX || canAlignY),
     canMatchSize: targetIds.length >= 2,
+    canStretch,
+    canWrapLayoutGroup,
     spacing,
   };
 }

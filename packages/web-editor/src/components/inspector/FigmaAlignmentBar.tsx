@@ -6,22 +6,30 @@ import {
   AlignCenterVertical,
   AlignEndHorizontal,
   AlignEndVertical,
-  AlignHorizontalSpaceAround,
   AlignStartHorizontal,
   AlignStartVertical,
-  AlignVerticalSpaceAround,
+  Anchor,
+  ArrowLeftRight,
+  Box,
   ChevronDown,
+  KeyRound,
   LayoutGrid,
-  Maximize2,
+  Monitor,
   MoreHorizontal,
+  Sparkles,
+  Unlink,
+  Wand2,
 } from 'lucide-react';
 import { useStudioStore } from '../../store/useStudioStore';
 import {
+  type AlignmentReferenceMode,
   type CanvasBoundsBox,
   computeAlignmentAvailability,
   type FigmaAlignmentMode,
 } from '../../utils/figmaAlignment';
+import { isNodeEffectivelyLocked } from '../../utils/canvasSelection';
 import { useI18n } from '../../i18n';
+import { AlignmentMorePopover } from './AlignmentMorePopover';
 
 interface FigmaAlignmentBarProps {
   selectedNodeIds: string[];
@@ -113,23 +121,67 @@ export const FigmaAlignmentBar: React.FC<FigmaAlignmentBarProps> = React.memo(
   }) => {
     const { t } = useI18n();
     const alignNodes = useStudioStore((s) => s.alignNodes);
-    const distributeNodes = useStudioStore((s) => s.distributeNodes);
     const tidyUpNodes = useStudioStore((s) => s.tidyUpNodes);
     const setNodesSpacing = useStudioStore((s) => s.setNodesSpacing);
-    const matchNodesSize = useStudioStore((s) => s.matchNodesSize);
+    const swapNodePositions = useStudioStore((s) => s.swapNodePositions);
+    const wrapNodesInLayoutGroup = useStudioStore(
+      (s) => s.wrapNodesInLayoutGroup
+    );
+    const bakeLayoutGroup = useStudioStore((s) => s.bakeLayoutGroup);
+    const alignmentReference = useStudioStore((s) => s.alignmentReference);
+    const alignmentSyncAnchor = useStudioStore((s) => s.alignmentSyncAnchor);
+    const setAlignmentReference = useStudioStore(
+      (s) => s.setAlignmentReference
+    );
+    const setAlignmentSyncAnchor = useStudioStore(
+      (s) => s.setAlignmentSyncAnchor
+    );
 
     const [moreOpen, setMoreOpen] = useState(false);
-    const menuRef = useRef<HTMLDivElement | null>(null);
+    const [refMenuOpen, setRefMenuOpen] = useState(false);
+    const [shiftHeld, setShiftHeld] = useState(false);
+    const moreRef = useRef<HTMLDivElement | null>(null);
+    const refMenuRef = useRef<HTMLDivElement | null>(null);
+
+    // Live visual feedback when user holds Shift (temporary Unity Sync Anchor modifier)
+    useEffect(() => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Shift') setShiftHeld(true);
+      };
+      const onKeyUp = (e: KeyboardEvent) => {
+        if (e.key === 'Shift') setShiftHeld(false);
+      };
+      const onBlur = () => setShiftHeld(false);
+      window.addEventListener('keydown', onKeyDown);
+      window.addEventListener('keyup', onKeyUp);
+      window.addEventListener('blur', onBlur);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keyup', onKeyUp);
+        window.removeEventListener('blur', onBlur);
+      };
+    }, []);
 
     useEffect(() => {
-      if (!moreOpen) return;
+      if (!moreOpen && !refMenuOpen) return;
       const onDown = (e: PointerEvent) => {
-        if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        const target = e.target as Node;
+        if (moreOpen && moreRef.current && !moreRef.current.contains(target)) {
           setMoreOpen(false);
+        }
+        if (
+          refMenuOpen &&
+          refMenuRef.current &&
+          !refMenuRef.current.contains(target)
+        ) {
+          setRefMenuOpen(false);
         }
       };
       const onKey = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') setMoreOpen(false);
+        if (e.key === 'Escape') {
+          setMoreOpen(false);
+          setRefMenuOpen(false);
+        }
       };
       window.addEventListener('pointerdown', onDown, true);
       window.addEventListener('keydown', onKey);
@@ -137,7 +189,7 @@ export const FigmaAlignmentBar: React.FC<FigmaAlignmentBarProps> = React.memo(
         window.removeEventListener('pointerdown', onDown, true);
         window.removeEventListener('keydown', onKey);
       };
-    }, [moreOpen]);
+    }, [moreOpen, refMenuOpen]);
 
     const avail = useMemo(
       () =>
@@ -147,7 +199,8 @@ export const FigmaAlignmentBar: React.FC<FigmaAlignmentBarProps> = React.memo(
           layout,
           editableRootId,
           isFullScreenLocked,
-          canvasBounds
+          canvasBounds,
+          alignmentReference
         ),
       [
         selectedNodeIds,
@@ -156,22 +209,77 @@ export const FigmaAlignmentBar: React.FC<FigmaAlignmentBarProps> = React.memo(
         editableRootId,
         isFullScreenLocked,
         canvasBounds,
+        alignmentReference,
       ]
     );
+
+    const activeAltKind = useStudioStore((s) =>
+      !s.editingPrefabId && s.activeScreenId && s.activeAlternativeId
+        ? s.project.screens[s.activeScreenId]?.alternatives?.[
+            s.activeAlternativeId
+          ]?.kind ?? null
+        : null
+    );
+    const singleLayoutGroupNodeId = useMemo(() => {
+      if (selectedNodeIds.length !== 1) return null;
+      if (activeAltKind === 'state') return null;
+      const nid = selectedNodeIds[0];
+      const n = nodes[nid];
+      if (!n || isNodeEffectivelyLocked(nid, nodes)) return null;
+      const hasLg = n.components.some(
+        (c) =>
+          c.type === 'HorizontalLayoutGroup' ||
+          c.type === 'VerticalLayoutGroup' ||
+          c.type === 'GridLayoutGroup'
+      );
+      return hasLg ? nid : null;
+    }, [selectedNodeIds, nodes, activeAltKind]);
 
     const isMac =
       typeof navigator !== 'undefined' &&
       /mac/i.test(window.uistudioDesktop?.platform || navigator.platform || '');
     const altKey = isMac ? '⌥' : 'Alt+';
-    const distPrefix = isMac ? '⌃⌥' : 'Ctrl+Alt+';
     const tidyShortcut = isMac ? '⌃⌥⇧T' : 'Ctrl+Alt+Shift+T';
 
-    const scopeSuffix = avail.alignsToParent
-      ? t('alignment.scopeParent')
-      : t('alignment.scopeSelection');
+    const effectiveSyncAnchor =
+      (alignmentSyncAnchor || shiftHeld) && avail.targetIds.length === 1;
 
-    const runAlign = (mode: FigmaAlignmentMode) => {
-      alignNodes(selectedNodeIds, mode);
+    const scopeLabel = useMemo(() => {
+      if (avail.effectiveReference === 'keyObject') {
+        return avail.referenceNodeName
+          ? `${t('alignment.refKeyShort')}: ${avail.referenceNodeName}`
+          : t('alignment.refKeyShort');
+      }
+      if (avail.effectiveReference === 'parent') {
+        return avail.referenceNodeName
+          ? avail.referenceNodeName
+          : t('alignment.scopeParent');
+      }
+      if (avail.effectiveReference === 'canvas') {
+        return t('alignment.refCanvas');
+      }
+      return t('alignment.scopeSelection');
+    }, [avail.effectiveReference, avail.referenceNodeName, t]);
+
+    const refPillIcon =
+      alignmentReference === 'keyObject' ? (
+        <KeyRound className="w-3 h-3 text-amber-400 shrink-0" />
+      ) : alignmentReference === 'parent' ? (
+        <Box className="w-3 h-3 text-blue-400 shrink-0" />
+      ) : alignmentReference === 'canvas' ? (
+        <Monitor className="w-3 h-3 text-indigo-400 shrink-0" />
+      ) : (
+        <Wand2 className="w-3 h-3 text-zinc-400 shrink-0" />
+      );
+
+    const runAlign = (
+      mode: FigmaAlignmentMode,
+      e: React.MouseEvent<HTMLButtonElement>
+    ) => {
+      alignNodes(selectedNodeIds, mode, {
+        reference: alignmentReference,
+        syncAnchor: alignmentSyncAnchor || e.shiftKey,
+      });
     };
 
     const buttons: {
@@ -226,14 +334,47 @@ export const FigmaAlignmentBar: React.FC<FigmaAlignmentBarProps> = React.memo(
     ];
 
     const showMultiBar = avail.targetIds.length >= 2;
-    const hasMoreActions = avail.canDistribute || avail.canMatchSize;
+    const canOpenMore =
+      avail.targetIds.length > 0 || Boolean(singleLayoutGroupNodeId);
+
+    const refOptions: {
+      id: AlignmentReferenceMode;
+      label: string;
+      desc: string;
+      icon: React.ReactNode;
+    }[] = [
+      {
+        id: 'auto',
+        label: t('alignment.refAuto'),
+        desc: t('alignment.refAutoDesc'),
+        icon: <Wand2 className="w-3.5 h-3.5 text-blue-400 shrink-0" />,
+      },
+      {
+        id: 'keyObject',
+        label: t('alignment.refKey'),
+        desc: t('alignment.refKeyDesc'),
+        icon: <KeyRound className="w-3.5 h-3.5 text-amber-400 shrink-0" />,
+      },
+      {
+        id: 'parent',
+        label: t('alignment.refParent'),
+        desc: t('alignment.refParentDesc'),
+        icon: <Box className="w-3.5 h-3.5 text-sky-400 shrink-0" />,
+      },
+      {
+        id: 'canvas',
+        label: t('alignment.refCanvas'),
+        desc: t('alignment.refCanvasDesc'),
+        icon: <Monitor className="w-3.5 h-3.5 text-indigo-400 shrink-0" />,
+      },
+    ];
 
     return (
       <div
         data-testid="figma-alignment-bar"
-        className="px-3 py-2 border-b border-zinc-800 bg-[#1a1b21] space-y-2"
+        className="px-2.5 py-2 border-b border-zinc-800 bg-[#1a1b21] space-y-1.5"
       >
-        {/* Main 6-button Figma Alignment Row + More/Distribute Dropdown */}
+        {/* Row 1: Classic 6 Figma Alignment Buttons + Visual Popover Trigger */}
         <div className="flex items-center justify-between gap-0.5">
           <div className="flex items-center gap-0.5">
             {buttons.slice(0, 3).map((btn) => (
@@ -242,9 +383,15 @@ export const FigmaAlignmentBar: React.FC<FigmaAlignmentBarProps> = React.memo(
                 type="button"
                 data-testid={`align-btn-${btn.id}`}
                 disabled={btn.disabled}
-                onClick={() => runAlign(btn.id)}
-                title={`${btn.label} · ${scopeSuffix} (${btn.shortcut})`}
-                className="p-1.5 rounded text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
+                onClick={(e) => runAlign(btn.id, e)}
+                title={`${btn.label} · ${scopeLabel}${
+                  effectiveSyncAnchor ? ` · +${t('alignment.syncAnchorShort')}` : ''
+                } (${btn.shortcut})`}
+                className={`relative p-1.5 rounded text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors ${
+                  effectiveSyncAnchor && !btn.disabled
+                    ? 'ring-1 ring-amber-400/45 bg-amber-500/10 text-amber-100'
+                    : ''
+                }`}
               >
                 {btn.icon}
               </button>
@@ -260,9 +407,15 @@ export const FigmaAlignmentBar: React.FC<FigmaAlignmentBarProps> = React.memo(
                 type="button"
                 data-testid={`align-btn-${btn.id}`}
                 disabled={btn.disabled}
-                onClick={() => runAlign(btn.id)}
-                title={`${btn.label} · ${scopeSuffix} (${btn.shortcut})`}
-                className="p-1.5 rounded text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors"
+                onClick={(e) => runAlign(btn.id, e)}
+                title={`${btn.label} · ${scopeLabel}${
+                  effectiveSyncAnchor ? ` · +${t('alignment.syncAnchorShort')}` : ''
+                } (${btn.shortcut})`}
+                className={`relative p-1.5 rounded text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors ${
+                  effectiveSyncAnchor && !btn.disabled
+                    ? 'ring-1 ring-amber-400/45 bg-amber-500/10 text-amber-100'
+                    : ''
+                }`}
               >
                 {btn.icon}
               </button>
@@ -271,13 +424,16 @@ export const FigmaAlignmentBar: React.FC<FigmaAlignmentBarProps> = React.memo(
 
           <div className="w-px h-4 bg-zinc-800 shrink-0" />
 
-          {/* More / Distribute / Tidy Up Dropdown */}
-          <div ref={menuRef} className="relative">
+          {/* Visual Popover Trigger */}
+          <div ref={moreRef} className="relative">
             <button
               type="button"
               data-testid="align-more-btn"
-              disabled={!hasMoreActions}
-              onClick={() => setMoreOpen((v) => !v)}
+              disabled={!canOpenMore}
+              onClick={() => {
+                setRefMenuOpen(false);
+                setMoreOpen((v) => !v);
+              }}
               title={t('alignment.moreOptions')}
               className={`inline-flex items-center gap-0.5 px-1.5 py-1.5 rounded text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer transition-colors ${
                 moreOpen ? 'bg-zinc-800 text-white' : ''
@@ -288,115 +444,99 @@ export const FigmaAlignmentBar: React.FC<FigmaAlignmentBarProps> = React.memo(
             </button>
 
             {moreOpen && (
-              <div
-                data-testid="align-more-menu"
-                className="absolute right-0 top-full mt-1 w-60 rounded-lg bg-[#22242c] border border-zinc-700 shadow-2xl py-1 z-50 text-[11px]"
-              >
-                <button
-                  type="button"
-                  data-testid="align-menu-tidy-up"
-                  disabled={!avail.canTidyUp}
-                  onClick={() => {
-                    tidyUpNodes(selectedNodeIds);
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-zinc-200 hover:bg-blue-600/25 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <span className="inline-flex items-center gap-2 truncate">
-                    <LayoutGrid className="w-3.5 h-3.5 text-zinc-400" />
-                    {t('alignment.tidyUp')}
-                  </span>
-                  <span className="text-[10px] font-mono text-zinc-500 shrink-0">
-                    {tidyShortcut}
-                  </span>
-                </button>
-
-                <div className="my-1 border-t border-zinc-700/70" />
-
-                <button
-                  type="button"
-                  data-testid="align-menu-dist-h"
-                  disabled={!avail.canDistribute}
-                  onClick={() => {
-                    distributeNodes(selectedNodeIds, 'horizontal');
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-zinc-200 hover:bg-blue-600/25 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <span className="inline-flex items-center gap-2 truncate">
-                    <AlignHorizontalSpaceAround className="w-3.5 h-3.5 text-zinc-400" />
-                    {t('alignment.distributeHorizontalSpacing')}
-                  </span>
-                  <span className="text-[10px] font-mono text-zinc-500 shrink-0">
-                    {distPrefix}H
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="align-menu-dist-v"
-                  disabled={!avail.canDistribute}
-                  onClick={() => {
-                    distributeNodes(selectedNodeIds, 'vertical');
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-zinc-200 hover:bg-blue-600/25 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <span className="inline-flex items-center gap-2 truncate">
-                    <AlignVerticalSpaceAround className="w-3.5 h-3.5 text-zinc-400" />
-                    {t('alignment.distributeVerticalSpacing')}
-                  </span>
-                  <span className="text-[10px] font-mono text-zinc-500 shrink-0">
-                    {distPrefix}V
-                  </span>
-                </button>
-
-                <div className="my-1 border-t border-zinc-700/70" />
-
-                <button
-                  type="button"
-                  disabled={!avail.canMatchSize}
-                  onClick={() => {
-                    matchNodesSize(selectedNodeIds, 'width');
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-2.5 py-1.5 flex items-center gap-2 text-zinc-200 hover:bg-blue-600/25 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <Maximize2 className="w-3.5 h-3.5 text-zinc-400" />
-                  {t('contextMenu.matchWidth')}
-                </button>
-                <button
-                  type="button"
-                  disabled={!avail.canMatchSize}
-                  onClick={() => {
-                    matchNodesSize(selectedNodeIds, 'height');
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-2.5 py-1.5 flex items-center gap-2 text-zinc-200 hover:bg-blue-600/25 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <Maximize2 className="w-3.5 h-3.5 text-zinc-400" />
-                  {t('contextMenu.matchHeight')}
-                </button>
-                <button
-                  type="button"
-                  disabled={!avail.canMatchSize}
-                  onClick={() => {
-                    matchNodesSize(selectedNodeIds, 'both');
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-2.5 py-1.5 flex items-center gap-2 text-zinc-200 hover:bg-blue-600/25 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <Maximize2 className="w-3.5 h-3.5 text-zinc-400" />
-                  {t('contextMenu.matchBoth')}
-                </button>
-              </div>
+              <AlignmentMorePopover
+                selectedNodeIds={selectedNodeIds}
+                avail={avail}
+                singleLayoutGroupNodeId={singleLayoutGroupNodeId}
+                onClose={() => setMoreOpen(false)}
+              />
             )}
           </div>
         </div>
 
-        {/* Multi-Selection Smart Spacing & Quick Tidy Up Row */}
+        {/* Row 2: Compact Visual Reference Pill ("Align To") + Unity Sync Anchor Toggle */}
+        <div className="flex items-center justify-between gap-1.5">
+          <div ref={refMenuRef} className="relative min-w-0 flex-1">
+            <button
+              type="button"
+              data-testid="align-ref-btn"
+              onClick={() => {
+                setMoreOpen(false);
+                setRefMenuOpen((v) => !v);
+              }}
+              title={t('alignment.alignToTooltip')}
+              className={`w-full inline-flex items-center justify-between gap-1 px-2 py-0.5 rounded-md border text-[10px] transition-colors cursor-pointer ${
+                alignmentReference === 'keyObject'
+                  ? 'bg-amber-500/12 border-amber-500/35 text-amber-100'
+                  : alignmentReference !== 'auto'
+                    ? 'bg-blue-500/12 border-blue-500/35 text-blue-100'
+                    : 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-700 text-zinc-300'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                {refPillIcon}
+                <span className="truncate">{scopeLabel}</span>
+              </span>
+              <ChevronDown className="w-2.5 h-2.5 text-zinc-500 shrink-0" />
+            </button>
+
+            {refMenuOpen && (
+              <div
+                data-testid="align-ref-menu"
+                className="absolute left-0 top-full mt-1 w-56 rounded-xl bg-[#20222a] border border-zinc-700/90 shadow-2xl p-1 z-50 space-y-0.5"
+              >
+                {refOptions.map((opt) => {
+                  const active = alignmentReference === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`align-ref-opt-${opt.id}`}
+                      onClick={() => {
+                        setAlignmentReference(opt.id);
+                        setRefMenuOpen(false);
+                      }}
+                      className={`w-full text-left px-2 py-1.5 rounded-lg flex items-start gap-2 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-blue-600/25 border border-blue-500/40'
+                          : 'hover:bg-zinc-800/80 border border-transparent'
+                      }`}
+                    >
+                      <span className="mt-0.5">{opt.icon}</span>
+                      <span className="min-w-0">
+                        <span className="block text-[11px] font-medium text-zinc-100 leading-tight">
+                          {opt.label}
+                        </span>
+                        <span className="block text-[9.5px] text-zinc-400 leading-snug mt-0.5">
+                          {opt.desc}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            data-testid="align-sync-anchor-toggle"
+            onClick={() => setAlignmentSyncAnchor(!alignmentSyncAnchor)}
+            title={t('alignment.syncAnchorTooltip')}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-medium shrink-0 cursor-pointer transition-colors ${
+              alignmentSyncAnchor || (shiftHeld && avail.targetIds.length === 1)
+                ? 'bg-amber-500/20 border-amber-400/50 text-amber-200 shadow-[0_0_8px_rgba(251,191,36,0.18)]'
+                : 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-700 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Anchor className="w-3 h-3 shrink-0" />
+            <span>{t('alignment.syncAnchorShort')}</span>
+          </button>
+        </div>
+
+        {/* Row 3a: Multi-Selection Smart Spacing + Quick Arrange/Layout Actions */}
         {showMultiBar && (
-          <div className="flex items-center gap-1.5 pt-1 border-t border-zinc-800/80">
+          <div className="flex items-center gap-1 pt-1 border-t border-zinc-800/80">
             {avail.spacing.horizontalGap !== null && (
               <SpacingInput
                 label="↔"
@@ -415,18 +555,55 @@ export const FigmaAlignmentBar: React.FC<FigmaAlignmentBarProps> = React.memo(
                 onCommit={(v) => setNodesSpacing(selectedNodeIds, 'vertical', v)}
               />
             )}
+            {avail.canSwap && (
+              <button
+                type="button"
+                data-testid="align-quick-swap"
+                onClick={() => swapNodePositions(selectedNodeIds)}
+                title={t('alignment.swapPositions')}
+                className="p-1 rounded bg-zinc-800/90 hover:bg-zinc-700 border border-zinc-700/80 text-emerald-300 shrink-0 cursor-pointer transition-colors"
+              >
+                <ArrowLeftRight className="w-3 h-3" />
+              </button>
+            )}
             {avail.canTidyUp && (
               <button
                 type="button"
                 data-testid="align-quick-tidy-up"
                 onClick={() => tidyUpNodes(selectedNodeIds)}
                 title={`${t('alignment.tidyUp')} (${tidyShortcut})`}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 border border-zinc-700/80 text-[10px] font-medium text-zinc-200 shrink-0 cursor-pointer transition-colors"
+                className="p-1 rounded bg-zinc-800/90 hover:bg-zinc-700 border border-zinc-700/80 text-blue-300 shrink-0 cursor-pointer transition-colors"
               >
-                <LayoutGrid className="w-3 h-3 text-blue-400" />
-                {t('alignment.tidyUp')}
+                <LayoutGrid className="w-3 h-3" />
               </button>
             )}
+            {avail.canWrapLayoutGroup && (
+              <button
+                type="button"
+                data-testid="align-quick-layout-group"
+                onClick={() => wrapNodesInLayoutGroup(selectedNodeIds, 'auto')}
+                title={`${t('alignment.wrapLayoutAuto')} (Shift+A)`}
+                className="p-1 rounded bg-zinc-800/90 hover:bg-zinc-700 border border-zinc-700/80 text-indigo-300 shrink-0 cursor-pointer transition-colors"
+              >
+                <Sparkles className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Row 3b: Contextual Bake LayoutGroup Pill (when 1 container with LayoutGroup is selected) */}
+        {singleLayoutGroupNodeId && !showMultiBar && (
+          <div className="pt-1 border-t border-zinc-800/80">
+            <button
+              type="button"
+              data-testid="align-quick-bake-lg"
+              onClick={() => bakeLayoutGroup(singleLayoutGroupNodeId)}
+              title={t('alignment.bakeLayoutGroupTooltip')}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-1 px-2 rounded-md bg-amber-500/12 hover:bg-amber-500/22 border border-amber-500/30 text-[10px] font-medium text-amber-200 cursor-pointer transition-colors"
+            >
+              <Unlink className="w-3 h-3 text-amber-400 shrink-0" />
+              <span>{t('alignment.bakeLayoutGroup')}</span>
+            </button>
           </div>
         )}
       </div>

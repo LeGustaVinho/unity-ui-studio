@@ -50,6 +50,13 @@ import { CommentThreadPopover } from './CommentThreadPopover';
 import { BatchReskinPopover } from './BatchReskinPopover';
 import { ScreenPickerField } from '../inspector/pickers/ScreenPickerField';
 import {
+  canvasBoundsToCssBox,
+  computeEqualSpacingSnap,
+  computeMeasureGuides,
+  type CssBox,
+  type EqualSpacingGuide,
+} from '../../utils/canvasMeasure';
+import {
   Activity,
   AlertTriangle,
   ArrowLeft,
@@ -61,6 +68,7 @@ import {
   Eye,
   GitBranch,
   Hand,
+  KeyRound,
   Layers,
   Lock,
   Maximize2,
@@ -176,6 +184,7 @@ export const ViewportStage: React.FC = () => {
   const editorHiddenNodesByView = useStudioStore(
     (s) => s.editorHiddenNodesByView
   );
+  const alignmentReference = useStudioStore((s) => s.alignmentReference);
 
   const setPan = useStudioStore((s) => s.setPan);
   const setViewport = useStudioStore((s) => s.setViewport);
@@ -243,13 +252,22 @@ export const ViewportStage: React.FC = () => {
   }>({ wrapperW: 0, wrapperH: 0, frameOffsetLeft: 0, frameOffsetTop: 0 });
   const willChangeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const commentHoverRafRef = useRef<number | null>(null);
+  const measureHoverRafRef = useRef<number | null>(null);
+  const isDraggingNodeRef = useRef(false);
   const fontLoadVersion = useFontLoadVersion();
   const isMac = useMemo(() => isMacPlatform(), []);
 
   const [isPanning, setIsPanning] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
+  const [altPressed, setAltPressed] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
+  const [equalSpacingGuides, setEqualSpacingGuides] = useState<
+    EqualSpacingGuide[]
+  >([]);
+  const [measureHoverTargetId, setMeasureHoverTargetId] = useState<
+    string | null
+  >(null);
   const [dragOverCanvas, setDragOverCanvas] = useState(false);
   const [newAltOpen, setNewAltOpen] = useState(false);
   const [newAltName, setNewAltName] = useState('');
@@ -279,7 +297,47 @@ export const ViewportStage: React.FC = () => {
   React.useEffect(() => {
     setDraftPin(null);
     setCommentHoverNodeId(null);
+    setMeasureHoverTargetId(null);
   }, [activeScreenId, activeAlternativeId, editingPrefabId]);
+
+  // Track Alt key for Figma-style Redline distance measurement on hover
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        setAltPressed(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        if (measureHoverRafRef.current !== null) {
+          cancelAnimationFrame(measureHoverRafRef.current);
+          measureHoverRafRef.current = null;
+        }
+        setAltPressed(false);
+        setMeasureHoverTargetId(null);
+      }
+    };
+    const onBlur = () => {
+      if (measureHoverRafRef.current !== null) {
+        cancelAnimationFrame(measureHoverRafRef.current);
+        measureHoverRafRef.current = null;
+      }
+      setAltPressed(false);
+      setMeasureHoverTargetId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      if (measureHoverRafRef.current !== null) {
+        cancelAnimationFrame(measureHoverRafRef.current);
+        measureHoverRafRef.current = null;
+      }
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
 
   React.useEffect(() => {
     if (activeTool !== 'comment') {
@@ -766,6 +824,58 @@ export const ViewportStage: React.FC = () => {
     };
   };
 
+  // Immediately evaluate Redline hover target when Alt is pressed (no 1px mouse wiggle required, like Figma)
+  React.useEffect(() => {
+    if (
+      !altPressed ||
+      isDraggingNodeRef.current ||
+      activeTool !== 'select' ||
+      spacePressed ||
+      selectedNodeIds.length === 0 ||
+      !expanded ||
+      !canvasFrameRef.current
+    ) {
+      return;
+    }
+    const latest = lastPointerRef.current;
+    if (!latest) return;
+    const cssPt = clientToCanvasCss(latest.x, latest.y);
+    if (
+      cssPt.x < 0 ||
+      cssPt.y < 0 ||
+      cssPt.x > metrics.canvasWidth ||
+      cssPt.y > metrics.canvasHeight
+    ) {
+      setMeasureHoverTargetId(null);
+      return;
+    }
+    const selSet = new Set(selectedNodeIds);
+    const hits = hitTestNodesAtCanvasPoint({
+      canvasCssX: cssPt.x,
+      canvasCssY: cssPt.y,
+      rootNodeId: editableRootId,
+      nodes: expanded.nodes,
+      layout,
+      canvasHeight: metrics.canvasHeight,
+      editorHiddenNodeIds,
+      skipRoot: false,
+      skipLocked: false,
+    });
+    setMeasureHoverTargetId(hits.find((id) => !selSet.has(id)) ?? null);
+  }, [
+    altPressed,
+    activeTool,
+    spacePressed,
+    selectedNodeIds,
+    expanded,
+    editableRootId,
+    layout,
+    metrics.canvasWidth,
+    metrics.canvasHeight,
+    editorHiddenNodeIds,
+    zoom,
+  ]);
+
   const clientToCanvasYUp = (clientX: number, clientY: number) => {
     const { x: cssX, y: cssY } = clientToCanvasCss(clientX, clientY);
     // Center-relative Unity anchoredPosition when parent is centered
@@ -898,6 +1008,53 @@ export const ViewportStage: React.FC = () => {
 
   const handleStagePointerMove = (e: React.PointerEvent) => {
     lastPointerRef.current = { x: e.clientX, y: e.clientY };
+
+    // Figma-style Alt-Hover Redlines (when holding Alt with an active selection and not dragging)
+    if (
+      (e.altKey || altPressed) &&
+      !isDraggingNodeRef.current &&
+      activeTool === 'select' &&
+      !spacePressed &&
+      selectedNodeIds.length > 0 &&
+      expanded &&
+      canvasFrameRef.current
+    ) {
+      if (!altPressed && e.altKey) setAltPressed(true);
+      if (measureHoverRafRef.current === null) {
+        measureHoverRafRef.current = window.requestAnimationFrame(() => {
+          measureHoverRafRef.current = null;
+          const latest = lastPointerRef.current;
+          if (!latest || isDraggingNodeRef.current) return;
+          const cssPt = clientToCanvasCss(latest.x, latest.y);
+          if (
+            cssPt.x < 0 ||
+            cssPt.y < 0 ||
+            cssPt.x > metrics.canvasWidth ||
+            cssPt.y > metrics.canvasHeight
+          ) {
+            setMeasureHoverTargetId((prev) => (prev === null ? prev : null));
+            return;
+          }
+          const selSet = new Set(selectedNodeIds);
+          const hits = hitTestNodesAtCanvasPoint({
+            canvasCssX: cssPt.x,
+            canvasCssY: cssPt.y,
+            rootNodeId: editableRootId,
+            nodes: expanded.nodes,
+            layout,
+            canvasHeight: metrics.canvasHeight,
+            editorHiddenNodeIds,
+            skipRoot: false,
+            skipLocked: false,
+          });
+          const hitOther = hits.find((id) => !selSet.has(id)) ?? null;
+          setMeasureHoverTargetId((prev) => (prev === hitOther ? prev : hitOther));
+        });
+      }
+    } else if (measureHoverTargetId !== null) {
+      setMeasureHoverTargetId(null);
+    }
+
     if (
       activeTool !== 'comment' ||
       editingPrefab ||
@@ -987,6 +1144,7 @@ export const ViewportStage: React.FC = () => {
     // Collect parent container, sibling & canvas snap targets in CSS top-left coordinates (Figma-style)
     const snapXs: number[] = [0, metrics.canvasWidth / 2, metrics.canvasWidth];
     const snapYs: number[] = [0, metrics.canvasHeight / 2, metrics.canvasHeight];
+    const siblingCssBoxes: CssBox[] = [];
     const seenParents = new Set<string>();
     for (const snap of movableSnapshots) {
       const parentId = expanded.nodes[snap.nodeId]?.parentId;
@@ -1018,6 +1176,12 @@ export const ViewportStage: React.FC = () => {
         const cBot = metrics.canvasHeight - sr.canvasBounds.minY;
         snapXs.push(cLeft, (cLeft + cRight) / 2, cRight);
         snapYs.push(cTop, (cTop + cBot) / 2, cBot);
+        siblingCssBoxes.push({
+          left: cLeft,
+          right: cRight,
+          top: cTop,
+          bottom: cBot,
+        });
       }
     }
 
@@ -1064,7 +1228,10 @@ export const ViewportStage: React.FC = () => {
     let finalDx = 0;
     let finalDyDown = 0;
     let lastGuideSig = '';
+    let lastEqGuideSig = '';
     let dragRafId: number | null = null;
+    isDraggingNodeRef.current = true;
+    setMeasureHoverTargetId(null);
 
     const flushDrag = () => {
       dragRafId = null;
@@ -1082,6 +1249,7 @@ export const ViewportStage: React.FC = () => {
       let adjX = dxCanvas;
       let adjYDown = dyCanvasYDown;
       const guides: SnapGuide[] = [];
+      let eqGuides: EqualSpacingGuide[] = [];
 
       if (!latestAltKey) {
         const curLeft = startGroupBounds.minX + dxCanvas;
@@ -1105,10 +1273,6 @@ export const ViewportStage: React.FC = () => {
           if (Math.abs(d2) <= SNAP_THRESHOLD && (bestDx === null || Math.abs(d2) < Math.abs(bestDx))) {
             bestDx = d2; bestGuideX = sx;
           }
-        }
-        if (bestDx !== null && bestGuideX !== null) {
-          adjX += bestDx;
-          guides.push({ orientation: 'v', pos: bestGuideX });
         }
 
         const curTop =
@@ -1134,9 +1298,46 @@ export const ViewportStage: React.FC = () => {
             bestDy = d2; bestGuideY = sy;
           }
         }
-        if (bestDy !== null && bestGuideY !== null) {
+
+        // Figma-style Smart Equal-Spacing Snap between siblings
+        if (siblingCssBoxes.length >= 2) {
+          const eq = computeEqualSpacingSnap(
+            {
+              left: curLeft,
+              right: curRight,
+              top: curTop,
+              bottom: curBot,
+            },
+            siblingCssBoxes,
+            SNAP_THRESHOLD
+          );
+          const keptEq: EqualSpacingGuide[] = [];
+          if (
+            eq.dx !== null &&
+            (bestDx === null || Math.abs(eq.dx) < Math.abs(bestDx))
+          ) {
+            bestDx = eq.dx;
+            bestGuideX = null;
+            keptEq.push(...eq.guides.filter((g) => g.orientation === 'h'));
+          }
+          if (
+            eq.dy !== null &&
+            (bestDy === null || Math.abs(eq.dy) < Math.abs(bestDy))
+          ) {
+            bestDy = eq.dy;
+            bestGuideY = null;
+            keptEq.push(...eq.guides.filter((g) => g.orientation === 'v'));
+          }
+          eqGuides = keptEq;
+        }
+
+        if (bestDx !== null) {
+          adjX += bestDx;
+          if (bestGuideX !== null) guides.push({ orientation: 'v', pos: bestGuideX });
+        }
+        if (bestDy !== null) {
           adjYDown += bestDy;
-          guides.push({ orientation: 'h', pos: bestGuideY });
+          if (bestGuideY !== null) guides.push({ orientation: 'h', pos: bestGuideY });
         }
       }
 
@@ -1147,6 +1348,20 @@ export const ViewportStage: React.FC = () => {
       if (guideSig !== lastGuideSig) {
         lastGuideSig = guideSig;
         setSnapGuides(guides);
+      }
+
+      const eqGuideSig =
+        eqGuides.length === 0
+          ? ''
+          : eqGuides
+              .map(
+                (g) =>
+                  `${g.orientation}:${Math.round(g.x1)}:${Math.round(g.y1)}:${Math.round(g.x2)}:${Math.round(g.y2)}:${g.gapPx}`
+              )
+              .join('|');
+      if (eqGuideSig !== lastEqGuideSig) {
+        lastEqGuideSig = eqGuideSig;
+        setEqualSpacingGuides(eqGuides);
       }
 
       const roundedDx = Math.round(adjX);
@@ -1218,7 +1433,9 @@ export const ViewportStage: React.FC = () => {
       } else if (commit && !moved && options?.narrowOnClickId) {
         selectNodes([options.narrowOnClickId]);
       }
+      isDraggingNodeRef.current = false;
       if (lastGuideSig !== '') setSnapGuides([]);
+      if (lastEqGuideSig !== '') setEqualSpacingGuides([]);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -3547,6 +3764,85 @@ export const ViewportStage: React.FC = () => {
               )
             )}
 
+            {/* 4b. Smart Equal-Spacing Guides (Figma pink gap connectors + px pill) */}
+            {equalSpacingGuides.length > 0 && (() => {
+              const invZoom = 1 / zoom;
+              const tick = 5 * invZoom;
+              return (
+                <div className="absolute inset-0 pointer-events-none">
+                  <svg
+                    className="absolute inset-0 w-full h-full overflow-visible"
+                    viewBox={`0 0 ${metrics.canvasWidth} ${metrics.canvasHeight}`}
+                  >
+                    {equalSpacingGuides.map((g, idx) => (
+                      <g key={`eq_${idx}`}>
+                        <line
+                          x1={g.x1}
+                          y1={g.y1}
+                          x2={g.x2}
+                          y2={g.y2}
+                          stroke="#ec4899"
+                          strokeWidth={1.5 * invZoom}
+                        />
+                        {g.orientation === 'h' ? (
+                          <>
+                            <line
+                              x1={g.x1}
+                              y1={g.y1 - tick}
+                              x2={g.x1}
+                              y2={g.y1 + tick}
+                              stroke="#ec4899"
+                              strokeWidth={1.4 * invZoom}
+                            />
+                            <line
+                              x1={g.x2}
+                              y1={g.y2 - tick}
+                              x2={g.x2}
+                              y2={g.y2 + tick}
+                              stroke="#ec4899"
+                              strokeWidth={1.4 * invZoom}
+                            />
+                          </>
+                        ) : (
+                          <>
+                            <line
+                              x1={g.x1 - tick}
+                              y1={g.y1}
+                              x2={g.x1 + tick}
+                              y2={g.y1}
+                              stroke="#ec4899"
+                              strokeWidth={1.4 * invZoom}
+                            />
+                            <line
+                              x1={g.x2 - tick}
+                              y1={g.y2}
+                              x2={g.x2 + tick}
+                              y2={g.y2}
+                              stroke="#ec4899"
+                              strokeWidth={1.4 * invZoom}
+                            />
+                          </>
+                        )}
+                      </g>
+                    ))}
+                  </svg>
+                  {equalSpacingGuides.map((g, idx) => (
+                    <div
+                      key={`eq_lbl_${idx}`}
+                      className="absolute -translate-x-1/2 -translate-y-1/2 px-1 py-0.5 rounded bg-pink-500 text-white font-mono font-semibold leading-none shadow"
+                      style={{
+                        left: `${(g.x1 + g.x2) / 2}px`,
+                        top: `${(g.y1 + g.y2) / 2}px`,
+                        fontSize: `${10 * invZoom}px`,
+                      }}
+                    >
+                      {g.gapPx}
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+
             </div>
 
             {/* 5. Unclipped Unity Anchor Pins + Pivot + Selection Box (Single & Multi) + Visual Move, Resize & Rotate Handles */}
@@ -3645,7 +3941,7 @@ export const ViewportStage: React.FC = () => {
 
                 return (
                   <div className="absolute inset-0 pointer-events-none">
-                    {/* Subtle individual outlines when multiple objects are selected */}
+                    {/* Subtle individual outlines when multiple objects are selected (+ Key Object gold highlight) */}
                     {isMultiSelection &&
                       validSelectedIds.map((nid) => {
                         const r = layout[nid];
@@ -3654,6 +3950,10 @@ export const ViewportStage: React.FC = () => {
                         const itemIsPrefab = Boolean(
                           expanded.instanceOwnership[nid]
                         );
+                        const isKeyObject =
+                          alignmentReference === 'keyObject' &&
+                          movableTransformTargetIds.length >= 2 &&
+                          nid === movableTransformTargetIds[0];
                         return (
                           <div
                             key={`multi-outline-${nid}`}
@@ -3663,13 +3963,30 @@ export const ViewportStage: React.FC = () => {
                               top: `${metrics.canvasHeight - nb.maxY}px`,
                               width: `${nb.width}px`,
                               height: `${nb.height}px`,
-                              border: `${1.1 * invZoom}px dashed ${
-                                itemIsPrefab
-                                  ? 'rgba(168, 85, 247, 0.7)'
-                                  : 'rgba(96, 165, 250, 0.7)'
-                              }`,
+                              border: isKeyObject
+                                ? `${2.2 * invZoom}px solid #f59e0b`
+                                : `${1.1 * invZoom}px dashed ${
+                                    itemIsPrefab
+                                      ? 'rgba(168, 85, 247, 0.7)'
+                                      : 'rgba(96, 165, 250, 0.7)'
+                                  }`,
                             }}
-                          />
+                          >
+                            {isKeyObject && (
+                              <div
+                                className="absolute -top-0.5 left-0 -translate-y-full inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-amber-500 text-zinc-950 font-semibold leading-none shadow"
+                                style={{ fontSize: `${9.5 * invZoom}px` }}
+                              >
+                                <KeyRound
+                                  style={{
+                                    width: `${9 * invZoom}px`,
+                                    height: `${9 * invZoom}px`,
+                                  }}
+                                />
+                                {t('alignment.refKeyShort')}
+                              </div>
+                            )}
+                          </div>
                         );
                       })}
 
@@ -3970,6 +4287,102 @@ export const ViewportStage: React.FC = () => {
                           );
                         })}
                     </div>
+                  </div>
+                );
+              })()}
+
+            {/* 5b. Figma-style Alt-Hover Redline Distance Measurements */}
+            {altPressed &&
+              !isDraggingNodeRef.current &&
+              activeTool === 'select' &&
+              !spacePressed &&
+              validSelectedIds.length > 0 &&
+              selectionGroupBounds &&
+              expanded && (() => {
+                const invZoom = 1 / zoom;
+                let targetBounds =
+                  measureHoverTargetId && layout[measureHoverTargetId]
+                    ? layout[measureHoverTargetId].canvasBounds
+                    : null;
+                if (!targetBounds && primarySelectedNode?.parentId && layout[primarySelectedNode.parentId]) {
+                  targetBounds = layout[primarySelectedNode.parentId].canvasBounds;
+                }
+                if (!targetBounds) {
+                  targetBounds = {
+                    minX: 0,
+                    maxX: metrics.canvasWidth,
+                    minY: 0,
+                    maxY: metrics.canvasHeight,
+                    width: metrics.canvasWidth,
+                    height: metrics.canvasHeight,
+                  };
+                }
+                const guides = computeMeasureGuides(
+                  selectionGroupBounds,
+                  targetBounds,
+                  metrics.canvasHeight
+                );
+                if (guides.length === 0) return null;
+                const tgtCss = canvasBoundsToCssBox(targetBounds, metrics.canvasHeight);
+
+                return (
+                  <div
+                    data-testid="alt-measure-overlay"
+                    className="absolute inset-0 pointer-events-none"
+                  >
+                    {/* Target highlight outline */}
+                    <div
+                      className="absolute"
+                      style={{
+                        left: `${tgtCss.left}px`,
+                        top: `${tgtCss.top}px`,
+                        width: `${tgtCss.right - tgtCss.left}px`,
+                        height: `${tgtCss.bottom - tgtCss.top}px`,
+                        border: `${1.3 * invZoom}px solid rgba(244, 63, 94, 0.85)`,
+                      }}
+                    />
+                    <svg
+                      className="absolute inset-0 w-full h-full overflow-visible"
+                      viewBox={`0 0 ${metrics.canvasWidth} ${metrics.canvasHeight}`}
+                    >
+                      {guides.map((g, idx) => (
+                        <g key={`m_${idx}`}>
+                          {g.extension && (
+                            <line
+                              x1={g.extension.x1}
+                              y1={g.extension.y1}
+                              x2={g.extension.x2}
+                              y2={g.extension.y2}
+                              stroke="#f43f5e"
+                              strokeOpacity="0.6"
+                              strokeDasharray={`${3 * invZoom} ${3 * invZoom}`}
+                              strokeWidth={1.1 * invZoom}
+                            />
+                          )}
+                          <line
+                            x1={g.x1}
+                            y1={g.y1}
+                            x2={g.x2}
+                            y2={g.y2}
+                            stroke="#f43f5e"
+                            strokeWidth={1.5 * invZoom}
+                          />
+                        </g>
+                      ))}
+                    </svg>
+                    {guides.map((g, idx) => (
+                      <div
+                        key={`mlbl_${idx}`}
+                        className="absolute -translate-x-1/2 -translate-y-1/2 px-1 py-0.5 rounded bg-rose-500 text-white font-mono font-semibold leading-none shadow"
+                        style={{
+                          left: `${(g.x1 + g.x2) / 2}px`,
+                          top: `${(g.y1 + g.y2) / 2}px`,
+                          fontSize: `${10 * invZoom}px`,
+                        }}
+                      >
+                        {g.distancePx}
+                      </div>
+                    ))}
                   </div>
                 );
               })()}

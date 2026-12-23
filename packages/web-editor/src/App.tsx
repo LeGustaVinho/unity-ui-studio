@@ -799,6 +799,21 @@ export const App: React.FC = () => {
         }
       }
 
+      // Figma Auto Layout -> Unity LayoutGroup shortcut (Shift+A)
+      if (
+        !anyModalOpen &&
+        e.shiftKey &&
+        !mod &&
+        !e.altKey &&
+        state.mode === 'design' &&
+        state.selectedNodeIds.length > 0 &&
+        e.code === 'KeyA'
+      ) {
+        e.preventDefault();
+        state.wrapNodesInLayoutGroup(state.selectedNodeIds, 'auto');
+        return;
+      }
+
       const k = keyLower;
       if (k === 'c' && e.shiftKey && !mod && !e.altKey) {
         e.preventDefault();

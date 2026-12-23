@@ -245,11 +245,20 @@ import {
   writeStoredEditorHiddenTimestamp,
 } from '../utils/editorVisibilityStorage';
 import {
+  type AlignmentReferenceMode,
+  computeAlignedAnchorTarget,
   computeAlignmentTransforms,
+  computeCornersToAnchorsRect,
   computeDistributionTransforms,
+  computeMirrorPositionsTransforms,
+  computeSnapToGridTransforms,
+  computeStretchToParentRect,
+  computeSwapPositionsTransforms,
   computeTidyUpTransforms,
   computeUniformSpacingTransforms,
+  detectPreferredLayoutGroupConfig,
   type FigmaDistributionAxis,
+  type MatchSizeStrategy,
   resolveAlignableTargets,
 } from '../utils/figmaAlignment';
 
@@ -574,6 +583,8 @@ export interface StudioState {
   navigationInputMode: NavigationInputMode;
   flowFilterFeatureId: string | null;
   flowViewMode: FlowViewMode;
+  alignmentReference: AlignmentReferenceMode;
+  alignmentSyncAnchor: boolean;
   /** Editor-only visually hidden nodes per view key (never mutates Unity SetActive / node.active or project JSON) */
   editorHiddenNodesByView: Record<string, Record<string, true>>;
 
@@ -915,7 +926,17 @@ export interface StudioState {
   copyNodeStyle: (nodeId?: string) => boolean;
   pasteNodeStyle: (nodeIds?: string[]) => boolean;
   reorderNode: (nodeId: string, direction: NodeReorderDirection) => void;
-  alignNodes: (nodeIds: string[], alignment: NodeAlignmentMode) => void;
+  setAlignmentReference: (mode: AlignmentReferenceMode) => void;
+  setAlignmentSyncAnchor: (enabled: boolean) => void;
+  alignNodes: (
+    nodeIds: string[],
+    alignment: NodeAlignmentMode,
+    options?: {
+      reference?: AlignmentReferenceMode;
+      syncAnchor?: boolean;
+      moveAsGroup?: boolean;
+    }
+  ) => void;
   distributeNodes: (nodeIds: string[], axis: NodeDistributionAxis) => void;
   tidyUpNodes: (nodeIds: string[]) => void;
   setNodesSpacing: (
@@ -923,8 +944,28 @@ export interface StudioState {
     axis: 'horizontal' | 'vertical',
     spacing: number
   ) => void;
-  matchNodesSize: (nodeIds: string[], axis: NodeMatchSizeAxis) => void;
+  swapNodePositions: (nodeIds: string[]) => void;
+  mirrorNodePositions: (
+    nodeIds: string[],
+    axis: 'horizontal' | 'vertical'
+  ) => void;
+  snapNodesToGrid: (nodeIds: string[], gridStep?: 1 | 4 | 8) => void;
+  stretchNodesToParent: (
+    nodeIds: string[],
+    axis: 'horizontal' | 'vertical' | 'both'
+  ) => void;
+  cornersToAnchors: (nodeIds: string[]) => void;
+  matchNodesSize: (
+    nodeIds: string[],
+    axis: NodeMatchSizeAxis,
+    strategy?: MatchSizeStrategy
+  ) => void;
   wrapNodesInContainer: (nodeIds: string[], name?: string) => string | null;
+  wrapNodesInLayoutGroup: (
+    nodeIds: string[],
+    kind?: 'auto' | 'horizontal' | 'vertical' | 'grid'
+  ) => string | null;
+  bakeLayoutGroup: (nodeId: string) => boolean;
   unwrapContainerNode: (nodeId: string) => boolean;
   anchorsToCorners: (nodeId: string) => void;
   setImageNativeSize: (nodeId: string) => boolean;
@@ -1796,6 +1837,16 @@ export const useStudioStore = create<StudioState>((set, get) => {
     ),
     flowFilterFeatureId: null,
     flowViewMode: 'view',
+    alignmentReference: (() => {
+      const raw = readStoredString('uistudio_align_reference', 'auto');
+      return raw === 'selection' ||
+        raw === 'keyObject' ||
+        raw === 'parent' ||
+        raw === 'canvas'
+        ? raw
+        : 'auto';
+    })(),
+    alignmentSyncAnchor: readStoredBool('uistudio_align_sync_anchor', false),
     editorHiddenNodesByView: readStoredEditorHiddenNodes(),
 
     bridgeOnline: false,
@@ -6081,7 +6132,21 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
     },
 
-    alignNodes: (nodeIds, alignment) => {
+    setAlignmentReference: (mode) => {
+      set({ alignmentReference: mode });
+      try {
+        window.localStorage.setItem('uistudio_align_reference', mode);
+      } catch {}
+    },
+
+    setAlignmentSyncAnchor: (enabled) => {
+      set({ alignmentSyncAnchor: enabled });
+      try {
+        window.localStorage.setItem('uistudio_align_sync_anchor', String(enabled));
+      } catch {}
+    },
+
+    alignNodes: (nodeIds, alignment, options) => {
       const state = get();
       const ctx = computeCurrentLayout(
         state.project,
@@ -6100,24 +6165,108 @@ export const useStudioStore = create<StudioState>((set, get) => {
       );
       if (targetIds.length === 0) return;
 
-      const updates = computeAlignmentTransforms(
+      const reference = options?.reference ?? state.alignmentReference;
+      const syncAnchor = options?.syncAnchor ?? state.alignmentSyncAnchor;
+      const canvasBounds = {
+        minX: 0,
+        maxX: metrics.canvasWidth,
+        minY: 0,
+        maxY: metrics.canvasHeight,
+      };
+
+      const posUpdates = computeAlignmentTransforms(
         targetIds,
         alignment,
         expanded.nodes,
         layout,
-        {
-          minX: 0,
-          maxX: metrics.canvasWidth,
-          minY: 0,
-          maxY: metrics.canvasHeight,
-        }
+        canvasBounds,
+        { reference, moveAsGroup: options?.moveAsGroup }
       );
-      if (Object.keys(updates).length === 0) return;
+
+      // Unity Sync Anchor mode: when aligning a single node (with non-driven anchors),
+      // also move its responsive anchorMin/anchorMax to match the aligned edge/center in 1 Undo step.
+      const rtUpdates: Record<string, RectTransformData> = {};
+      if (syncAnchor && targetIds.length === 1) {
+        const id = targetIds[0];
+        const node = expanded.nodes[id];
+        const rect = layout[id];
+        if (node && rect && !rect.drivenBy?.anchors) {
+          const movedPos = posUpdates[id] ?? node.rectTransform.anchoredPosition;
+          const rtAfterMove: RectTransformData = {
+            ...clone(node.rectTransform),
+            anchoredPosition: { ...movedPos },
+          };
+          const { anchorMin, anchorMax } = computeAlignedAnchorTarget(
+            alignment,
+            rtAfterMove
+          );
+          const anchorsDiffer =
+            Math.abs(anchorMin.x - rtAfterMove.anchorMin.x) > 1e-4 ||
+            Math.abs(anchorMax.x - rtAfterMove.anchorMax.x) > 1e-4 ||
+            Math.abs(anchorMin.y - rtAfterMove.anchorMin.y) > 1e-4 ||
+            Math.abs(anchorMax.y - rtAfterMove.anchorMax.y) > 1e-4;
+          if (anchorsDiffer) {
+            const reanchored = reanchorPreservingVisualRect(
+              rtAfterMove,
+              anchorMin,
+              anchorMax,
+              rect.parentWidth,
+              rect.parentHeight
+            );
+            reanchored.anchoredPosition = {
+              x: Math.round(reanchored.anchoredPosition.x),
+              y: Math.round(reanchored.anchoredPosition.y),
+            };
+            rtUpdates[id] = reanchored;
+            delete posUpdates[id];
+          }
+        }
+      }
+
+      if (
+        Object.keys(posUpdates).length === 0 &&
+        Object.keys(rtUpdates).length === 0
+      ) {
+        return;
+      }
 
       get().commitProject((draft) => {
         const container = resolveContainer(draft, true);
         if (!container) return;
-        for (const [id, nextPos] of Object.entries(updates)) {
+
+        for (const [id, nextRt] of Object.entries(rtUpdates)) {
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform = nextRt;
+            } else {
+              const prevRt = expanded.nodes[id]?.rectTransform;
+              if (prevRt) {
+                recordRectTransformOverrides(
+                  container.screen,
+                  container.alternative,
+                  draft.prefabs,
+                  id,
+                  nextRt
+                );
+              }
+            }
+          } else {
+            const parsed = parsePrefabNodeId(id, container.nodes);
+            if (parsed) {
+              const inst = container.nodes[parsed.instanceRootId];
+              if (inst?.prefabInstance) {
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.anchorMin', nextRt.anchorMin);
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.anchorMax', nextRt.anchorMax);
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.anchoredPosition', nextRt.anchoredPosition);
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.sizeDelta', nextRt.sizeDelta);
+              }
+            } else if (container.nodes[id]) {
+              container.nodes[id].rectTransform = nextRt;
+            }
+          }
+        }
+
+        for (const [id, nextPos] of Object.entries(posUpdates)) {
           if (container.isLinkedAlternative && container.screen && container.alternative) {
             if (container.alternative.extraNodes?.[id]) {
               container.alternative.extraNodes[id].rectTransform.anchoredPosition = nextPos;
@@ -6160,7 +6309,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
         state.editingPrefabId
       );
       if (!ctx) return;
-      const { editable, expanded, layout } = ctx;
+      const { editable, expanded, layout, metrics } = ctx;
       const targetIds = resolveAlignableTargets(
         nodeIds,
         expanded.nodes,
@@ -6168,13 +6317,25 @@ export const useStudioStore = create<StudioState>((set, get) => {
         editable.rootNodeId,
         editable.isFullScreenLocked
       );
-      if (targetIds.length < 3) return;
+      const isContainerDist =
+        axis === 'spaceBetweenH' ||
+        axis === 'spaceBetweenV' ||
+        axis === 'spaceEvenlyH' ||
+        axis === 'spaceEvenlyV';
+      if (!isContainerDist && targetIds.length < 3) return;
+      if (isContainerDist && targetIds.length < 2) return;
 
       const updates = computeDistributionTransforms(
         targetIds,
         axis,
         expanded.nodes,
-        layout
+        layout,
+        {
+          minX: 0,
+          maxX: metrics.canvasWidth,
+          minY: 0,
+          maxY: metrics.canvasHeight,
+        }
       );
       if (Object.keys(updates).length === 0) return;
 
@@ -6339,7 +6500,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
       });
     },
 
-    matchNodesSize: (nodeIds, axis) => {
+    swapNodePositions: (nodeIds) => {
       const state = get();
       const ctx = computeCurrentLayout(
         state.project,
@@ -6348,24 +6509,345 @@ export const useStudioStore = create<StudioState>((set, get) => {
         state.editingPrefabId
       );
       if (!ctx) return;
-      const { editable, layout } = ctx;
-      const validIds = Array.from(new Set(nodeIds)).filter((id) => {
-        const n = editable.nodes[id];
-        return Boolean(n && id !== editable.rootNodeId && !n.locked && layout[id]);
-      });
-      if (validIds.length < 2) return;
-
-      const refRect = layout[validIds[0]];
+      const { editable, expanded, layout } = ctx;
+      const targetIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      );
+      if (targetIds.length !== 2) return;
+      const updates = computeSwapPositionsTransforms(
+        targetIds[0],
+        targetIds[1],
+        expanded.nodes,
+        layout
+      );
+      if (Object.keys(updates).length === 0) return;
       get().commitProject((draft) => {
         const container = resolveContainer(draft, true);
         if (!container) return;
-        for (let i = 1; i < validIds.length; i++) {
+        for (const [id, nextPos] of Object.entries(updates)) {
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform.anchoredPosition = nextPos;
+            } else {
+              upsertAlternativeOverride(
+                container.screen,
+                container.alternative,
+                draft.prefabs,
+                id,
+                'rectTransform.anchoredPosition',
+                nextPos
+              );
+            }
+          } else {
+            const parsed = parsePrefabNodeId(id, container.nodes);
+            if (parsed) {
+              const inst = container.nodes[parsed.instanceRootId];
+              if (inst?.prefabInstance) {
+                upsertOverride(
+                  inst.prefabInstance.overrides,
+                  parsed.sourceNodeId,
+                  'rectTransform.anchoredPosition',
+                  nextPos
+                );
+              }
+            } else if (container.nodes[id]) {
+              container.nodes[id].rectTransform.anchoredPosition = nextPos;
+            }
+          }
+        }
+      });
+    },
+
+    mirrorNodePositions: (nodeIds, axis) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, expanded, layout } = ctx;
+      const targetIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      );
+      if (targetIds.length < 2) return;
+      const updates = computeMirrorPositionsTransforms(
+        targetIds,
+        axis,
+        expanded.nodes,
+        layout
+      );
+      if (Object.keys(updates).length === 0) return;
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        for (const [id, nextPos] of Object.entries(updates)) {
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform.anchoredPosition = nextPos;
+            } else {
+              upsertAlternativeOverride(
+                container.screen,
+                container.alternative,
+                draft.prefabs,
+                id,
+                'rectTransform.anchoredPosition',
+                nextPos
+              );
+            }
+          } else {
+            const parsed = parsePrefabNodeId(id, container.nodes);
+            if (parsed) {
+              const inst = container.nodes[parsed.instanceRootId];
+              if (inst?.prefabInstance) {
+                upsertOverride(
+                  inst.prefabInstance.overrides,
+                  parsed.sourceNodeId,
+                  'rectTransform.anchoredPosition',
+                  nextPos
+                );
+              }
+            } else if (container.nodes[id]) {
+              container.nodes[id].rectTransform.anchoredPosition = nextPos;
+            }
+          }
+        }
+      });
+    },
+
+    snapNodesToGrid: (nodeIds, gridStep = 1) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, expanded, layout } = ctx;
+      const targetIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      );
+      if (targetIds.length === 0) return;
+      const updates = computeSnapToGridTransforms(
+        targetIds,
+        gridStep,
+        expanded.nodes,
+        layout
+      );
+      if (Object.keys(updates).length === 0) return;
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        for (const [id, nextRt] of Object.entries(updates)) {
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform = nextRt;
+            } else {
+              const prevRt = expanded.nodes[id]?.rectTransform;
+              if (prevRt) {
+                recordRectTransformOverrides(
+                  container.screen,
+                  container.alternative,
+                  draft.prefabs,
+                  id,
+                  nextRt
+                );
+              }
+            }
+          } else {
+            const parsed = parsePrefabNodeId(id, container.nodes);
+            if (parsed) {
+              const inst = container.nodes[parsed.instanceRootId];
+              if (inst?.prefabInstance) {
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.anchoredPosition', nextRt.anchoredPosition);
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.sizeDelta', nextRt.sizeDelta);
+              }
+            } else if (container.nodes[id]) {
+              container.nodes[id].rectTransform = nextRt;
+            }
+          }
+        }
+      });
+    },
+
+    stretchNodesToParent: (nodeIds, axis) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, expanded, layout } = ctx;
+      const targetIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      ).filter(
+        (id) =>
+          id !== editable.rootNodeId &&
+          Boolean(expanded.nodes[id]?.parentId) &&
+          !layout[id]?.drivenBy?.anchors
+      );
+      if (targetIds.length === 0) return;
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        for (const id of targetIds) {
+          const prevRt = expanded.nodes[id]?.rectTransform;
+          if (!prevRt) continue;
+          const nextRt = computeStretchToParentRect(prevRt, axis);
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform = nextRt;
+            } else {
+              recordRectTransformOverrides(
+                container.screen,
+                container.alternative,
+                draft.prefabs,
+                id,
+                nextRt
+              );
+            }
+          } else {
+            const parsed = parsePrefabNodeId(id, container.nodes);
+            if (parsed) {
+              const inst = container.nodes[parsed.instanceRootId];
+              if (inst?.prefabInstance) {
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.anchorMin', nextRt.anchorMin);
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.anchorMax', nextRt.anchorMax);
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.anchoredPosition', nextRt.anchoredPosition);
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.sizeDelta', nextRt.sizeDelta);
+              }
+            } else if (container.nodes[id]) {
+              container.nodes[id].rectTransform = nextRt;
+            }
+          }
+        }
+      });
+    },
+
+    cornersToAnchors: (nodeIds) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, expanded, layout } = ctx;
+      const targetIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      ).filter((id) => !layout[id]?.drivenBy?.posX || !layout[id]?.drivenBy?.posY);
+      if (targetIds.length === 0) return;
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        for (const id of targetIds) {
+          const prevRt = expanded.nodes[id]?.rectTransform;
+          if (!prevRt) continue;
+          const nextRt = computeCornersToAnchorsRect(prevRt);
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform = nextRt;
+            } else {
+              recordRectTransformOverrides(
+                container.screen,
+                container.alternative,
+                draft.prefabs,
+                id,
+                nextRt
+              );
+            }
+          } else {
+            const parsed = parsePrefabNodeId(id, container.nodes);
+            if (parsed) {
+              const inst = container.nodes[parsed.instanceRootId];
+              if (inst?.prefabInstance) {
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.anchoredPosition', nextRt.anchoredPosition);
+                upsertOverride(inst.prefabInstance.overrides, parsed.sourceNodeId, 'rectTransform.sizeDelta', nextRt.sizeDelta);
+              }
+            } else if (container.nodes[id]) {
+              container.nodes[id].rectTransform = nextRt;
+            }
+          }
+        }
+      });
+    },
+
+    matchNodesSize: (nodeIds, axis, strategy = 'first') => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, expanded, layout } = ctx;
+      const validIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      ).filter((id) => id !== editable.rootNodeId);
+      if (strategy !== 'parent' && validIds.length < 2) return;
+      if (strategy === 'parent' && validIds.length < 1) return;
+
+      let targetW = layout[validIds[0]].width;
+      let targetH = layout[validIds[0]].height;
+      if (strategy === 'largest') {
+        targetW = Math.max(...validIds.map((id) => layout[id].width));
+        targetH = Math.max(...validIds.map((id) => layout[id].height));
+      } else if (strategy === 'smallest') {
+        targetW = Math.min(...validIds.map((id) => layout[id].width));
+        targetH = Math.min(...validIds.map((id) => layout[id].height));
+      }
+
+      const startIdx = strategy === 'first' ? 1 : 0;
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        for (let i = startIdx; i < validIds.length; i++) {
           const id = validIds[i];
           const n = container.nodes[id];
           const cur = layout[id];
           if (!n || !cur) continue;
-          const dw = refRect.width - cur.width;
-          const dh = refRect.height - cur.height;
+          const refW =
+            strategy === 'parent'
+              ? layout[expanded.nodes[id]?.parentId ?? '']?.width ?? cur.width
+              : targetW;
+          const refH =
+            strategy === 'parent'
+              ? layout[expanded.nodes[id]?.parentId ?? '']?.height ?? cur.height
+              : targetH;
+          const dw = refW - cur.width;
+          const dh = refH - cur.height;
           const nextSize = {
             x:
               axis === 'width' || axis === 'both'
@@ -6394,6 +6876,314 @@ export const useStudioStore = create<StudioState>((set, get) => {
           }
         }
       });
+    },
+
+    wrapNodesInLayoutGroup: (nodeIds, requestedKind = 'auto') => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return null;
+      const { editable, expanded, layout } = ctx;
+      const topIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      ).filter((id) => id !== editable.rootNodeId && Boolean(editable.nodes[id]?.parentId));
+      if (topIds.length === 0) return null;
+
+      const inferred = detectPreferredLayoutGroupConfig(topIds, layout);
+      const effectiveKind =
+        requestedKind === 'auto' ? inferred.kind : requestedKind;
+      const orderedIds =
+        effectiveKind === 'horizontal'
+          ? [...topIds].sort((a, b) => layout[a].canvasBounds.minX - layout[b].canvasBounds.minX)
+          : effectiveKind === 'vertical'
+            ? [...topIds].sort((a, b) => layout[b].canvasBounds.maxY - layout[a].canvasBounds.maxY)
+            : inferred.orderedIds;
+
+      const targetParentId = editable.nodes[orderedIds[0]]!.parentId!;
+      const parentRect = layout[targetParentId];
+      const parentNode = editable.nodes[targetParentId];
+      if (!parentRect || !parentNode) return null;
+
+      if (
+        editable.isLinkedAlternative &&
+        editable.alternative?.kind === 'visual' &&
+        orderedIds.some((id) => !editable.alternative?.extraNodes?.[id])
+      ) {
+        get().showToast(t('toast.visualBaseHierarchyLocked'));
+        return null;
+      }
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const id of orderedIds) {
+        const b = layout[id].canvasBounds;
+        if (b.minX < minX) minX = b.minX;
+        if (b.maxX > maxX) maxX = b.maxX;
+        if (b.minY < minY) minY = b.minY;
+        if (b.maxY > maxY) maxY = b.maxY;
+      }
+      const w = Math.max(10, Math.round(maxX - minX));
+      const h = Math.max(10, Math.round(maxY - minY));
+      const pBounds = parentRect.canvasBounds;
+      const parentMidX = pBounds.minX + parentRect.width * 0.5;
+      const parentMidY = pBounds.minY + parentRect.height * 0.5;
+      const containerMidX = (minX + maxX) / 2;
+      const containerMidY = (minY + maxY) / 2;
+
+      const layoutCompType =
+        effectiveKind === 'horizontal'
+          ? 'HorizontalLayoutGroup'
+          : effectiveKind === 'vertical'
+            ? 'VerticalLayoutGroup'
+            : 'GridLayoutGroup';
+      const layoutComp = createDefaultComponent(layoutCompType);
+      if (
+        layoutComp.type === 'HorizontalLayoutGroup' ||
+        layoutComp.type === 'VerticalLayoutGroup'
+      ) {
+        layoutComp.spacing =
+          effectiveKind === 'horizontal' ? inferred.spacingX : inferred.spacingY;
+        layoutComp.childAlignment = 'MiddleCenter';
+        layoutComp.childControlWidth = false;
+        layoutComp.childControlHeight = false;
+        layoutComp.childForceExpandWidth = false;
+        layoutComp.childForceExpandHeight = false;
+      } else if (layoutComp.type === 'GridLayoutGroup') {
+        layoutComp.cellSize = { x: inferred.cellWidth, y: inferred.cellHeight };
+        layoutComp.spacing = { x: inferred.spacingX, y: inferred.spacingY };
+        layoutComp.childAlignment = 'UpperLeft';
+        layoutComp.constraint = 'FixedColumnCount';
+        layoutComp.constraintCount = Math.max(1, inferred.columnCount);
+      }
+
+      const defaultName =
+        effectiveKind === 'horizontal'
+          ? 'HorizontalLayout'
+          : effectiveKind === 'vertical'
+            ? 'VerticalLayout'
+            : 'GridLayout';
+      const containerNode = createNode(
+        defaultName,
+        targetParentId,
+        {
+          anchorMin: { x: 0.5, y: 0.5 },
+          anchorMax: { x: 0.5, y: 0.5 },
+          pivot: { x: 0.5, y: 0.5 },
+          anchoredPosition: {
+            x: Math.round(containerMidX - parentMidX),
+            y: Math.round(containerMidY - parentMidY),
+          },
+          sizeDelta: { x: w, y: h },
+          rotationZ: 0,
+          scale: { x: 1, y: 1 },
+        },
+        [layoutComp]
+      );
+
+      const siblingOrder = parentNode.childrenIds;
+      const insertAt = Math.max(
+        0,
+        Math.min(
+          ...orderedIds.map((id) => {
+            const idx = siblingOrder.indexOf(id);
+            return idx >= 0 ? idx : siblingOrder.length;
+          })
+        )
+      );
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          if (container.alternative.kind === 'visual') {
+            const extraNodes = container.alternative.extraNodes ?? {};
+            container.alternative.extraNodes = extraNodes;
+            for (const id of orderedIds) {
+              const n = extraNodes[id];
+              if (!n) continue;
+              if (n.parentId && extraNodes[n.parentId]) {
+                extraNodes[n.parentId].childrenIds = extraNodes[
+                  n.parentId
+                ].childrenIds.filter((cid) => cid !== id);
+              }
+              n.parentId = containerNode.id;
+              n.rectTransform = {
+                ...n.rectTransform,
+                anchorMin: { x: 0.5, y: 0.5 },
+                anchorMax: { x: 0.5, y: 0.5 },
+                sizeDelta: {
+                  x: Math.round(layout[id].width),
+                  y: Math.round(layout[id].height),
+                },
+              };
+            }
+            containerNode.childrenIds = [...orderedIds];
+            extraNodes[containerNode.id] = containerNode;
+            if (extraNodes[targetParentId]) {
+              extraNodes[targetParentId].childrenIds.push(containerNode.id);
+            }
+            return;
+          }
+        }
+
+        const p = container.nodes[targetParentId];
+        if (!p) return;
+        for (const id of orderedIds) {
+          const n = container.nodes[id];
+          if (!n) continue;
+          if (n.parentId && container.nodes[n.parentId]) {
+            container.nodes[n.parentId].childrenIds = container.nodes[
+              n.parentId
+            ].childrenIds.filter((cid) => cid !== id);
+          }
+          n.parentId = containerNode.id;
+          n.rectTransform = {
+            ...n.rectTransform,
+            anchorMin: { x: 0.5, y: 0.5 },
+            anchorMax: { x: 0.5, y: 0.5 },
+            sizeDelta: {
+              x: Math.round(layout[id].width),
+              y: Math.round(layout[id].height),
+            },
+          };
+        }
+        containerNode.childrenIds = [...orderedIds];
+        container.nodes[containerNode.id] = containerNode;
+        const nextParentChildren = p.childrenIds.filter(
+          (cid) => !orderedIds.includes(cid)
+        );
+        nextParentChildren.splice(
+          Math.min(insertAt, nextParentChildren.length),
+          0,
+          containerNode.id
+        );
+        p.childrenIds = nextParentChildren;
+      });
+
+      set({ selectedNodeIds: [containerNode.id] });
+      get().showToast(
+        t('alignment.toastWrappedLayoutGroup', {
+          type: layoutCompType,
+          count: orderedIds.length,
+        })
+      );
+      return containerNode.id;
+    },
+
+    bakeLayoutGroup: (nodeId) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return false;
+      const { editable, expanded, layout } = ctx;
+      if (editable.isLinkedAlternative && editable.alternative?.kind === 'state') {
+        return false;
+      }
+      const node = expanded.nodes[nodeId];
+      const parentRect = layout[nodeId];
+      if (!node || !parentRect || node.locked) return false;
+      const lgComp = node.components.find(
+        (c) =>
+          c.type === 'HorizontalLayoutGroup' ||
+          c.type === 'VerticalLayoutGroup' ||
+          c.type === 'GridLayoutGroup'
+      );
+      if (!lgComp) return false;
+
+      const bakedChildren: Record<string, RectTransformData> = {};
+      for (const childId of node.childrenIds) {
+        const child = expanded.nodes[childId];
+        const childRect = layout[childId];
+        if (!child || !childRect) continue;
+        const baked = reparentPreservingVisualRect(
+          {
+            ...child.rectTransform,
+            anchorMin: { x: 0.5, y: 0.5 },
+            anchorMax: { x: 0.5, y: 0.5 },
+          },
+          childRect,
+          parentRect
+        );
+        baked.anchoredPosition = {
+          x: Math.round(baked.anchoredPosition.x),
+          y: Math.round(baked.anchoredPosition.y),
+        };
+        baked.sizeDelta = {
+          x: Math.round(childRect.width),
+          y: Math.round(childRect.height),
+        };
+        bakedChildren[childId] = baked;
+      }
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        for (const [cid, nextRt] of Object.entries(bakedChildren)) {
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[cid]) {
+              container.alternative.extraNodes[cid].rectTransform = nextRt;
+            } else {
+              const prevRt = expanded.nodes[cid]?.rectTransform;
+              if (prevRt) {
+                recordRectTransformOverrides(
+                  container.screen,
+                  container.alternative,
+                  draft.prefabs,
+                  cid,
+                  nextRt
+                );
+              }
+            }
+          } else if (container.nodes[cid]) {
+            container.nodes[cid].rectTransform = nextRt;
+          }
+        }
+
+        if (container.isLinkedAlternative && container.screen && container.alternative) {
+          if (container.alternative.kind === 'visual') {
+            if (container.alternative.extraNodes?.[nodeId]) {
+              container.alternative.extraNodes[nodeId].components =
+                container.alternative.extraNodes[nodeId].components.filter(
+                  (c) => c.type !== lgComp.type
+                );
+            } else {
+              removeComponentInLinkedAlternative(
+                container.screen,
+                container.alternative,
+                nodeId,
+                lgComp.type
+              );
+            }
+          }
+        } else if (container.nodes[nodeId]) {
+          container.nodes[nodeId].components = container.nodes[
+            nodeId
+          ].components.filter((c) => c.type !== lgComp.type);
+        }
+      });
+
+      get().showToast(
+        t('alignment.toastBakedLayoutGroup', {
+          type: lgComp.type,
+          count: Object.keys(bakedChildren).length,
+        })
+      );
+      return true;
     },
 
     wrapNodesInContainer: (nodeIds, name = 'Container') => {
