@@ -15,6 +15,7 @@ import { detectNodeSpecialFx } from '../../utils/specialFx';
 import { requestDeleteNodesSafe } from '../../utils/deleteNodesGuard';
 import { openConfirmDialog } from '../../store/useDialogStore';
 import { RectTransformInspector } from './RectTransformInspector';
+import { FigmaAlignmentBar } from './FigmaAlignmentBar';
 import { ComponentInspectorCard } from './ComponentInspectors';
 import { CanvasSettingsFields } from './CanvasSettingsFields';
 import { InspectorCommentsSection } from './InspectorCommentsSection';
@@ -281,11 +282,12 @@ export const RightInspector: React.FC = React.memo(() => {
     return set ? Array.from(set) : [];
   }, [isLinkedAlt, activeAlt, selectedId, activeScreenView]);
 
-  const lockedFullScreen =
+  const isFullScreenLocked =
     !editingPrefab &&
     activeScreen?.kind === 'screen' &&
-    !activeScreen?.unityPrefabLink &&
-    selectedId === editableRootId;
+    !activeScreen?.unityPrefabLink;
+
+  const lockedFullScreen = isFullScreenLocked && selectedId === editableRootId;
 
   const isPopupRoot =
     !editingPrefab &&
@@ -894,6 +896,35 @@ export const RightInspector: React.FC = React.memo(() => {
             </div>
           )}
       </div>
+
+      {/* Figma-Style Alignment & Distribution Bar (Pinned above Inspector Body) */}
+      {selectedNodeIds.length > 1 && (
+        <div className="px-3 py-1.5 bg-blue-950/35 border-b border-blue-500/25 flex items-center justify-between text-[11px] text-blue-200">
+          <span className="font-semibold">
+            {t('contextMenu.selectedCount', { count: selectedNodeIds.length })}
+          </span>
+          <span className="text-[10px] text-blue-300/75 truncate max-w-[140px]">
+            {selectedNode.name}
+          </span>
+        </div>
+      )}
+      <FigmaAlignmentBar
+        selectedNodeIds={selectedNodeIds}
+        nodes={expanded.nodes}
+        layout={layout}
+        editableRootId={editableRootId}
+        isFullScreenLocked={isFullScreenLocked}
+        canvasBounds={
+          metrics
+            ? {
+                minX: 0,
+                maxX: metrics.canvasWidth,
+                minY: 0,
+                maxY: metrics.canvasHeight,
+              }
+            : null
+        }
+      />
 
       {/* Scrollable Inspector Body */}
       <div className="flex-1 overflow-y-auto">

@@ -22,7 +22,10 @@ import {
   getCachedSubtreeVersions,
 } from '../../utils/layoutCache';
 import { useFontLoadVersion } from '../../utils/fontLoader';
-import { resolvePointerTargetNodeId } from '../../utils/canvasSelection';
+import {
+  isNodeEffectivelyLocked,
+  resolvePointerTargetNodeId,
+} from '../../utils/canvasSelection';
 import {
   captureTransformSnapshots,
   computeGroupCanvasBounds,
@@ -59,6 +62,7 @@ import {
   GitBranch,
   Hand,
   Layers,
+  Lock,
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
@@ -884,8 +888,10 @@ export const ViewportStage: React.FC = () => {
     const insideIgnoredOverlay = Boolean(
       targetEl?.closest('[data-studio-wheel-ignore="true"]')
     );
-    const insideNode = Boolean(targetEl?.closest('[data-node-id]'));
-    if (!insideIgnoredOverlay && !insideNode) {
+    const insideUnlockedNode = Boolean(
+      targetEl?.closest('[data-node-id]:not([data-node-locked="1"])')
+    );
+    if (!insideIgnoredOverlay && !insideUnlockedNode) {
       selectNodes([]);
     }
   };
@@ -978,7 +984,7 @@ export const ViewportStage: React.FC = () => {
     const startClientY = e.clientY;
     const movingIdSet = new Set(movableSnapshots.map((s) => s.nodeId));
 
-    // Collect sibling & canvas snap targets in CSS top-left coordinates
+    // Collect parent container, sibling & canvas snap targets in CSS top-left coordinates (Figma-style)
     const snapXs: number[] = [0, metrics.canvasWidth / 2, metrics.canvasWidth];
     const snapYs: number[] = [0, metrics.canvasHeight / 2, metrics.canvasHeight];
     const seenParents = new Set<string>();
@@ -988,8 +994,22 @@ export const ViewportStage: React.FC = () => {
       seenParents.add(parentId);
       const parentNode = expanded.nodes[parentId];
       if (!parentNode) continue;
+      // Snap to parent container's edges & center (like Figma Frame snapping)
+      const pr = layout[parentId];
+      if (pr) {
+        const pLeft = pr.canvasBounds.minX;
+        const pRight = pr.canvasBounds.maxX;
+        const pTop = metrics.canvasHeight - pr.canvasBounds.maxY;
+        const pBot = metrics.canvasHeight - pr.canvasBounds.minY;
+        snapXs.push(pLeft, (pLeft + pRight) / 2, pRight);
+        snapYs.push(pTop, (pTop + pBot) / 2, pBot);
+      }
       for (const sibId of parentNode.childrenIds) {
         if (movingIdSet.has(sibId)) continue;
+        const sibNode = expanded.nodes[sibId];
+        if (!sibNode || !sibNode.active || editorHiddenNodeIds?.has(sibId)) {
+          continue;
+        }
         const sr = layout[sibId];
         if (!sr) continue;
         const cLeft = sr.canvasBounds.minX;
@@ -1240,16 +1260,43 @@ export const ViewportStage: React.FC = () => {
 
     if (!expanded) return;
 
+    // Locked nodes (and their subtrees) are never clickable/selectable via Canvas (only via Hierarchy).
+    // If a synthetic/fallback event hits a locked node, pass through to any unlocked layer underneath.
+    let effectiveClickedId: string | null = clickedId;
+    if (isNodeEffectivelyLocked(clickedId, expanded.nodes)) {
+      const cssPt = clientToCanvasCss(e.clientX, e.clientY);
+      const underlying = hitTestNodesAtCanvasPoint({
+        canvasCssX: cssPt.x,
+        canvasCssY: cssPt.y,
+        rootNodeId: editableRootId,
+        nodes: expanded.nodes,
+        layout,
+        canvasHeight: metrics.canvasHeight,
+        editorHiddenNodeIds,
+        skipRoot: false,
+        skipLocked: true,
+      });
+      effectiveClickedId = underlying[0] ?? null;
+    }
+    if (!effectiveClickedId) {
+      if (!e.shiftKey) selectNodes([]);
+      return;
+    }
+
     // Preserve selected parent when dragging over its children (double-click or Ctrl/Cmd+Click drills into children),
     // and select Prefab Instance roots first when clicking inside an unselected Prefab Instance.
     const targetId = resolvePointerTargetNodeId({
-      clickedId,
+      clickedId: effectiveClickedId,
       selectedNodeIds,
       nodes: expanded.nodes,
       instanceOwnership: expanded.instanceOwnership,
       editableRootId,
       deepSelect: e.ctrlKey || e.metaKey,
     });
+    if (!targetId) {
+      if (!e.shiftKey) selectNodes([]);
+      return;
+    }
 
     if (e.shiftKey) {
       const next = selectedNodeIds.includes(targetId)
@@ -1274,28 +1321,31 @@ export const ViewportStage: React.FC = () => {
 
   const handleNodeDoubleClickImpl = (e: React.MouseEvent, clickedId: string) => {
     e.stopPropagation();
+    if (!expanded) return;
+    if (isNodeEffectivelyLocked(clickedId, expanded.nodes)) {
+      const cssPt = clientToCanvasCss(e.clientX, e.clientY);
+      const underlying = hitTestNodesAtCanvasPoint({
+        canvasCssX: cssPt.x,
+        canvasCssY: cssPt.y,
+        rootNodeId: editableRootId,
+        nodes: expanded.nodes,
+        layout,
+        canvasHeight: metrics.canvasHeight,
+        editorHiddenNodeIds,
+        skipRoot: false,
+        skipLocked: true,
+      });
+      if (underlying[0]) {
+        selectNodes([underlying[0]]);
+      }
+      return;
+    }
     selectNodes([clickedId]);
   };
 
   const handleNodeContextMenuImpl = (e: React.MouseEvent, clickedId: string) => {
     if (!expanded || !editableRootId) return;
     const state = useStudioStore.getState();
-
-    // Preserve multi-selection if right-clicking an already-selected node
-    const targetId = state.selectedNodeIds.includes(clickedId)
-      ? clickedId
-      : resolvePointerTargetNodeId({
-          clickedId,
-          selectedNodeIds: state.selectedNodeIds,
-          nodes: expanded.nodes,
-          instanceOwnership: expanded.instanceOwnership,
-          editableRootId,
-          deepSelect: e.ctrlKey || e.metaKey,
-        });
-
-    if (!state.selectedNodeIds.includes(targetId)) {
-      selectNodes([targetId]);
-    }
 
     const cssPt = clientToCanvasCss(e.clientX, e.clientY);
     const yUpPt = clientToCanvasYUp(e.clientX, e.clientY);
@@ -1308,7 +1358,41 @@ export const ViewportStage: React.FC = () => {
       canvasHeight: metrics.canvasHeight,
       editorHiddenNodeIds,
       skipRoot: false,
+      skipLocked: true,
     });
+
+    // Locked nodes cannot be targeted/selected via Canvas right-click -> fall through to unlocked layer or stage menu.
+    let effectiveClickedId: string | null = clickedId;
+    if (isNodeEffectivelyLocked(clickedId, expanded.nodes)) {
+      effectiveClickedId = overlappingNodeIds[0] ?? null;
+    }
+    if (!effectiveClickedId) {
+      handleStageContextMenu(e);
+      return;
+    }
+
+    // Preserve multi-selection if right-clicking an already-selected unlocked node
+    const targetId =
+      state.selectedNodeIds.includes(effectiveClickedId) &&
+      !isNodeEffectivelyLocked(effectiveClickedId, expanded.nodes)
+        ? effectiveClickedId
+        : resolvePointerTargetNodeId({
+            clickedId: effectiveClickedId,
+            selectedNodeIds: state.selectedNodeIds,
+            nodes: expanded.nodes,
+            instanceOwnership: expanded.instanceOwnership,
+            editableRootId,
+            deepSelect: e.ctrlKey || e.metaKey,
+          });
+
+    if (!targetId) {
+      handleStageContextMenu(e);
+      return;
+    }
+
+    if (!state.selectedNodeIds.includes(targetId)) {
+      selectNodes([targetId]);
+    }
 
     const nextSelected = useStudioStore.getState().selectedNodeIds;
     const entries = buildNodeContextMenuEntries({
@@ -3479,7 +3563,16 @@ export const ViewportStage: React.FC = () => {
                     : selectionGroupBounds;
                 const isPrefabInst =
                   isSingle && Boolean(expanded.instanceOwnership[primarySelectedId!]);
-                const strokeColor = isPrefabInst ? '#a855f7' : '#3b82f6';
+                const isSelectionLocked =
+                  movableTransformTargetIds.length === 0 &&
+                  validSelectedIds.some((id) =>
+                    isNodeEffectivelyLocked(id, expanded.nodes)
+                  );
+                const strokeColor = isSelectionLocked
+                  ? '#f59e0b'
+                  : isPrefabInst
+                    ? '#a855f7'
+                    : '#3b82f6';
                 const invZoom = 1 / zoom;
                 const boxLeft = activeBounds.minX;
                 const boxTop = metrics.canvasHeight - activeBounds.maxY;
@@ -3642,7 +3735,9 @@ export const ViewportStage: React.FC = () => {
                         top: `${boxTop}px`,
                         width: `${boxW}px`,
                         height: `${boxH}px`,
-                        border: `${1.8 * invZoom}px solid ${strokeColor}`,
+                        border: `${1.8 * invZoom}px ${
+                          isSelectionLocked ? 'dashed' : 'solid'
+                        } ${strokeColor}`,
                       }}
                     >
                       {/* 4 Draggable Selection Border Hit Strips (moves occluded nodes like Aura without clicking layers above!) */}
@@ -3774,13 +3869,21 @@ export const ViewportStage: React.FC = () => {
 
                       {/* Dimension badge */}
                       <div
-                        className="absolute left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded font-mono text-white whitespace-nowrap shadow"
+                        className="absolute left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded font-mono text-white whitespace-nowrap shadow inline-flex items-center gap-1"
                         style={{
                           bottom: `${-24 * invZoom}px`,
                           fontSize: `${11 * invZoom}px`,
                           backgroundColor: strokeColor,
                         }}
                       >
+                        {isSelectionLocked && (
+                          <Lock
+                            style={{
+                              width: `${10 * invZoom}px`,
+                              height: `${10 * invZoom}px`,
+                            }}
+                          />
+                        )}
                         {Math.round(boxW)} × {Math.round(boxH)}
                         {isMultiSelection
                           ? ` · ${t('viewport.multiSelectBadge', {

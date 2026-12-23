@@ -1778,6 +1778,27 @@ export const en = {
   'shortcuts.copy': 'Copy Selected',
   'shortcuts.cut': 'Cut Selected',
   'shortcuts.paste': 'Paste',
+  'shortcuts.group.alignment': 'Alignment (Figma)',
+  'shortcuts.alignLeft': 'Align Left',
+  'shortcuts.alignCenterH': 'Align Horizontal Centers',
+  'shortcuts.alignRight': 'Align Right',
+  'shortcuts.alignTop': 'Align Top',
+  'shortcuts.alignCenterV': 'Align Vertical Centers',
+  'shortcuts.alignBottom': 'Align Bottom',
+  'shortcuts.distributeH': 'Distribute Horizontal Spacing',
+  'shortcuts.distributeV': 'Distribute Vertical Spacing',
+  'shortcuts.tidyUp': 'Tidy Up Selection',
+
+  // Figma Alignment Bar
+  'alignment.scopeParent': 'Parent',
+  'alignment.scopeSelection': 'Selection',
+  'alignment.moreOptions': 'More alignment & distribution options',
+  'alignment.tidyUp': 'Tidy Up',
+  'alignment.distributeHorizontalSpacing': 'Distribute Horizontal Spacing',
+  'alignment.distributeVerticalSpacing': 'Distribute Vertical Spacing',
+  'alignment.horizontalSpacingTooltip': 'Horizontal spacing between selected objects (px)',
+  'alignment.verticalSpacingTooltip': 'Vertical spacing between selected objects (px)',
+  'alignment.mixed': 'Mixed',
 
   // Context Menus (Global)
   'contextMenu.selectedCount': '{count} elements selected',

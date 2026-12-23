@@ -1,5 +1,6 @@
 import { UINode } from '@unity-ui-studio/schema';
 import { ComputedRect } from '@unity-ui-studio/layout-engine';
+import { isNodeEffectivelyLocked } from './canvasSelection';
 
 export interface NudgeTarget {
   nodeId: string;
@@ -49,7 +50,7 @@ export function resolveNudgeTargets({
     if (isFullScreenLocked && editableRootId && nodeId === editableRootId) {
       continue;
     }
-    if (node.locked) continue;
+    if (isNodeEffectivelyLocked(nodeId, nodes)) continue;
 
     const computed = layout[nodeId];
     if (!computed) continue;

@@ -1250,6 +1250,119 @@ export function createBridgeServer(options: BridgeServerOptions) {
     }
   });
 
+  const EDITOR_STATE_FILENAME = '_editor-state.json';
+  let editorStateWriteSeq = 0;
+  const sanitizeHiddenNodesPayload = (
+    raw: unknown
+  ): Record<string, Record<string, true>> => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, Record<string, true>> = {};
+    for (const [viewKey, nodeMap] of Object.entries(
+      raw as Record<string, unknown>
+    )) {
+      if (!viewKey || !nodeMap || typeof nodeMap !== 'object' || Array.isArray(nodeMap)) {
+        continue;
+      }
+      const clean: Record<string, true> = {};
+      let count = 0;
+      for (const [nodeId, flag] of Object.entries(
+        nodeMap as Record<string, unknown>
+      )) {
+        if (nodeId && flag === true) {
+          clean[nodeId] = true;
+          count++;
+        }
+      }
+      if (count > 0) out[viewKey] = clean;
+    }
+    return out;
+  };
+
+  app.get('/api/projects/:id/editor-state', async (req, res) => {
+    const store = requireStore(req, res);
+    if (!store) return;
+    try {
+      let projectDir = store.getProjectDirIfKnown(req.params.id);
+      if (!projectDir) {
+        await store.listProjects();
+        projectDir = store.getProjectDirIfKnown(req.params.id);
+      }
+      if (!projectDir) {
+        res.json({ version: 1, exists: false, hiddenNodesByView: {} });
+        return;
+      }
+      const statePath = path.join(path.resolve(projectDir), EDITOR_STATE_FILENAME);
+      try {
+        const raw = await fs.readFile(statePath, 'utf8');
+        const parsed = JSON.parse(raw) as {
+          version?: number;
+          updatedAt?: string;
+          hiddenNodesByView?: unknown;
+        };
+        res.json({
+          version: 1,
+          exists: true,
+          updatedAt:
+            typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : null,
+          hiddenNodesByView: sanitizeHiddenNodesPayload(parsed?.hiddenNodesByView),
+        });
+      } catch {
+        res.json({
+          version: 1,
+          exists: false,
+          updatedAt: null,
+          hiddenNodesByView: {},
+        });
+      }
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
+  app.put('/api/projects/:id/editor-state', async (req, res) => {
+    const store = requireStore(req, res);
+    if (!store) return;
+    try {
+      let projectDir = store.getProjectDirIfKnown(req.params.id);
+      if (!projectDir) {
+        await store.listProjects();
+        projectDir = store.getProjectDirIfKnown(req.params.id);
+      }
+      if (!projectDir || !fsSync.existsSync(projectDir)) {
+        res
+          .status(404)
+          .json({ error: tBridge(getRequestLocale(req), 'error.projectNotFound') });
+        return;
+      }
+      const hiddenNodesByView = sanitizeHiddenNodesPayload(
+        req.body?.hiddenNodesByView
+      );
+      const resolvedDir = path.resolve(projectDir);
+      await ensureWorkspaceGitignore(resolvedDir).catch(() => undefined);
+      const statePath = path.join(resolvedDir, EDITOR_STATE_FILENAME);
+      const tmpPath = `${statePath}.${process.pid}.${Date.now()}.${++editorStateWriteSeq}.tmp`;
+      const payload = JSON.stringify(
+        {
+          version: 1,
+          updatedAt: new Date().toISOString(),
+          hiddenNodesByView,
+        },
+        null,
+        2
+      );
+      try {
+        await fs.writeFile(tmpPath, payload, 'utf8');
+        await fs.rename(tmpPath, statePath);
+      } catch (writeErr) {
+        await fs.unlink(tmpPath).catch(() => undefined);
+        throw writeErr;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: String(err) });
+    }
+  });
+
   app.put('/api/projects/:id', async (req, res) => {
     const store = requireStore(req, res);
     if (!store) return;

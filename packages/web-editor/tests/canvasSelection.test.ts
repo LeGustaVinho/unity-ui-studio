@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createNode, UINode } from '@unity-ui-studio/schema';
-import { resolvePointerTargetNodeId } from '../src/utils/canvasSelection';
+import { resolveTreeLayout } from '@unity-ui-studio/layout-engine';
+import {
+  isNodeEffectivelyLocked,
+  resolvePointerTargetNodeId,
+} from '../src/utils/canvasSelection';
+import { hitTestNodesAtCanvasPoint } from '../src/utils/contextMenuHelpers';
+import { resolveNudgeTargets } from '../src/utils/nodeNudge';
 
 function buildHierarchy(): Record<string, UINode> {
   const root = createNode('ScreenRoot', null, {}, [], 'root');
@@ -96,5 +102,133 @@ describe('resolvePointerTargetNodeId (parent drag preservation)', () => {
         editableRootId: 'root',
       })
     ).toBe('btn');
+  });
+
+  it('prevents selecting locked nodes or descendants of locked ancestors via Canvas', () => {
+    const nodes = buildHierarchy();
+    nodes.card.locked = true;
+
+    expect(isNodeEffectivelyLocked('card', nodes)).toBe(true);
+    expect(isNodeEffectivelyLocked('bg', nodes)).toBe(true);
+    expect(isNodeEffectivelyLocked('label', nodes)).toBe(true);
+    expect(isNodeEffectivelyLocked('other', nodes)).toBe(false);
+
+    // Clicking a locked node or any of its children returns null on Canvas
+    expect(
+      resolvePointerTargetNodeId({
+        clickedId: 'card',
+        selectedNodeIds: [],
+        nodes,
+        instanceOwnership: {},
+        editableRootId: 'root',
+      })
+    ).toBeNull();
+
+    expect(
+      resolvePointerTargetNodeId({
+        clickedId: 'label',
+        selectedNodeIds: [],
+        nodes,
+        instanceOwnership: {},
+        editableRootId: 'root',
+        deepSelect: true,
+      })
+    ).toBeNull();
+
+    // Unlocked sibling remains selectable normally
+    expect(
+      resolvePointerTargetNodeId({
+        clickedId: 'other',
+        selectedNodeIds: [],
+        nodes,
+        instanceOwnership: {},
+        editableRootId: 'root',
+      })
+    ).toBe('other');
+  });
+
+  it('skips locked overlapping layers in hitTestNodesAtCanvasPoint when skipLocked=true', () => {
+    const root = createNode(
+      'Root',
+      null,
+      {
+        anchorMin: { x: 0, y: 0 },
+        anchorMax: { x: 1, y: 1 },
+        anchoredPosition: { x: 0, y: 0 },
+        sizeDelta: { x: 0, y: 0 },
+        pivot: { x: 0.5, y: 0.5 },
+      },
+      [],
+      'root'
+    );
+    const backUnlocked = createNode(
+      'BackUnlocked',
+      'root',
+      {
+        anchorMin: { x: 0.5, y: 0.5 },
+        anchorMax: { x: 0.5, y: 0.5 },
+        anchoredPosition: { x: 0, y: 0 },
+        sizeDelta: { x: 200, y: 200 },
+        pivot: { x: 0.5, y: 0.5 },
+      },
+      [],
+      'back'
+    );
+    const frontLocked = createNode(
+      'FrontLocked',
+      'root',
+      {
+        anchorMin: { x: 0.5, y: 0.5 },
+        anchorMax: { x: 0.5, y: 0.5 },
+        anchoredPosition: { x: 0, y: 0 },
+        sizeDelta: { x: 200, y: 200 },
+        pivot: { x: 0.5, y: 0.5 },
+      },
+      [],
+      'front'
+    );
+    frontLocked.locked = true;
+    const frontChild = createNode(
+      'FrontLockedChild',
+      'front',
+      {
+        anchorMin: { x: 0.5, y: 0.5 },
+        anchorMax: { x: 0.5, y: 0.5 },
+        anchoredPosition: { x: 0, y: 0 },
+        sizeDelta: { x: 100, y: 100 },
+        pivot: { x: 0.5, y: 0.5 },
+      },
+      [],
+      'frontChild'
+    );
+    root.childrenIds = ['back', 'front'];
+    frontLocked.childrenIds = ['frontChild'];
+
+    const nodes = { root, back: backUnlocked, front: frontLocked, frontChild };
+    const layout = resolveTreeLayout('root', nodes, { x: 1000, y: 1000 });
+
+    const hits = hitTestNodesAtCanvasPoint({
+      canvasCssX: 500,
+      canvasCssY: 500,
+      rootNodeId: 'root',
+      nodes,
+      layout,
+      canvasHeight: 1000,
+      skipRoot: true,
+      skipLocked: true,
+    });
+    expect(hits).toEqual(['back']);
+
+    // Arrow-key nudging also respects inherited ancestor lock
+    const nudgeTargets = resolveNudgeTargets({
+      selectedNodeIds: ['front', 'frontChild', 'back'],
+      nodes,
+      layout,
+      editableRootId: 'root',
+      isFullScreenLocked: true,
+      dx: 10,
+      dy: 0,
+    });
+    expect(nudgeTargets.map((t) => t.nodeId)).toEqual(['back']);
   });
 });

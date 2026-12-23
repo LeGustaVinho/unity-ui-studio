@@ -322,6 +322,8 @@ interface NodeRendererProps {
   parentBlocksRaycasts?: boolean;
   /** Inherited CanvasGroup.interactable state in Play Mode */
   parentInteractable?: boolean;
+  /** Inherited Design Mode lock state (prevents canvas pointer selection, click-through) */
+  parentLocked?: boolean;
   /** Editor-only visually hidden node IDs (never mutates Unity SetActive / node.active) */
   editorHiddenNodeIds?: ReadonlySet<string>;
   /** Optional scoped render filter (used when exporting a UI node group / multi-selection) */
@@ -356,6 +358,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   clipBounds,
   parentBlocksRaycasts = true,
   parentInteractable = true,
+  parentLocked = false,
   editorHiddenNodeIds,
   renderScope,
   showSpecialFxPlaceholders = true,
@@ -369,6 +372,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
   if (editorHiddenNodeIds?.has(nodeId)) return null;
   if (renderScope && !renderScope.traverseIds.has(nodeId)) return null;
   const paintSelf = !renderScope || renderScope.paintIds.has(nodeId);
+  const effectivelyLocked = parentLocked || Boolean(node.locked);
 
   const rel = getNodeRelationIndex(nodes);
 
@@ -702,7 +706,11 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
         ? nestedCanvas.sortingOrder
         : undefined,
     overflow: isClipped ? 'hidden' : 'visible',
-    pointerEvents: interactive ? playInteraction?.pointerEvents : undefined,
+    pointerEvents: interactive
+      ? playInteraction?.pointerEvents
+      : effectivelyLocked
+        ? 'none'
+        : undefined,
     cursor:
       interactive &&
       (btnInteractable ||
@@ -857,6 +865,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
     <div
       data-node-id={nodeId}
       data-render-painted={paintSelf ? '1' : '0'}
+      data-node-locked={effectivelyLocked ? '1' : undefined}
       style={style}
       onPointerDown={onPointerDownProp}
       onPointerMove={onPointerMoveProp}
@@ -928,6 +937,7 @@ const NodeRendererInner: React.FC<NodeRendererProps> = ({
             clipBounds={childClipBounds}
             parentBlocksRaycasts={effectiveBlocksRaycasts}
             parentInteractable={effectiveGroupInteractable}
+            parentLocked={effectivelyLocked}
             editorHiddenNodeIds={editorHiddenNodeIds}
             renderScope={renderScope}
             showSpecialFxPlaceholders={showSpecialFxPlaceholders}
@@ -1100,6 +1110,7 @@ function areNodeRendererPropsEqual(
     prev.delegateEvents !== next.delegateEvents ||
     prev.parentBlocksRaycasts !== next.parentBlocksRaycasts ||
     prev.parentInteractable !== next.parentInteractable ||
+    prev.parentLocked !== next.parentLocked ||
     prev.editorHiddenNodeIds !== next.editorHiddenNodeIds ||
     prev.renderScope !== next.renderScope ||
     prev.showSpecialFxPlaceholders !== next.showSpecialFxPlaceholders ||

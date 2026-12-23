@@ -460,6 +460,37 @@ export const bridgeApi = {
     );
   },
 
+  /** Reads machine-local editor UI state (e.g., viewport-hidden GameObjects) stored in `<projectDir>/_editor-state.json`. */
+  async getProjectEditorState(projectId: string): Promise<{
+    version: number;
+    exists?: boolean;
+    updatedAt?: string | null;
+    hiddenNodesByView: Record<string, Record<string, true>>;
+  }> {
+    return await fetchJson<{
+      version: number;
+      exists?: boolean;
+      updatedAt?: string | null;
+      hiddenNodesByView: Record<string, Record<string, true>>;
+    }>(`/api/projects/${encodeURIComponent(projectId)}/editor-state`);
+  },
+
+  /** Saves machine-local editor UI state (gitignored sidecar, never mutates project JSON or Unity SetActive). */
+  async saveProjectEditorState(
+    projectId: string,
+    state: { hiddenNodesByView: Record<string, Record<string, true>> },
+    options?: { keepalive?: boolean }
+  ): Promise<{ ok: boolean }> {
+    return await fetchJson<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}/editor-state`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(state),
+        ...(options?.keepalive ? { keepalive: true } : {}),
+      }
+    );
+  },
+
   async migrateProject(
     projectId: string,
     dryRun = false

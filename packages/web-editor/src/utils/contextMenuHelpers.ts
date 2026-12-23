@@ -211,6 +211,8 @@ export interface CanvasHitTestParams {
   canvasHeight: number;
   editorHiddenNodeIds?: ReadonlySet<string>;
   skipRoot?: boolean;
+  /** When true, skips locked nodes and their subtrees so canvas picking passes through them. */
+  skipLocked?: boolean;
 }
 
 /**
@@ -227,6 +229,7 @@ export function hitTestNodesAtCanvasPoint({
   canvasHeight,
   editorHiddenNodeIds,
   skipRoot = false,
+  skipLocked = false,
 }: CanvasHitTestParams): string[] {
   if (!rootNodeId) return [];
   const hits: string[] = [];
@@ -235,6 +238,7 @@ export function hitTestNodesAtCanvasPoint({
     const node = nodes[nodeId];
     if (!node || !node.active) return;
     if (editorHiddenNodeIds?.has(nodeId)) return;
+    if (skipLocked && node.locked) return;
 
     // Visit children in reverse paint order first (last sibling is painted on top)
     for (let i = node.childrenIds.length - 1; i >= 0; i--) {

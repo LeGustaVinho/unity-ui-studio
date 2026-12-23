@@ -4,6 +4,7 @@ import {
   Matrix2D,
   ResizeHandle,
 } from '@unity-ui-studio/layout-engine';
+import { isNodeEffectivelyLocked } from './canvasSelection';
 
 export interface GroupCanvasBounds {
   minX: number;
@@ -63,7 +64,7 @@ export function resolveTransformTargets(
     if (isFullScreenLocked && editableRootId && nodeId === editableRootId) {
       continue;
     }
-    if (node.locked) continue;
+    if (isNodeEffectivelyLocked(nodeId, nodes)) continue;
     if (!layout[nodeId]) continue;
     movableSet.add(nodeId);
     movableCandidates.push(nodeId);

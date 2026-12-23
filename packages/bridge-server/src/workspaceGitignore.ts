@@ -10,6 +10,7 @@ export const WORKSPACE_GITIGNORE_ENTRIES = [
   '_unity-sync/',
   '_unity-raster-cache/',
   '_unity-catalog-cache.json',
+  '_editor-state.json',
   '.uistudio-migration-backup-*',
   '*.tmp',
 ] as const;

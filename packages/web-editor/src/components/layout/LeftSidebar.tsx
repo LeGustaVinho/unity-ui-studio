@@ -83,6 +83,7 @@ import {
   buildWidgetAddItems,
 } from '../../utils/nodeContextMenuBuilder';
 import { copyTextToClipboard } from '../../utils/clipboard';
+import { isNodeEffectivelyLocked } from '../../utils/canvasSelection';
 import {
   countOpenComments,
   countOpenCommentsForNode,
@@ -990,6 +991,8 @@ export const LeftSidebar: React.FC = () => {
     const isRoot = nodeId === editableRootId;
     const isEditorHiddenSelf = Boolean(editorHiddenMap[nodeId]);
     const isEditorHiddenEffective = isEditorHiddenSelf || parentEditorHidden;
+    const isInheritedLocked =
+      !node.locked && isNodeEffectivelyLocked(nodeId, expanded.nodes);
     const fxInfo = detectNodeSpecialFx(node);
     const nodeOpenComments = openCommentsByNodeId.get(nodeId) ?? 0;
     const isAltOverridden = Boolean(
@@ -1356,23 +1359,38 @@ export const LeftSidebar: React.FC = () => {
               >
                 <Power className="w-3 h-3" />
               </button>
-              {!isPrefabInnerChild && (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    updateNodeMeta(nodeId, { locked: !node.locked });
-                  }}
-                  title={t('hierarchy.toggleLockTooltip')}
-                  className="p-0.5 hover:text-white cursor-pointer"
-                >
-                  {node.locked ? (
-                    <Lock className="w-3 h-3 text-amber-400" />
-                  ) : (
-                    <Unlock className="w-3 h-3 text-zinc-500" />
-                  )}
-                </button>
-              )}
             </div>
+            {!isPrefabInnerChild ? (
+              <button
+                type="button"
+                data-testid={`hierarchy-toggle-lock-${nodeId}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateNodeMeta(nodeId, { locked: !node.locked });
+                }}
+                title={t('hierarchy.toggleLockTooltip')}
+                className={`p-0.5 cursor-pointer transition-opacity ${
+                  node.locked
+                    ? 'opacity-100 text-amber-400 hover:text-amber-300'
+                    : isInheritedLocked
+                      ? 'opacity-70 text-amber-400/60 hover:opacity-100 hover:text-amber-300'
+                      : 'opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-white'
+                }`}
+              >
+                {node.locked || isInheritedLocked ? (
+                  <Lock className="w-3 h-3" />
+                ) : (
+                  <Unlock className="w-3 h-3" />
+                )}
+              </button>
+            ) : isInheritedLocked ? (
+              <span
+                title={t('hierarchy.state.locked')}
+                className="p-0.5 text-amber-400/55"
+              >
+                <Lock className="w-3 h-3" />
+              </span>
+            ) : null}
             {/* Editor-Only Viewport Visibility (NEVER changes Unity SetActive / node.active) */}
             <button
               type="button"

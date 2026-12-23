@@ -235,6 +235,23 @@ import {
   getCachedExpandedTree,
   getCachedResolvedLayout,
 } from '../utils/layoutCache';
+import {
+  extractProjectHiddenViews,
+  mergeProjectHiddenViews,
+  pruneStaleHiddenNodesForProject,
+  readStoredEditorHiddenNodes,
+  readStoredEditorHiddenTimestamps,
+  writeStoredEditorHiddenNodes,
+  writeStoredEditorHiddenTimestamp,
+} from '../utils/editorVisibilityStorage';
+import {
+  computeAlignmentTransforms,
+  computeDistributionTransforms,
+  computeTidyUpTransforms,
+  computeUniformSpacingTransforms,
+  type FigmaDistributionAxis,
+  resolveAlignableTargets,
+} from '../utils/figmaAlignment';
 
 export type WorkspaceMode = 'design' | 'flow' | 'play';
 export type LeftTab = 'features' | 'hierarchy' | 'assets' | 'comments';
@@ -482,7 +499,7 @@ export type NodeAlignmentMode =
   | 'top'
   | 'centerV'
   | 'bottom';
-export type NodeDistributionAxis = 'horizontal' | 'vertical';
+export type NodeDistributionAxis = FigmaDistributionAxis;
 export type NodeMatchSizeAxis = 'width' | 'height' | 'both';
 
 export interface PlayStartTarget {
@@ -900,6 +917,12 @@ export interface StudioState {
   reorderNode: (nodeId: string, direction: NodeReorderDirection) => void;
   alignNodes: (nodeIds: string[], alignment: NodeAlignmentMode) => void;
   distributeNodes: (nodeIds: string[], axis: NodeDistributionAxis) => void;
+  tidyUpNodes: (nodeIds: string[]) => void;
+  setNodesSpacing: (
+    nodeIds: string[],
+    axis: 'horizontal' | 'vertical',
+    spacing: number
+  ) => void;
   matchNodesSize: (nodeIds: string[], axis: NodeMatchSizeAxis) => void;
   wrapNodesInContainer: (nodeIds: string[], name?: string) => string | null;
   unwrapContainerNode: (nodeId: string) => boolean;
@@ -1518,6 +1541,55 @@ export const useStudioStore = create<StudioState>((set, get) => {
     return hydrated;
   };
 
+  let editorStateSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingEditorStateSync: {
+    projectId: string;
+    payload: Record<string, Record<string, true>>;
+  } | null = null;
+
+  const flushPendingEditorStateSync = (keepalive = false) => {
+    if (editorStateSyncTimer) {
+      clearTimeout(editorStateSyncTimer);
+      editorStateSyncTimer = null;
+    }
+    const pending = pendingEditorStateSync;
+    if (!pending) return;
+    pendingEditorStateSync = null;
+    if (!get().bridgeOnline) return;
+    void bridgeApi
+      .saveProjectEditorState(
+        pending.projectId,
+        { hiddenNodesByView: pending.payload },
+        { keepalive }
+      )
+      .catch(() => undefined);
+  };
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', () => flushPendingEditorStateSync(true));
+    window.addEventListener('beforeunload', () => flushPendingEditorStateSync(true));
+  }
+
+  const scheduleEditorStateSync = (
+    projectId: string,
+    allHidden: Record<string, Record<string, true>>
+  ) => {
+    // If switching projects with a pending write for a different project, flush the old project first
+    if (pendingEditorStateSync && pendingEditorStateSync.projectId !== projectId) {
+      flushPendingEditorStateSync(false);
+    }
+    if (editorStateSyncTimer) {
+      clearTimeout(editorStateSyncTimer);
+    }
+    pendingEditorStateSync = {
+      projectId,
+      payload: extractProjectHiddenViews(allHidden, projectId),
+    };
+    editorStateSyncTimer = setTimeout(() => {
+      flushPendingEditorStateSync(false);
+    }, 50);
+  };
+
   const hydrateLoadedProjectIntoStore = async (
     loaded: UIStudioProject,
     loadId: string,
@@ -1616,6 +1688,60 @@ export const useStudioStore = create<StudioState>((set, get) => {
     lastSavedProjectRef = effectiveProject;
     finishProjectLoading(loadId, summaryDetail);
 
+    // Flush any pending visibility write for a previously open project before switching
+    flushPendingEditorStateSync(false);
+
+    // Prune stale editor-hidden IDs for the opened project and hydrate machine-local sidecar state
+    const prunedLocal = pruneStaleHiddenNodesForProject(
+      get().editorHiddenNodesByView,
+      effectiveProject
+    );
+    if (prunedLocal !== get().editorHiddenNodesByView) {
+      set({ editorHiddenNodesByView: prunedLocal });
+      writeStoredEditorHiddenNodes(prunedLocal);
+    }
+    if (get().bridgeOnline) {
+      const openedProjectId = effectiveProject.id;
+      void bridgeApi
+        .getProjectEditorState(openedProjectId)
+        .then((remote) => {
+          if (get().project.id !== openedProjectId) return;
+          const localTs = readStoredEditorHiddenTimestamps()[openedProjectId] ?? 0;
+          const remoteTs = remote?.updatedAt ? Date.parse(remote.updatedAt) : 0;
+          const remoteValidTs = Number.isFinite(remoteTs) ? remoteTs : 0;
+
+          if (remote?.exists && (localTs === 0 || remoteValidTs >= localTs)) {
+            const merged = pruneStaleHiddenNodesForProject(
+              mergeProjectHiddenViews(
+                get().editorHiddenNodesByView,
+                openedProjectId,
+                remote.hiddenNodesByView ?? {}
+              ),
+              get().project
+            );
+            set({ editorHiddenNodesByView: merged });
+            writeStoredEditorHiddenNodes(merged);
+            if (remoteValidTs > 0) {
+              writeStoredEditorHiddenTimestamp(openedProjectId, remoteValidTs);
+            }
+          } else {
+            // Either sidecar doesn't exist yet OR localStorage is strictly newer (e.g. closed mid-sync)
+            const localForProject = extractProjectHiddenViews(
+              get().editorHiddenNodesByView,
+              openedProjectId
+            );
+            if (localTs > 0 || Object.keys(localForProject).length > 0) {
+              void bridgeApi
+                .saveProjectEditorState(openedProjectId, {
+                  hiddenNodesByView: localForProject,
+                })
+                .catch(() => undefined);
+            }
+          }
+        })
+        .catch(() => undefined);
+    }
+
     if (options?.migration) {
       const m = options.migration;
       get().showToast(
@@ -1670,7 +1796,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
     ),
     flowFilterFeatureId: null,
     flowViewMode: 'view',
-    editorHiddenNodesByView: {},
+    editorHiddenNodesByView: readStoredEditorHiddenNodes(),
 
     bridgeOnline: false,
     workspaceConfigured: false,
@@ -1736,12 +1862,18 @@ export const useStudioStore = create<StudioState>((set, get) => {
       } else {
         nextMap[nodeId] = true;
       }
-      set({
-        editorHiddenNodesByView: {
-          ...state.editorHiddenNodesByView,
-          [viewKey]: nextMap,
-        },
-      });
+      const nextAll = { ...state.editorHiddenNodesByView };
+      if (Object.keys(nextMap).length > 0) {
+        nextAll[viewKey] = nextMap;
+      } else {
+        delete nextAll[viewKey];
+      }
+      set({ editorHiddenNodesByView: nextAll });
+      writeStoredEditorHiddenNodes(nextAll);
+      writeStoredEditorHiddenTimestamp(state.project.id, Date.now());
+      if (state.bridgeOnline) {
+        scheduleEditorStateSync(state.project.id, nextAll);
+      }
     },
 
     setEditorNodeHidden: (nodeId, hidden) => {
@@ -1754,12 +1886,18 @@ export const useStudioStore = create<StudioState>((set, get) => {
       } else {
         delete nextMap[nodeId];
       }
-      set({
-        editorHiddenNodesByView: {
-          ...state.editorHiddenNodesByView,
-          [viewKey]: nextMap,
-        },
-      });
+      const nextAll = { ...state.editorHiddenNodesByView };
+      if (Object.keys(nextMap).length > 0) {
+        nextAll[viewKey] = nextMap;
+      } else {
+        delete nextAll[viewKey];
+      }
+      set({ editorHiddenNodesByView: nextAll });
+      writeStoredEditorHiddenNodes(nextAll);
+      writeStoredEditorHiddenTimestamp(state.project.id, Date.now());
+      if (state.bridgeOnline) {
+        scheduleEditorStateSync(state.project.id, nextAll);
+      }
     },
 
     unhideAllEditorNodes: () => {
@@ -1769,6 +1907,11 @@ export const useStudioStore = create<StudioState>((set, get) => {
       const nextAll = { ...state.editorHiddenNodesByView };
       delete nextAll[viewKey];
       set({ editorHiddenNodesByView: nextAll });
+      writeStoredEditorHiddenNodes(nextAll);
+      writeStoredEditorHiddenTimestamp(state.project.id, Date.now());
+      if (state.bridgeOnline) {
+        scheduleEditorStateSync(state.project.id, nextAll);
+      }
     },
 
     dismissProjectLoading: () => {
@@ -2317,6 +2460,13 @@ export const useStudioStore = create<StudioState>((set, get) => {
         const scrId = featId
           ? cached.features[featId]?.screenIds[0] ?? Object.keys(cached.screens)[0] ?? null
           : Object.keys(cached.screens)[0] ?? null;
+        const prunedOffline = pruneStaleHiddenNodesForProject(
+          get().editorHiddenNodesByView,
+          cached
+        );
+        if (prunedOffline !== get().editorHiddenNodesByView) {
+          writeStoredEditorHiddenNodes(prunedOffline);
+        }
         set({
           project: cached,
           activeFeatureId: featId,
@@ -2325,6 +2475,7 @@ export const useStudioStore = create<StudioState>((set, get) => {
           screenSelectionAnchorId: scrId,
           screenSelectionFocused: false,
           selectedNodeIds: scrId ? [cached.screens[scrId].rootNodeId] : [],
+          editorHiddenNodesByView: prunedOffline,
           saveStatus: 'offline-saved',
         });
         ensureAllFontsLoaded(cached.assets.fonts);
@@ -5939,46 +6090,34 @@ export const useStudioStore = create<StudioState>((set, get) => {
         state.editingPrefabId
       );
       if (!ctx) return;
-      const { editable, layout } = ctx;
-      const validIds = Array.from(new Set(nodeIds)).filter((id) => {
-        const n = editable.nodes[id];
-        return Boolean(n && id !== editable.rootNodeId && !n.locked && layout[id]);
-      });
-      if (validIds.length < 2) return;
+      const { editable, expanded, layout, metrics } = ctx;
+      const targetIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      );
+      if (targetIds.length === 0) return;
 
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      for (const id of validIds) {
-        const b = layout[id].canvasBounds;
-        if (b.minX < minX) minX = b.minX;
-        if (b.maxX > maxX) maxX = b.maxX;
-        if (b.minY < minY) minY = b.minY;
-        if (b.maxY > maxY) maxY = b.maxY;
-      }
-      const midX = (minX + maxX) / 2;
-      const midY = (minY + maxY) / 2;
+      const updates = computeAlignmentTransforms(
+        targetIds,
+        alignment,
+        expanded.nodes,
+        layout,
+        {
+          minX: 0,
+          maxX: metrics.canvasWidth,
+          minY: 0,
+          maxY: metrics.canvasHeight,
+        }
+      );
+      if (Object.keys(updates).length === 0) return;
 
       get().commitProject((draft) => {
         const container = resolveContainer(draft, true);
         if (!container) return;
-        for (const id of validIds) {
-          const n = container.nodes[id];
-          const b = layout[id].canvasBounds;
-          if (!n) continue;
-          let dx = 0;
-          let dy = 0;
-          if (alignment === 'left') dx = minX - b.minX;
-          else if (alignment === 'centerH') dx = midX - (b.minX + b.maxX) / 2;
-          else if (alignment === 'right') dx = maxX - b.maxX;
-          else if (alignment === 'top') dy = maxY - b.maxY;
-          else if (alignment === 'centerV') dy = midY - (b.minY + b.maxY) / 2;
-          else if (alignment === 'bottom') dy = minY - b.minY;
-          const nextPos = {
-            x: Math.round(n.rectTransform.anchoredPosition.x + dx),
-            y: Math.round(n.rectTransform.anchoredPosition.y + dy),
-          };
+        for (const [id, nextPos] of Object.entries(updates)) {
           if (container.isLinkedAlternative && container.screen && container.alternative) {
             if (container.alternative.extraNodes?.[id]) {
               container.alternative.extraNodes[id].rectTransform.anchoredPosition = nextPos;
@@ -5993,7 +6132,20 @@ export const useStudioStore = create<StudioState>((set, get) => {
               );
             }
           } else {
-            n.rectTransform.anchoredPosition = nextPos;
+            const parsed = parsePrefabNodeId(id, container.nodes);
+            if (parsed) {
+              const inst = container.nodes[parsed.instanceRootId];
+              if (inst?.prefabInstance) {
+                upsertOverride(
+                  inst.prefabInstance.overrides,
+                  parsed.sourceNodeId,
+                  'rectTransform.anchoredPosition',
+                  nextPos
+                );
+              }
+            } else if (container.nodes[id]) {
+              container.nodes[id].rectTransform.anchoredPosition = nextPos;
+            }
           }
         }
       });
@@ -6008,22 +6160,28 @@ export const useStudioStore = create<StudioState>((set, get) => {
         state.editingPrefabId
       );
       if (!ctx) return;
-      const { editable, layout } = ctx;
-      const validIds = Array.from(new Set(nodeIds)).filter((id) => {
-        const n = editable.nodes[id];
-        return Boolean(n && id !== editable.rootNodeId && !n.locked && layout[id]);
-      });
-      if (validIds.length < 3) return;
+      const { editable, expanded, layout } = ctx;
+      const targetIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      );
+      if (targetIds.length < 3) return;
 
-      const items = validIds.map((id) => ({
-        id,
-        b: layout[id].canvasBounds,
-      }));
+      const updates = computeDistributionTransforms(
+        targetIds,
+        axis,
+        expanded.nodes,
+        layout
+      );
+      if (Object.keys(updates).length === 0) return;
 
       get().commitProject((draft) => {
         const container = resolveContainer(draft, true);
         if (!container) return;
-        const setPos = (id: string, nextPos: Vec2) => {
+        for (const [id, nextPos] of Object.entries(updates)) {
           if (container.isLinkedAlternative && container.screen && container.alternative) {
             if (container.alternative.extraNodes?.[id]) {
               container.alternative.extraNodes[id].rectTransform.anchoredPosition = nextPos;
@@ -6037,50 +6195,145 @@ export const useStudioStore = create<StudioState>((set, get) => {
                 nextPos
               );
             }
-          } else if (container.nodes[id]) {
-            container.nodes[id].rectTransform.anchoredPosition = nextPos;
-          }
-        };
-        if (axis === 'horizontal') {
-          items.sort((a, b) => a.b.minX - b.b.minX);
-          const first = items[0].b;
-          const last = items[items.length - 1].b;
-          const totalSpan = last.maxX - first.minX;
-          const sumW = items.reduce((acc, it) => acc + it.b.width, 0);
-          const gap = (totalSpan - sumW) / (items.length - 1);
-          let cursor = first.maxX + gap;
-          for (let i = 1; i < items.length - 1; i++) {
-            const it = items[i];
-            const n = container.nodes[it.id];
-            if (n) {
-              const dx = cursor - it.b.minX;
-              setPos(it.id, {
-                ...n.rectTransform.anchoredPosition,
-                x: Math.round(n.rectTransform.anchoredPosition.x + dx),
-              });
+          } else {
+            const parsed = parsePrefabNodeId(id, container.nodes);
+            if (parsed) {
+              const inst = container.nodes[parsed.instanceRootId];
+              if (inst?.prefabInstance) {
+                upsertOverride(
+                  inst.prefabInstance.overrides,
+                  parsed.sourceNodeId,
+                  'rectTransform.anchoredPosition',
+                  nextPos
+                );
+              }
+            } else if (container.nodes[id]) {
+              container.nodes[id].rectTransform.anchoredPosition = nextPos;
             }
-            cursor += it.b.width + gap;
           }
-        } else {
-          // Y-up: sort top-most (highest maxY) to bottom-most
-          items.sort((a, b) => b.b.maxY - a.b.maxY);
-          const first = items[0].b;
-          const last = items[items.length - 1].b;
-          const totalSpan = first.maxY - last.minY;
-          const sumH = items.reduce((acc, it) => acc + it.b.height, 0);
-          const gap = (totalSpan - sumH) / (items.length - 1);
-          let cursorTop = first.minY - gap;
-          for (let i = 1; i < items.length - 1; i++) {
-            const it = items[i];
-            const n = container.nodes[it.id];
-            if (n) {
-              const dy = cursorTop - it.b.maxY;
-              setPos(it.id, {
-                ...n.rectTransform.anchoredPosition,
-                y: Math.round(n.rectTransform.anchoredPosition.y + dy),
-              });
+        }
+      });
+    },
+
+    tidyUpNodes: (nodeIds) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, expanded, layout } = ctx;
+      const targetIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      );
+      if (targetIds.length < 3) return;
+
+      const updates = computeTidyUpTransforms(targetIds, expanded.nodes, layout);
+      if (Object.keys(updates).length === 0) return;
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        for (const [id, nextPos] of Object.entries(updates)) {
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform.anchoredPosition = nextPos;
+            } else {
+              upsertAlternativeOverride(
+                container.screen,
+                container.alternative,
+                draft.prefabs,
+                id,
+                'rectTransform.anchoredPosition',
+                nextPos
+              );
             }
-            cursorTop -= it.b.height + gap;
+          } else {
+            const parsed = parsePrefabNodeId(id, container.nodes);
+            if (parsed) {
+              const inst = container.nodes[parsed.instanceRootId];
+              if (inst?.prefabInstance) {
+                upsertOverride(
+                  inst.prefabInstance.overrides,
+                  parsed.sourceNodeId,
+                  'rectTransform.anchoredPosition',
+                  nextPos
+                );
+              }
+            } else if (container.nodes[id]) {
+              container.nodes[id].rectTransform.anchoredPosition = nextPos;
+            }
+          }
+        }
+      });
+    },
+
+    setNodesSpacing: (nodeIds, axis, spacing) => {
+      const state = get();
+      const ctx = computeCurrentLayout(
+        state.project,
+        state.activeScreenId,
+        state.activeAlternativeId,
+        state.editingPrefabId
+      );
+      if (!ctx) return;
+      const { editable, expanded, layout } = ctx;
+      const targetIds = resolveAlignableTargets(
+        nodeIds,
+        expanded.nodes,
+        layout,
+        editable.rootNodeId,
+        editable.isFullScreenLocked
+      );
+      if (targetIds.length < 2) return;
+
+      const updates = computeUniformSpacingTransforms(
+        targetIds,
+        axis,
+        spacing,
+        expanded.nodes,
+        layout
+      );
+      if (Object.keys(updates).length === 0) return;
+
+      get().commitProject((draft) => {
+        const container = resolveContainer(draft, true);
+        if (!container) return;
+        for (const [id, nextPos] of Object.entries(updates)) {
+          if (container.isLinkedAlternative && container.screen && container.alternative) {
+            if (container.alternative.extraNodes?.[id]) {
+              container.alternative.extraNodes[id].rectTransform.anchoredPosition = nextPos;
+            } else {
+              upsertAlternativeOverride(
+                container.screen,
+                container.alternative,
+                draft.prefabs,
+                id,
+                'rectTransform.anchoredPosition',
+                nextPos
+              );
+            }
+          } else {
+            const parsed = parsePrefabNodeId(id, container.nodes);
+            if (parsed) {
+              const inst = container.nodes[parsed.instanceRootId];
+              if (inst?.prefabInstance) {
+                upsertOverride(
+                  inst.prefabInstance.overrides,
+                  parsed.sourceNodeId,
+                  'rectTransform.anchoredPosition',
+                  nextPos
+                );
+              }
+            } else if (container.nodes[id]) {
+              container.nodes[id].rectTransform.anchoredPosition = nextPos;
+            }
           }
         }
       });

@@ -1804,6 +1804,27 @@ export const es: Record<TranslationKey, string> = {
   'shortcuts.copy': 'Copiar Selección',
   'shortcuts.cut': 'Cortar Selección',
   'shortcuts.paste': 'Pegar',
+  'shortcuts.group.alignment': 'Alineación (Figma)',
+  'shortcuts.alignLeft': 'Alinear a la Izquierda',
+  'shortcuts.alignCenterH': 'Centrar Horizontalmente',
+  'shortcuts.alignRight': 'Alinear a la Derecha',
+  'shortcuts.alignTop': 'Alinear Arriba',
+  'shortcuts.alignCenterV': 'Centrar Verticalmente',
+  'shortcuts.alignBottom': 'Alinear Abajo',
+  'shortcuts.distributeH': 'Distribuir Espaciado Horizontal',
+  'shortcuts.distributeV': 'Distribuir Espaciado Vertical',
+  'shortcuts.tidyUp': 'Ordenar Selección (Tidy Up)',
+
+  // Figma Alignment Bar
+  'alignment.scopeParent': 'Padre',
+  'alignment.scopeSelection': 'Selección',
+  'alignment.moreOptions': 'Más opciones de alineación y distribución',
+  'alignment.tidyUp': 'Ordenar (Tidy Up)',
+  'alignment.distributeHorizontalSpacing': 'Distribuir Espaciado Horizontal',
+  'alignment.distributeVerticalSpacing': 'Distribuir Espaciado Vertical',
+  'alignment.horizontalSpacingTooltip': 'Espaciado horizontal entre objetos seleccionados (px)',
+  'alignment.verticalSpacingTooltip': 'Espaciado vertical entre objetos seleccionados (px)',
+  'alignment.mixed': 'Mixto',
 
   // Context Menus (Global)
   'contextMenu.selectedCount': '{count} elementos seleccionados',

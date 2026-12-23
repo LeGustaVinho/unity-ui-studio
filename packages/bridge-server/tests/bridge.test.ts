@@ -891,4 +891,57 @@ ScriptedImporter:
       fs.rmSync(tmpBase, { recursive: true, force: true });
     }
   });
+
+  it('persists machine-local editor visibility state in gitignored _editor-state.json via /editor-state', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'uistudio-edstate-'));
+    const store = new LocalProjectStore(tmpRoot);
+    const project = createBlankProject('Editor State Test');
+    await store.saveProject(project);
+    const projDir = store.getProjectDir(project.id);
+
+    const { server } = createBridgeServer({ port: 0, projectsRoot: tmpRoot });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    try {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const base = `http://127.0.0.1:${port}/api/projects/${encodeURIComponent(project.id)}/editor-state`;
+
+      // Before saving -> exists: false, empty map
+      const before = (await (await fetch(base)).json()) as {
+        exists: boolean;
+        hiddenNodesByView: Record<string, Record<string, true>>;
+      };
+      expect(before.exists).toBe(false);
+      expect(before.hiddenNodesByView).toEqual({});
+
+      // Save hidden nodes map
+      const viewKey = `${project.id}::screen:s1:default`;
+      const putRes = await fetch(base, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hiddenNodesByView: {
+            [viewKey]: { node_a: true, node_b: true },
+          },
+        }),
+      });
+      expect(putRes.status).toBe(200);
+      expect(fs.existsSync(path.join(projDir, '_editor-state.json'))).toBe(true);
+      const gitignore = fs.readFileSync(path.join(projDir, '.gitignore'), 'utf8');
+      expect(gitignore).toContain('_editor-state.json');
+
+      // Reload -> returns persisted hidden nodes
+      const after = (await (await fetch(base)).json()) as {
+        exists: boolean;
+        hiddenNodesByView: Record<string, Record<string, true>>;
+      };
+      expect(after.exists).toBe(true);
+      expect(after.hiddenNodesByView).toEqual({
+        [viewKey]: { node_a: true, node_b: true },
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

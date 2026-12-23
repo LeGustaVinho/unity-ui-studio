@@ -101,6 +101,29 @@ export const KeyboardShortcutsModal: React.FC = () => {
         { labelKey: 'shortcuts.toolButton', keys: ['B'] },
       ],
     },
+    {
+      titleKey: 'shortcuts.group.alignment',
+      items: [
+        { labelKey: 'shortcuts.alignLeft', keys: [isMac ? '⌥' : 'Alt', 'A'] },
+        { labelKey: 'shortcuts.alignCenterH', keys: [isMac ? '⌥' : 'Alt', 'H'] },
+        { labelKey: 'shortcuts.alignRight', keys: [isMac ? '⌥' : 'Alt', 'D'] },
+        { labelKey: 'shortcuts.alignTop', keys: [isMac ? '⌥' : 'Alt', 'W'] },
+        { labelKey: 'shortcuts.alignCenterV', keys: [isMac ? '⌥' : 'Alt', 'V'] },
+        { labelKey: 'shortcuts.alignBottom', keys: [isMac ? '⌥' : 'Alt', 'S'] },
+        {
+          labelKey: 'shortcuts.distributeH',
+          keys: isMac ? ['⌃', '⌥', 'H'] : ['Ctrl', 'Alt', 'H'],
+        },
+        {
+          labelKey: 'shortcuts.distributeV',
+          keys: isMac ? ['⌃', '⌥', 'V'] : ['Ctrl', 'Alt', 'V'],
+        },
+        {
+          labelKey: 'shortcuts.tidyUp',
+          keys: isMac ? ['⌃', '⌥', '⇧', 'T'] : ['Ctrl', 'Alt', 'Shift', 'T'],
+        },
+      ],
+    },
   ];
 
   return (

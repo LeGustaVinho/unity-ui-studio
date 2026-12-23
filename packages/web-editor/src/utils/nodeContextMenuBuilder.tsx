@@ -25,6 +25,7 @@ import {
   FolderPlus,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   Lock,
   Maximize2,
   MessageSquarePlus,
@@ -60,6 +61,7 @@ import {
 import { openPromptDialog } from '../store/useDialogStore';
 import { copyTextToClipboard } from './clipboard';
 import { getNodeHierarchyPath } from './assetPicker';
+import { isNodeEffectivelyLocked } from './canvasSelection';
 import { t, type TranslationKey } from '../i18n';
 
 export type AddableWidgetTool = Exclude<CanvasTool, 'select' | 'hand' | 'comment'>;
@@ -191,6 +193,7 @@ export function buildNodeContextMenuEntries({
             id: 'align-left',
             label: t('contextMenu.alignLeft'),
             icon: <AlignStartVertical className="w-3.5 h-3.5" />,
+            shortcut: 'Alt+A',
             onSelect: () => state.alignNodes(validNonRoot, 'left'),
           },
           {
@@ -198,6 +201,7 @@ export function buildNodeContextMenuEntries({
             id: 'align-center-h',
             label: t('contextMenu.alignCenterH'),
             icon: <AlignCenterVertical className="w-3.5 h-3.5" />,
+            shortcut: 'Alt+H',
             onSelect: () => state.alignNodes(validNonRoot, 'centerH'),
           },
           {
@@ -205,6 +209,7 @@ export function buildNodeContextMenuEntries({
             id: 'align-right',
             label: t('contextMenu.alignRight'),
             icon: <AlignEndVertical className="w-3.5 h-3.5" />,
+            shortcut: 'Alt+D',
             onSelect: () => state.alignNodes(validNonRoot, 'right'),
           },
           { type: 'separator' },
@@ -213,6 +218,7 @@ export function buildNodeContextMenuEntries({
             id: 'align-top',
             label: t('contextMenu.alignTop'),
             icon: <AlignStartHorizontal className="w-3.5 h-3.5" />,
+            shortcut: 'Alt+W',
             onSelect: () => state.alignNodes(validNonRoot, 'top'),
           },
           {
@@ -220,6 +226,7 @@ export function buildNodeContextMenuEntries({
             id: 'align-center-v',
             label: t('contextMenu.alignCenterV'),
             icon: <AlignCenterHorizontal className="w-3.5 h-3.5" />,
+            shortcut: 'Alt+V',
             onSelect: () => state.alignNodes(validNonRoot, 'centerV'),
           },
           {
@@ -227,6 +234,7 @@ export function buildNodeContextMenuEntries({
             id: 'align-bottom',
             label: t('contextMenu.alignBottom'),
             icon: <AlignEndHorizontal className="w-3.5 h-3.5" />,
+            shortcut: 'Alt+S',
             onSelect: () => state.alignNodes(validNonRoot, 'bottom'),
           },
         ],
@@ -243,6 +251,7 @@ export function buildNodeContextMenuEntries({
             id: 'dist-h',
             label: t('contextMenu.distributeH'),
             icon: <AlignHorizontalSpaceAround className="w-3.5 h-3.5" />,
+            shortcut: 'Ctrl+Alt+H',
             onSelect: () => state.distributeNodes(validNonRoot, 'horizontal'),
           },
           {
@@ -250,7 +259,17 @@ export function buildNodeContextMenuEntries({
             id: 'dist-v',
             label: t('contextMenu.distributeV'),
             icon: <AlignVerticalSpaceAround className="w-3.5 h-3.5" />,
+            shortcut: 'Ctrl+Alt+V',
             onSelect: () => state.distributeNodes(validNonRoot, 'vertical'),
+          },
+          { type: 'separator' },
+          {
+            type: 'item',
+            id: 'dist-tidy-up',
+            label: t('alignment.tidyUp'),
+            icon: <LayoutGrid className="w-3.5 h-3.5" />,
+            shortcut: 'Ctrl+Alt+Shift+T',
+            onSelect: () => state.tidyUpNodes(validNonRoot),
           },
         ],
       },
@@ -683,7 +702,7 @@ export function buildNodeContextMenuEntries({
     });
   }
 
-  // RectTransform quick submenu
+  // RectTransform & Single-Node Align availability
   const activeScreen = state.activeScreenId
     ? state.project.screens[state.activeScreenId]
     : null;
@@ -693,6 +712,68 @@ export function buildNodeContextMenuEntries({
     !activeScreen?.unityPrefabLink &&
     isRoot;
 
+  // Figma-style Single-Node Align to Parent (or Canvas for movable Popup root)
+  if (!isLockedFullScreen && !isNodeEffectivelyLocked(targetNodeId, nodes)) {
+    entries.push({
+      type: 'submenu',
+      id: 'single-align',
+      label: t('contextMenu.align'),
+      icon: <AlignStartHorizontal className="w-3.5 h-3.5" />,
+      items: [
+        {
+          type: 'item',
+          id: 'single-align-left',
+          label: t('contextMenu.alignLeft'),
+          icon: <AlignStartVertical className="w-3.5 h-3.5" />,
+          shortcut: 'Alt+A',
+          onSelect: () => state.alignNodes([targetNodeId], 'left'),
+        },
+        {
+          type: 'item',
+          id: 'single-align-center-h',
+          label: t('contextMenu.alignCenterH'),
+          icon: <AlignCenterVertical className="w-3.5 h-3.5" />,
+          shortcut: 'Alt+H',
+          onSelect: () => state.alignNodes([targetNodeId], 'centerH'),
+        },
+        {
+          type: 'item',
+          id: 'single-align-right',
+          label: t('contextMenu.alignRight'),
+          icon: <AlignEndVertical className="w-3.5 h-3.5" />,
+          shortcut: 'Alt+D',
+          onSelect: () => state.alignNodes([targetNodeId], 'right'),
+        },
+        { type: 'separator' },
+        {
+          type: 'item',
+          id: 'single-align-top',
+          label: t('contextMenu.alignTop'),
+          icon: <AlignStartHorizontal className="w-3.5 h-3.5" />,
+          shortcut: 'Alt+W',
+          onSelect: () => state.alignNodes([targetNodeId], 'top'),
+        },
+        {
+          type: 'item',
+          id: 'single-align-center-v',
+          label: t('contextMenu.alignCenterV'),
+          icon: <AlignCenterHorizontal className="w-3.5 h-3.5" />,
+          shortcut: 'Alt+V',
+          onSelect: () => state.alignNodes([targetNodeId], 'centerV'),
+        },
+        {
+          type: 'item',
+          id: 'single-align-bottom',
+          label: t('contextMenu.alignBottom'),
+          icon: <AlignEndHorizontal className="w-3.5 h-3.5" />,
+          shortcut: 'Alt+S',
+          onSelect: () => state.alignNodes([targetNodeId], 'bottom'),
+        },
+      ],
+    });
+  }
+
+  // RectTransform quick submenu
   if (!isLockedFullScreen) {
     const stretchPreset = UNITY_ANCHOR_PRESETS.find((p) => p.id === 'stretch-stretch');
     const centerPreset = UNITY_ANCHOR_PRESETS.find((p) => p.id === 'middle-center');

@@ -747,6 +747,58 @@ export const App: React.FC = () => {
         return;
       }
 
+      // Figma Alignment & Distribution keyboard shortcuts (Design Mode, using e.code for macOS Option compatibility)
+      if (!anyModalOpen && e.altKey && state.mode === 'design' && state.selectedNodeIds.length > 0) {
+        const hasCtrlOrMeta = e.ctrlKey || e.metaKey;
+        if (!hasCtrlOrMeta && !e.shiftKey) {
+          if (e.code === 'KeyA') {
+            e.preventDefault();
+            state.alignNodes(state.selectedNodeIds, 'left');
+            return;
+          }
+          if (e.code === 'KeyH') {
+            e.preventDefault();
+            state.alignNodes(state.selectedNodeIds, 'centerH');
+            return;
+          }
+          if (e.code === 'KeyD') {
+            e.preventDefault();
+            state.alignNodes(state.selectedNodeIds, 'right');
+            return;
+          }
+          if (e.code === 'KeyW') {
+            e.preventDefault();
+            state.alignNodes(state.selectedNodeIds, 'top');
+            return;
+          }
+          if (e.code === 'KeyV') {
+            e.preventDefault();
+            state.alignNodes(state.selectedNodeIds, 'centerV');
+            return;
+          }
+          if (e.code === 'KeyS') {
+            e.preventDefault();
+            state.alignNodes(state.selectedNodeIds, 'bottom');
+            return;
+          }
+        } else if (hasCtrlOrMeta && !e.shiftKey) {
+          if (e.code === 'KeyH') {
+            e.preventDefault();
+            state.distributeNodes(state.selectedNodeIds, 'horizontal');
+            return;
+          }
+          if (e.code === 'KeyV') {
+            e.preventDefault();
+            state.distributeNodes(state.selectedNodeIds, 'vertical');
+            return;
+          }
+        } else if (hasCtrlOrMeta && e.shiftKey && e.code === 'KeyT') {
+          e.preventDefault();
+          state.tidyUpNodes(state.selectedNodeIds);
+          return;
+        }
+      }
+
       const k = keyLower;
       if (k === 'c' && e.shiftKey && !mod && !e.altKey) {
         e.preventDefault();
@@ -755,12 +807,14 @@ export const App: React.FC = () => {
         if (!state.editingPrefabId) {
           state.setActiveTool('comment');
         }
-      } else if (k === 'v') state.setActiveTool('select');
-      else if (k === 'h') state.setActiveTool('hand');
-      else if (k === 'f') state.setActiveTool('Empty');
-      else if (k === 'r') state.setActiveTool('Image');
-      else if (k === 't') state.setActiveTool('TMP_Text');
-      else if (k === 'b') state.setActiveTool('Button');
+      } else if (!mod && !e.altKey && !e.shiftKey) {
+        if (k === 'v') state.setActiveTool('select');
+        else if (k === 'h') state.setActiveTool('hand');
+        else if (k === 'f') state.setActiveTool('Empty');
+        else if (k === 'r') state.setActiveTool('Image');
+        else if (k === 't') state.setActiveTool('TMP_Text');
+        else if (k === 'b') state.setActiveTool('Button');
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
